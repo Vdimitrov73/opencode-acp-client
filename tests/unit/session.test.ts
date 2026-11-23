@@ -1,0 +1,491 @@
+/**
+ * Unit tests for the session manager (src/session).
+ *
+ * The agent side is the SDK agent app connected in-process through two
+ * PassThrough pipes, the same pattern as acp-client.test.ts: the wire is real
+ * (NDJSON framing, JSON-RPC dispatch) without spawning a subprocess.
+ *
+ * Each test names the failure it catches: capability gating, session-id mixing,
+ * concurrent prompts, a hung cancel, and auth/-32602 error mapping.
+ */
+
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { PassThrough, Readable, Writable } from "node:stream";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as acp from "@agentclientprotocol/sdk";
+import type { ProcessHandle } from "../../src/core/process.js";
+import { AuthRequiredError, CapabilityError } from "../../src/core/index.js";
+import type { ViewState } from "../../src/core/index.js";
+import { AcpClient } from "../../src/acp/index.js";
+import { createStateStore, type StateStore } from "../../src/state/index.js";
+import {
+  AuthError,
+  PromptInFlightError,
+  SessionError,
+  SessionManager,
+} from "../../src/session/index.js";
+
+const TMP_ROOT = "/tmp/opencode";
+
+interface AgentConfig {
+  readonly capabilities?: acp.AgentCapabilities;
+  readonly onPrompt?:
+    | ((ctx: acp.AgentRequestContext<acp.PromptRequest>) => Promise<acp.PromptResponse>)
+    | undefined;
+  readonly onCancel?: ((sessionId: string) => void) | undefined;
+  readonly newSessionError?: acp.RequestError | undefined;
+  readonly loadError?: ((sessionId: string) => acp.RequestError | null) | undefined;
+  readonly replayOnLoad?: boolean;
+  readonly sessions?: readonly acp.SessionInfo[];
+}
+
+interface InProcessAgent {
+  readonly handle: ProcessHandle;
+  readonly requests: string[];
+  readonly notifications: string[];
+  readonly newSessionParams: acp.NewSessionRequest[];
+  readonly listParams: acp.ListSessionsRequest[];
+  close(): void;
+}
+
+function textChunk(text: string, messageId = "msg-unit-1"): acp.SessionUpdate {
+  return {
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text },
+    messageId,
+  };
+}
+
+async function sendUpdate(
+  ctx: acp.AgentRequestContext<unknown>,
+  sessionId: string,
+  update: acp.SessionUpdate,
+): Promise<void> {
+  await ctx.client.notify(acp.methods.client.session.update, { sessionId, update });
+}
+
+function createAgent(config: AgentConfig = {}): InProcessAgent {
+  const toAgent = new PassThrough();
+  const toClient = new PassThrough();
+  const requests: string[] = [];
+  const notifications: string[] = [];
+  const newSessionParams: acp.NewSessionRequest[] = [];
+  const listParams: acp.ListSessionsRequest[] = [];
+  let counter = 0;
+
+  const handle: ProcessHandle = {
+    pid: 5252,
+    stdin: toAgent,
+    stdout: toClient,
+    stderr: new PassThrough(),
+    exited: new Promise<never>(() => undefined),
+    startupTimedOut: false,
+    running: true,
+    onExit: () => () => undefined,
+    onStderrLine: () => () => undefined,
+    stderrTail: () => [],
+    waitForExit: () => new Promise<never>(() => undefined),
+    kill: () => true,
+  };
+
+  const app = acp.agent({ name: "unit-agent" });
+  app.onRequest(acp.methods.agent.initialize, () => ({
+    protocolVersion: 1,
+    agentCapabilities: config.capabilities ?? {
+      loadSession: true,
+      sessionCapabilities: { list: {}, close: {} },
+    },
+    agentInfo: { name: "unit-vibe", version: "0.0.0-test" },
+    authMethods: [],
+  }));
+  app.onRequest(acp.methods.agent.session.new, (ctx) => {
+    requests.push("session/new");
+    newSessionParams.push(ctx.params);
+    if (config.newSessionError !== undefined) {
+      throw config.newSessionError;
+    }
+    counter += 1;
+    return { sessionId: `sess-unit-${counter}` };
+  });
+  app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
+    requests.push("session/prompt");
+    if (config.onPrompt === undefined) {
+      return { stopReason: "end_turn" };
+    }
+    return config.onPrompt(ctx);
+  });
+  app.onRequest(acp.methods.agent.session.list, (ctx) => {
+    requests.push("session/list");
+    listParams.push(ctx.params);
+    return { sessions: [...(config.sessions ?? [])] };
+  });
+  app.onRequest(acp.methods.agent.session.load, async (ctx) => {
+    requests.push("session/load");
+    const failure = config.loadError?.(ctx.params.sessionId);
+    if (failure !== undefined && failure !== null) {
+      throw failure;
+    }
+    if (config.replayOnLoad === true) {
+      await sendUpdate(
+        ctx,
+        ctx.params.sessionId,
+        textChunk("Replayed answer.", "hist-2"),
+      );
+    }
+    return {};
+  });
+  app.onRequest(acp.methods.agent.session.close, () => {
+    requests.push("session/close");
+    return {};
+  });
+  app.onNotification(acp.methods.agent.session.cancel, (ctx) => {
+    notifications.push("session/cancel");
+    config.onCancel?.(ctx.params.sessionId);
+  });
+  app.onRequest("*", (ctx) => {
+    throw acp.RequestError.methodNotFound(ctx.method);
+  });
+  app.onNotification("*", () => undefined);
+
+  const connection = app.connect(
+    acp.ndJsonStream(Writable.toWeb(toClient), Readable.toWeb(toAgent)),
+  );
+
+  return {
+    handle,
+    requests,
+    notifications,
+    newSessionParams,
+    listParams,
+    close: () => {
+      connection.close();
+    },
+  };
+}
+
+interface UnitHarness {
+  readonly agent: InProcessAgent;
+  readonly client: AcpClient;
+  readonly store: StateStore;
+  readonly manager: SessionManager;
+  readonly project: string;
+}
+
+const live: UnitHarness[] = [];
+
+async function startHarness(
+  config: AgentConfig = {},
+  options: { readonly cancelTimeoutMs?: number } = {},
+): Promise<UnitHarness> {
+  const project = mkdtempSync(join(TMP_ROOT, "session-unit-"));
+  const agent = createAgent(config);
+  const client = new AcpClient({
+    process: agent.handle,
+    clientInfo: { name: "session-unit", version: "0.0.0" },
+  });
+  await client.start();
+  const store = createStateStore({ projectDir: project });
+  const manager = new SessionManager({
+    client,
+    store,
+    ...(options.cancelTimeoutMs === undefined
+      ? {}
+      : { cancelTimeoutMs: options.cancelTimeoutMs }),
+  });
+  const harness: UnitHarness = { agent, client, store, manager, project };
+  live.push(harness);
+  return harness;
+}
+
+afterEach(async () => {
+  for (const harness of live.splice(0)) {
+    try {
+      await harness.manager.shutdown();
+    } catch {
+      // Teardown failures must not mask the test result.
+    }
+    await harness.client.close();
+    harness.agent.close();
+    rmSync(harness.project, { recursive: true, force: true });
+  }
+});
+
+function textSegments(state: ViewState): string[] {
+  const segments = [
+    ...state.conversation.finalized.flatMap((entry) => entry.segments),
+    ...(state.conversation.tail?.segments ?? []),
+  ];
+  return segments
+    .filter((segment) => segment.kind === "text")
+    .map((segment) => (segment.kind === "text" ? segment.text : ""));
+}
+
+function createDeferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
+  let resolveValue: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((resolve) => {
+    resolveValue = resolve;
+  });
+  return { promise, resolve: resolveValue };
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error("condition not met within timeout");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+describe("SessionManager session creation", () => {
+  it("sends session/new with an absolute realpath cwd and records the session", async () => {
+    const harness = await startHarness();
+
+    // "missing-child/.." is normalized away; the agent must still see the
+    // canonical absolute project directory.
+    const handle = await harness.manager.newSession(
+      join(harness.project, ".", "missing-child", ".."),
+    );
+    const expected = realpathSync(harness.project);
+
+    expect(handle.cwd).toBe(expected);
+    expect(handle.resumed).toBe(false);
+    expect(harness.agent.newSessionParams.at(-1)?.cwd).toBe(expected);
+    expect(harness.agent.newSessionParams.at(-1)?.mcpServers).toEqual([]);
+    expect(harness.store.state.activeSessionId).toBe(handle.sessionId);
+    expect(harness.store.state.projectDir).toBe(expected);
+    expect(harness.manager.getSessionId()).toBe(handle.sessionId);
+  });
+
+  it("refuses a second session while one is active", async () => {
+    const harness = await startHarness();
+    await harness.manager.newSession(harness.project);
+
+    await expect(harness.manager.newSession(harness.project)).rejects.toBeInstanceOf(
+      SessionError,
+    );
+    expect(harness.agent.requests.filter((r) => r === "session/new")).toHaveLength(1);
+  });
+});
+
+describe("SessionManager prompt streaming", () => {
+  it("streams agent updates into the store and drops foreign-session updates", async () => {
+    const harness = await startHarness({
+      onPrompt: async (ctx) => {
+        await sendUpdate(ctx, "sess-foreign", textChunk("Foreign text.", "msg-foreign"));
+        await sendUpdate(ctx, ctx.params.sessionId, textChunk("Real ", "msg-real"));
+        await sendUpdate(ctx, ctx.params.sessionId, textChunk("text.", "msg-real"));
+        return { stopReason: "end_turn" };
+      },
+    });
+    await harness.manager.newSession(harness.project);
+
+    const result = await harness.manager.prompt("hello");
+
+    expect(result.stopReason).toBe("end_turn");
+    expect(result.durationMs).toBeGreaterThanOrEqual(0);
+    expect(harness.agent.requests).toContain("session/prompt");
+    expect(harness.store.state.lastStopReason).toBe("end_turn");
+    expect(harness.store.state.conversation.tail).toBeNull();
+    expect(harness.store.state.conversation.finalized.at(-1)?.stopReason).toBe(
+      "end_turn",
+    );
+
+    const text = textSegments(harness.store.state).join(" ");
+    expect(text).toContain("Real text.");
+    // The update for another session id must never reach the active store.
+    expect(text).not.toContain("Foreign");
+  });
+
+  it("rejects a second prompt while one is in flight instead of interleaving", async () => {
+    const deferred = createDeferred<acp.PromptResponse>();
+    const harness = await startHarness({ onPrompt: () => deferred.promise });
+    await harness.manager.newSession(harness.project);
+
+    const first = harness.manager.prompt("one");
+    await expect(harness.manager.prompt("two")).rejects.toBeInstanceOf(
+      PromptInFlightError,
+    );
+
+    deferred.resolve({ stopReason: "end_turn" });
+    await expect(first).resolves.toMatchObject({ stopReason: "end_turn" });
+    expect(harness.agent.requests.filter((r) => r === "session/prompt")).toHaveLength(1);
+  });
+});
+
+describe("SessionManager cancel", () => {
+  it("cancels a hung prompt locally, runs the permission hook, and stores cancelled", async () => {
+    const cancelHook = vi.fn();
+    const harness = await startHarness(
+      { onPrompt: () => new Promise<acp.PromptResponse>(() => undefined) },
+      { cancelTimeoutMs: 40 },
+    );
+    await harness.manager.newSession(harness.project);
+    const unsubscribe = harness.manager.onCancel(cancelHook);
+
+    const pending = harness.manager.prompt("long turn");
+    await waitFor(() => harness.agent.requests.includes("session/prompt"), 1_000);
+    harness.manager.cancel();
+
+    await expect(pending).resolves.toMatchObject({ stopReason: "cancelled" });
+    expect(cancelHook).toHaveBeenCalledTimes(1);
+    expect(harness.agent.notifications).toContain("session/cancel");
+    expect(harness.store.state.lastStopReason).toBe("cancelled");
+    expect(harness.store.state.conversation.finalized.at(-1)?.role).toBe("system");
+    unsubscribe();
+  });
+});
+
+describe("SessionManager capability gating", () => {
+  it("throws CapabilityError for load/list/close when the agent advertises none", async () => {
+    const harness = await startHarness({
+      capabilities: { loadSession: false },
+    });
+    const handle = await harness.manager.newSession(harness.project);
+
+    await expect(harness.manager.list()).rejects.toBeInstanceOf(CapabilityError);
+    await expect(harness.manager.list()).rejects.toThrow(
+      "agent does not advertise session/list",
+    );
+    await expect(harness.manager.load(handle.sessionId)).rejects.toBeInstanceOf(
+      CapabilityError,
+    );
+    await expect(harness.manager.close()).rejects.toBeInstanceOf(CapabilityError);
+
+    // A gated call must fail before any wire traffic.
+    expect(harness.agent.requests).not.toContain("session/list");
+    expect(harness.agent.requests).not.toContain("session/load");
+    expect(harness.agent.requests).not.toContain("session/close");
+  });
+
+  it("lists sessions with an absolute cwd filter and maps summaries", async () => {
+    const harness = await startHarness({
+      sessions: [
+        {
+          sessionId: "sess-a",
+          cwd: "/tmp/opencode/example",
+          title: "Example",
+          updatedAt: "2026-11-23T00:00:00.000Z",
+        },
+      ],
+    });
+
+    const page = await harness.manager.list({ cwd: harness.project });
+
+    expect(page.nextCursor).toBeNull();
+    expect(page.sessions).toEqual([
+      {
+        sessionId: "sess-a",
+        cwd: "/tmp/opencode/example",
+        title: "Example",
+        updatedAt: Date.parse("2026-11-23T00:00:00.000Z"),
+      },
+    ]);
+    expect(harness.manager.sessions).toEqual(page.sessions);
+    expect(harness.agent.listParams.at(-1)?.cwd).toBe(realpathSync(harness.project));
+  });
+});
+
+describe("SessionManager load and close", () => {
+  it("loads a known session id, replays updates into the store and resumes", async () => {
+    const harness = await startHarness({ replayOnLoad: true });
+    await harness.manager.newSession(harness.project);
+
+    const handle = await harness.manager.load("sess-known");
+
+    expect(handle.sessionId).toBe("sess-known");
+    expect(handle.resumed).toBe(true);
+    expect(harness.store.state.activeSessionId).toBe("sess-known");
+    expect(textSegments(harness.store.state).join(" ")).toContain("Replayed answer.");
+  });
+
+  it("surfaces an unknown session id as SessionError and keeps the active session", async () => {
+    const harness = await startHarness({
+      loadError: (sessionId) =>
+        sessionId === "missing"
+          ? new acp.RequestError(-32602, `Session not found: ${sessionId}`)
+          : null,
+    });
+    const created = await harness.manager.newSession(harness.project);
+
+    const error: unknown = await harness.manager.load("missing").catch((err) => err);
+
+    expect(error).toBeInstanceOf(SessionError);
+    expect((error as Error).message).toMatch(/Session not found: missing/);
+    expect(harness.manager.getSessionId()).toBe(created.sessionId);
+    expect(harness.store.state.activeSessionId).toBe(created.sessionId);
+  });
+
+  it("closes the session, resets the store and is idempotent", async () => {
+    const harness = await startHarness();
+    await harness.manager.newSession(harness.project);
+
+    await harness.manager.close();
+    await harness.manager.close();
+
+    expect(harness.agent.requests.filter((r) => r === "session/close")).toHaveLength(1);
+    expect(harness.store.state.activeSessionId).toBeNull();
+    expect(harness.manager.active).toBeNull();
+  });
+
+  it("cancels a running turn, closes the session and disconnects on shutdown", async () => {
+    const harness = await startHarness({
+      onPrompt: () => new Promise<acp.PromptResponse>(() => undefined),
+    });
+    await harness.manager.newSession(harness.project);
+    const pending = harness.manager.prompt("in flight");
+
+    await harness.manager.shutdown();
+
+    await expect(pending).resolves.toMatchObject({ stopReason: "cancelled" });
+    expect(harness.agent.requests).toContain("session/close");
+    expect(harness.client.status).toBe("closed");
+    expect(harness.store.state.activeSessionId).toBeNull();
+  });
+});
+
+describe("SessionManager error mapping and session guard", () => {
+  it("maps -32000 to AuthError with the official Vibe setup instruction", async () => {
+    const harness = await startHarness({
+      newSessionError: new acp.RequestError(
+        -32000,
+        "Missing API key for unit provider.",
+      ),
+    });
+
+    const error: unknown = await harness.manager
+      .newSession(harness.project)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(AuthError);
+    expect(error).toBeInstanceOf(AuthRequiredError);
+    const message = (error as Error).message;
+    expect(message).toMatch(/Missing API key for unit provider/);
+    expect(message).toMatch(/vibe auth login/);
+    expect(message).toMatch(/docs\.mistral\.ai\/vibe\/code\/cli\/install-setup/);
+    expect(message).toMatch(/never reads/);
+    expect(harness.agent.requests).not.toContain("authenticate");
+    expect(() => harness.manager.getSessionId()).toThrow(SessionError);
+  });
+
+  it("guards every request against a missing or mismatched session id", async () => {
+    const harness = await startHarness();
+
+    await expect(harness.manager.prompt("x")).rejects.toBeInstanceOf(SessionError);
+    expect(() => harness.manager.cancel()).toThrow(SessionError);
+
+    const handle = await harness.manager.newSession(harness.project);
+
+    await expect(
+      harness.manager.prompt("x", { sessionId: "sess-other" }),
+    ).rejects.toBeInstanceOf(SessionError);
+    expect(() => harness.manager.cancel("sess-other")).toThrow(SessionError);
+    await expect(harness.manager.close("sess-other")).rejects.toBeInstanceOf(
+      SessionError,
+    );
+
+    expect(harness.manager.getSessionId()).toBe(handle.sessionId);
+    expect(harness.agent.requests).not.toContain("session/prompt");
+    expect(harness.agent.requests).not.toContain("session/close");
+  });
+});

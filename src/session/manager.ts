@@ -1,0 +1,621 @@
+/**
+ * Session manager (component 4, docs/architecture.md 7.3).
+ *
+ * Owns the lifecycle of exactly one ACP session at a time: session/new with an
+ * absolute cwd, prompt turns, cancel, and the strictly capability-gated
+ * load/list/close operations. It holds no conversation database: the agent owns
+ * history and replays it through session/update, which this module routes into
+ * the state store.
+ *
+ * Two rules shape the code:
+ * - never advertise or use a gated feature: load/list/close ask the capability
+ *   ledger first and throw CapabilityError instead of probing a version;
+ * - never touch credentials: an auth failure becomes an instruction to run the
+ *   official Vibe CLI setup.
+ */
+
+import { realpath } from "node:fs/promises";
+import { resolve } from "node:path";
+import * as acp from "@agentclientprotocol/sdk";
+import type { AcpClient, SessionUpdateEvent } from "../acp/index.js";
+import type { AgentFeature } from "../core/capabilities.js";
+import {
+  AppError,
+  AuthRequiredError,
+  CapabilityError,
+  toSessionId,
+} from "../core/index.js";
+import type { Logger } from "../core/logging.js";
+import type {
+  ConfigOption,
+  SessionId,
+  SessionMode,
+  SessionSummary,
+  StopReason,
+  Unsubscribe,
+} from "../core/index.js";
+import type { StateStore } from "../state/index.js";
+import {
+  AuthError,
+  PromptInFlightError,
+  SessionError,
+  type PromptResult,
+  type SessionHandle,
+  type SessionListOptions,
+  type SessionListPage,
+} from "./types.js";
+
+export const DEFAULT_CANCEL_TIMEOUT_MS = 5_000;
+
+/** Shown on every auth failure; the fix lives in the official CLI, not here. */
+export const AUTH_SETUP_HINT =
+  "Run 'vibe auth login' and see docs.mistral.ai/vibe/code/cli/install-setup " +
+  "for the official Vibe CLI setup. This client never reads, copies or stores " +
+  "Vibe credentials.";
+
+/** One prompt at a time; a second prompt is rejected, not queued. */
+export interface PromptOptions {
+  /** Optional expectation used by callers holding a stale session id. */
+  readonly sessionId?: string;
+}
+
+/** The permissions module registers this so session/cancel answers its queue. */
+export type CancelHook = () => void;
+
+export interface SessionManagerOptions {
+  readonly client: AcpClient;
+  readonly store: StateStore;
+  readonly logger?: Logger;
+  readonly now?: () => number;
+  /** How long to wait for the agent to answer session/cancel before settling. */
+  readonly cancelTimeoutMs?: number;
+  /** Fallback cwd for load() before any session has been created. */
+  readonly projectDir?: string;
+}
+
+interface PendingPrompt {
+  readonly sessionId: SessionId;
+  readonly startedAt: number;
+  settled: boolean;
+  cancelled: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+  resolve(result: PromptResult): void;
+  reject(error: unknown): void;
+}
+
+const STOP_REASONS: ReadonlySet<string> = new Set<StopReason>([
+  "end_turn",
+  "cancelled",
+  "max_tokens",
+  "max_turn_requests",
+  "refusal",
+]);
+
+export class SessionManager {
+  private readonly client: AcpClient;
+  private readonly store: StateStore;
+  private readonly logger: Logger | undefined;
+  private readonly now: () => number;
+  private readonly cancelTimeoutMs: number;
+  private readonly cancelHooks = new Set<CancelHook>();
+
+  private activeSession: SessionHandle | null = null;
+  private loadingSessionId: string | null = null;
+  private lastProjectDir: string | null;
+  private pendingPrompt: PendingPrompt | null = null;
+  private listedSessions: readonly SessionSummary[] = [];
+  private unsubscribeUpdates: Unsubscribe | null;
+  private shutdownPromise: Promise<void> | null = null;
+
+  constructor(options: SessionManagerOptions) {
+    this.client = options.client;
+    this.store = options.store;
+    this.logger = options.logger;
+    this.now = options.now ?? ((): number => Date.now());
+    this.cancelTimeoutMs = options.cancelTimeoutMs ?? DEFAULT_CANCEL_TIMEOUT_MS;
+    this.lastProjectDir =
+      options.projectDir === undefined ? null : resolve(options.projectDir);
+    // One listener for the client's lifetime; updates are routed per session so
+    // a stray update cannot be folded into the wrong conversation.
+    this.unsubscribeUpdates = this.client.onUpdate((event) => {
+      this.routeUpdate(event);
+    });
+  }
+
+  get active(): SessionHandle | null {
+    return this.activeSession;
+  }
+
+  /** Last session/list result; the view model has no separate list slot yet. */
+  get sessions(): readonly SessionSummary[] {
+    return this.listedSessions;
+  }
+
+  /** Registers the permissions cancel-all hook; returns an unsubscribe. */
+  onCancel(handler: CancelHook): Unsubscribe {
+    this.cancelHooks.add(handler);
+    return (): void => {
+      this.cancelHooks.delete(handler);
+    };
+  }
+
+  /**
+   * Creates a session for `projectDir`. The path is resolved and realpath'd so
+   * the agent receives the same absolute cwd the filesystem guards use.
+   */
+  async newSession(projectDir: string): Promise<SessionHandle> {
+    if (this.activeSession !== null) {
+      throw new SessionError(
+        `a session is already active (${this.activeSession.sessionId}); close it before creating another`,
+      );
+    }
+    if (this.pendingPrompt !== null) {
+      throw new PromptInFlightError("a prompt is still in flight; cancel it first");
+    }
+    const cwd = await resolveProjectDir(projectDir);
+
+    let response: acp.NewSessionResponse;
+    try {
+      response = await this.client.request<acp.NewSessionResponse>(
+        acp.methods.agent.session.new,
+        { cwd, mcpServers: [] },
+      );
+    } catch (error) {
+      throw this.sessionFailure(error, "session/new");
+    }
+
+    const rawId: unknown = response.sessionId;
+    if (typeof rawId !== "string" || rawId.length === 0) {
+      throw new SessionError("agent returned an empty session id from session/new");
+    }
+    const handle: SessionHandle = {
+      sessionId: toSessionId(rawId),
+      cwd,
+      createdAt: this.now(),
+      modes: mapModes(response.modes),
+      configOptions: mapConfigOptions(response.configOptions),
+      resumed: false,
+    };
+    this.activeSession = handle;
+    this.lastProjectDir = cwd;
+    this.store.setSessionInfo(handle.sessionId, cwd, null);
+    this.logger?.info("session opened", {
+      sessionId: handle.sessionId,
+      cwd,
+      resumed: false,
+    });
+    return handle;
+  }
+
+  /** Sends one text prompt and resolves with the agent's stop reason. */
+  async prompt(text: string, options: PromptOptions = {}): Promise<PromptResult> {
+    const sessionId = this.getSessionId();
+    this.assertSessionId(options.sessionId);
+    if (typeof text !== "string" || text.length === 0) {
+      throw new SessionError("prompt text must be a non-empty string");
+    }
+    if (this.pendingPrompt !== null) {
+      throw new PromptInFlightError(
+        `a prompt is already in flight for session '${sessionId}'; ` +
+          "wait for it to settle or cancel it first",
+      );
+    }
+
+    let settle: (result: PromptResult) => void = () => undefined;
+    let fail: (error: unknown) => void = () => undefined;
+    const outcome = new Promise<PromptResult>((resolvePromise, rejectPromise) => {
+      settle = resolvePromise;
+      fail = rejectPromise;
+    });
+
+    const startedAt = this.now();
+    const pending: PendingPrompt = {
+      sessionId,
+      startedAt,
+      settled: false,
+      cancelled: false,
+      timer: null,
+      resolve: (result) => {
+        if (pending.settled) return;
+        pending.settled = true;
+        this.clearPending(pending);
+        settle(result);
+      },
+      reject: (error) => {
+        if (pending.settled) return;
+        pending.settled = true;
+        this.clearPending(pending);
+        fail(error);
+      },
+    };
+    this.pendingPrompt = pending;
+
+    void this.client
+      .request<acp.PromptResponse>(acp.methods.agent.session.prompt, {
+        sessionId,
+        prompt: [{ type: "text", text }],
+      })
+      .then(
+        (response) => {
+          this.completePrompt(pending, response);
+        },
+        (error: unknown) => {
+          this.failPrompt(pending, error);
+        },
+      );
+
+    return outcome;
+  }
+
+  /**
+   * Asks the agent to stop the current turn. The pending prompt is settled
+   * locally after `cancelTimeoutMs` even if the agent never answers, so cancel
+   * can never hang the UI.
+   */
+  cancel(expectedSessionId?: string): void {
+    const sessionId = this.getSessionId();
+    this.assertSessionId(expectedSessionId);
+    this.invokeCancelHooks();
+
+    const pending = this.pendingPrompt;
+    if (pending === null) {
+      this.client.notify(acp.methods.agent.session.cancel, { sessionId });
+      return;
+    }
+    if (pending.cancelled) return;
+
+    pending.cancelled = true;
+    this.store.cancel();
+    this.client.notify(acp.methods.agent.session.cancel, { sessionId });
+    pending.timer = setTimeout(() => {
+      pending.timer = null;
+      pending.resolve({
+        stopReason: "cancelled",
+        durationMs: this.now() - pending.startedAt,
+      });
+    }, this.cancelTimeoutMs);
+    pending.timer.unref();
+  }
+
+  /** session/list, only when the agent advertised sessionCapabilities.list. */
+  async list(options: SessionListOptions = {}): Promise<SessionListPage> {
+    this.requireFeature("session.list", "session/list");
+    const params: Record<string, unknown> = {};
+    if (options.cwd !== undefined) params["cwd"] = resolve(options.cwd);
+    if (options.cursor !== undefined) params["cursor"] = options.cursor;
+
+    let response: acp.ListSessionsResponse;
+    try {
+      response = await this.client.request<acp.ListSessionsResponse>(
+        acp.methods.agent.session.list,
+        params,
+      );
+    } catch (error) {
+      throw this.sessionFailure(error, "session/list");
+    }
+    const sessions = (response.sessions ?? []).map(mapSessionInfo);
+    this.listedSessions = sessions;
+    this.logger?.info("sessions listed", { count: sessions.length });
+    return { sessions, nextCursor: response.nextCursor ?? null };
+  }
+
+  /**
+   * session/load, only when the agent advertised loadSession. Replayed updates
+   * arrive before the response and are routed into the store as they come.
+   */
+  async load(sessionId: string): Promise<SessionHandle> {
+    this.requireFeature("session.load", "session/load");
+    if (this.pendingPrompt !== null) {
+      throw new PromptInFlightError("cannot load a session while a prompt is in flight");
+    }
+    if (typeof sessionId !== "string" || sessionId.length === 0) {
+      throw new SessionError("session id must be a non-empty string");
+    }
+    const cwd = this.lastProjectDir ?? this.activeSession?.cwd ?? null;
+    if (cwd === null) {
+      throw new SessionError(
+        "cannot load a session before a project directory is known; create a session first",
+      );
+    }
+
+    this.loadingSessionId = sessionId;
+    try {
+      let response: acp.LoadSessionResponse;
+      try {
+        response = await this.client.request<acp.LoadSessionResponse>(
+          acp.methods.agent.session.load,
+          { sessionId, cwd, mcpServers: [] },
+        );
+      } catch (error) {
+        throw this.sessionFailure(error, "session/load");
+      }
+
+      const handle: SessionHandle = {
+        sessionId: toSessionId(sessionId),
+        cwd,
+        createdAt: this.now(),
+        modes: mapModes(response.modes),
+        configOptions: mapConfigOptions(response.configOptions),
+        resumed: true,
+      };
+      this.activeSession = handle;
+      this.lastProjectDir = cwd;
+      this.store.setSessionInfo(handle.sessionId, cwd, null);
+      this.logger?.info("session loaded", { sessionId, cwd });
+      return handle;
+    } finally {
+      this.loadingSessionId = null;
+    }
+  }
+
+  /** session/close, only when the agent advertised sessionCapabilities.close. */
+  async close(expectedSessionId?: string): Promise<void> {
+    this.requireFeature("session.close", "session/close");
+    const session = this.activeSession;
+    if (session === null) return;
+    this.assertSessionId(expectedSessionId);
+
+    if (this.pendingPrompt !== null) {
+      this.cancel();
+    }
+    try {
+      await this.client.request<acp.CloseSessionResponse>(
+        acp.methods.agent.session.close,
+        { sessionId: session.sessionId },
+      );
+    } catch (error) {
+      // -32002 means the agent already forgot the session: close is idempotent.
+      if (!isSessionNotFound(error)) {
+        throw this.sessionFailure(error, "session/close");
+      }
+    }
+
+    this.activeSession = null;
+    this.listedSessions = this.listedSessions.filter(
+      (summary) => summary.sessionId !== session.sessionId,
+    );
+    // The state store has no per-session clear (T11 API); reset is the
+    // documented way to drop the active session before a new one is opened.
+    this.store.reset();
+    this.logger?.info("session closed", { sessionId: session.sessionId });
+  }
+
+  /** cancel if a turn is running, close if advertised, then disconnect. */
+  async shutdown(): Promise<void> {
+    this.shutdownPromise ??= this.runShutdown();
+    return this.shutdownPromise;
+  }
+
+  /** The active session id, or a typed failure when no session is open. */
+  getSessionId(): SessionId {
+    const session = this.activeSession;
+    if (session === null) {
+      throw new SessionError("no session is active; call newSession() or load() first");
+    }
+    return session.sessionId;
+  }
+
+  private async runShutdown(): Promise<void> {
+    try {
+      if (this.pendingPrompt !== null) {
+        this.cancel();
+      }
+      if (
+        this.activeSession !== null &&
+        this.client.supports("session.close")
+      ) {
+        try {
+          await this.close();
+        } catch (error) {
+          this.logger?.warn("session close during shutdown failed", {
+            reason: messageOf(error),
+          });
+        }
+      }
+    } finally {
+      const unsubscribe = this.unsubscribeUpdates;
+      this.unsubscribeUpdates = null;
+      unsubscribe?.();
+      await this.client.close({ reason: "session-manager-shutdown" });
+    }
+  }
+
+  private completePrompt(pending: PendingPrompt, response: acp.PromptResponse): void {
+    if (pending.settled) return;
+    const stopReason = normalizeStopReason(response.stopReason);
+    // cancel() already finalized the turn as cancelled; never double-finish.
+    if (!pending.cancelled) {
+      this.store.finishTurn(stopReason);
+    }
+    pending.resolve({
+      stopReason: pending.cancelled ? "cancelled" : stopReason,
+      durationMs: this.now() - pending.startedAt,
+    });
+  }
+
+  private failPrompt(pending: PendingPrompt, error: unknown): void {
+    if (pending.settled) return;
+    if (pending.cancelled) {
+      // The agent failed or the connection dropped after a cancel: the turn is
+      // already cancelled in the store, so settle locally instead of surfacing
+      // a teardown error to the caller.
+      pending.resolve({
+        stopReason: "cancelled",
+        durationMs: this.now() - pending.startedAt,
+      });
+      return;
+    }
+    const failure = this.sessionFailure(error, "session/prompt");
+    this.logger?.warn("prompt failed", {
+      sessionId: pending.sessionId,
+      reason: failure.message,
+    });
+    pending.reject(failure);
+  }
+
+  private clearPending(pending: PendingPrompt): void {
+    if (pending.timer !== null) {
+      clearTimeout(pending.timer);
+      pending.timer = null;
+    }
+    if (this.pendingPrompt === pending) {
+      this.pendingPrompt = null;
+    }
+  }
+
+  private routeUpdate(event: SessionUpdateEvent): void {
+    const target = this.loadingSessionId ?? this.activeSession?.sessionId ?? null;
+    if (target === null || event.sessionId !== target) {
+      this.logger?.debug("ignoring session update for a foreign session", {
+        sessionId: event.sessionId,
+        activeSessionId: target,
+      });
+      return;
+    }
+    this.store.applyUpdate(event.sessionId, event.update);
+  }
+
+  private requireFeature(feature: AgentFeature, method: string): void {
+    if (!this.client.supports(feature)) {
+      throw new CapabilityError(`agent does not advertise ${method}`);
+    }
+  }
+
+  private assertSessionId(expectedSessionId: string | undefined): void {
+    if (expectedSessionId === undefined) return;
+    const current = this.getSessionId();
+    if (expectedSessionId !== current) {
+      throw new SessionError(
+        `session mismatch: request targets '${expectedSessionId}' but '${current}' is active`,
+      );
+    }
+  }
+
+  private sessionFailure(error: unknown, operation: string): AppError {
+    if (error instanceof AuthRequiredError) {
+      return authFailure(error);
+    }
+    if (error instanceof acp.RequestError) {
+      if (isAuthFailure(error)) {
+        return authFailure(error);
+      }
+      if (error.code === -32602 || error.code === -32002) {
+        return new SessionError(`${operation} rejected: ${error.message}`, {
+          cause: error,
+        });
+      }
+      return new AppError({
+        code: "protocol",
+        message: `${operation} failed: ${error.message}`,
+        cause: error,
+      });
+    }
+    if (error instanceof AppError) {
+      return error;
+    }
+    return new AppError({
+      code: "internal",
+      message: `${operation} failed: ${messageOf(error)}`,
+      cause: error,
+    });
+  }
+
+  private invokeCancelHooks(): void {
+    for (const hook of [...this.cancelHooks]) {
+      try {
+        hook();
+      } catch (error) {
+        this.logger?.error("session cancel hook failed", {
+          reason: messageOf(error),
+        });
+      }
+    }
+  }
+}
+
+async function resolveProjectDir(projectDir: string): Promise<string> {
+  if (typeof projectDir !== "string" || projectDir.trim() === "") {
+    throw new SessionError("project directory must be a non-empty path");
+  }
+  const absolute = resolve(projectDir);
+  try {
+    return await realpath(absolute);
+  } catch (error) {
+    throw new SessionError(`project directory cannot be resolved: ${absolute}`, {
+      cause: error,
+    });
+  }
+}
+
+function authFailure(error: unknown): AuthError {
+  const detail =
+    error instanceof AppError && error.cause instanceof Error
+      ? error.cause.message
+      : messageOf(error);
+  return new AuthError(
+    `Agent authentication required: ${detail} ${AUTH_SETUP_HINT}`,
+    { cause: error },
+  );
+}
+
+function isAuthFailure(error: acp.RequestError): boolean {
+  return (
+    error.code === -32000 ||
+    error.code === -32001 ||
+    /missing api key|auth[_ ]?required/i.test(error.message)
+  );
+}
+
+function isSessionNotFound(error: unknown): boolean {
+  return error instanceof acp.RequestError && error.code === -32002;
+}
+
+function normalizeStopReason(value: unknown): StopReason {
+  return typeof value === "string" && STOP_REASONS.has(value)
+    ? (value as StopReason)
+    : "end_turn";
+}
+
+function mapModes(
+  modes: acp.SessionModeState | null | undefined,
+): readonly SessionMode[] | null {
+  if (modes === null || modes === undefined) return null;
+  return (modes.availableModes ?? []).map((mode) => ({
+    id: mode.id,
+    name: mode.name,
+    ...(typeof mode.description === "string"
+      ? { description: mode.description }
+      : {}),
+  }));
+}
+
+function mapConfigOptions(
+  options: readonly acp.SessionConfigOption[] | null | undefined,
+): readonly ConfigOption[] | null {
+  if (options === null || options === undefined) return null;
+  return options.map((option) => ({
+    id: option.id,
+    name: option.name,
+    type: option.type,
+    value: option.currentValue,
+  }));
+}
+
+function mapSessionInfo(info: acp.SessionInfo): SessionSummary {
+  return {
+    sessionId: toSessionId(info.sessionId),
+    cwd: info.cwd,
+    title: typeof info.title === "string" ? info.title : null,
+    updatedAt: parseTimestamp(info.updatedAt),
+  };
+}
+
+function parseTimestamp(value: string | null | undefined): number | null {
+  if (typeof value !== "string") return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

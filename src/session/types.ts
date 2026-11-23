@@ -1,0 +1,67 @@
+/**
+ * Session manager domain types (component 4, docs/architecture.md 7.3).
+ *
+ * The two error subclasses reuse the core codes so no call site needs string
+ * matching: AuthError is an auth-required failure (the fix is the official Vibe
+ * CLI setup, never a credential we collect) and SessionError is a rejected
+ * session request (-32602 / unknown session).
+ */
+
+import { AppError, AuthRequiredError, ProtocolError } from "../core/index.js";
+import type { AppErrorOptions } from "../core/errors.js";
+import type {
+  ConfigOption,
+  SessionId,
+  SessionMode,
+  SessionSummary,
+  StopReason,
+  Usage,
+} from "../core/index.js";
+
+export interface SessionHandle {
+  readonly sessionId: SessionId;
+  /** Absolute, realpath-resolved project directory sent as session/new cwd. */
+  readonly cwd: string;
+  readonly createdAt: number;
+  readonly modes: readonly SessionMode[] | null;
+  readonly configOptions: readonly ConfigOption[] | null;
+  /** True for a session adopted through session/load. */
+  readonly resumed: boolean;
+}
+
+export interface PromptResult {
+  readonly stopReason: StopReason;
+  readonly usage?: Usage;
+  readonly durationMs: number;
+}
+
+export interface SessionListPage {
+  readonly sessions: readonly SessionSummary[];
+  readonly nextCursor: string | null;
+}
+
+export interface SessionListOptions {
+  readonly cwd?: string;
+  readonly cursor?: string;
+}
+
+/** Auth failure surfaced with the official setup instruction. */
+export class AuthError extends AuthRequiredError {
+  constructor(message: string, options: Omit<AppErrorOptions, "exitCode"> = {}) {
+    super(message, options);
+  }
+}
+
+/** A session request the agent rejected (invalid params / unknown session). */
+export class SessionError extends ProtocolError {
+  constructor(message: string, options: Omit<AppErrorOptions, "exitCode"> = {}) {
+    super(message, options);
+  }
+}
+
+/** A second prompt was submitted while the previous turn is still streaming. */
+export class PromptInFlightError extends AppError {
+  constructor(message: string) {
+    super({ code: "internal", message });
+  }
+}
