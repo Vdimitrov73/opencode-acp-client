@@ -1,0 +1,91 @@
+# Fake ACP v1 agent
+
+A deterministic, offline ACP v1 **agent** used by the integration tests. It speaks
+newline-delimited JSON-RPC 2.0 over stdio and is built with the official SDK's
+agent-side API (`@agentclientprotocol/sdk`, v1 stable root export, `agent()` +
+`ndJsonStream`).
+
+- No build step: plain ESM JavaScript, runs directly with Node >= 20.
+- No network, no credentials, no LLM. Nothing is written outside the paths named by
+  the environment variables below.
+- Deterministic: scenario selection is argv-only; the only timing dependence is the
+  `cancel` scenario's deliberately slow stream.
+
+```sh
+node tests/fake-agent/fake-agent.mjs [--scenario <name>]... [--error-code <n>] [--help]
+```
+
+`--scenario` may be repeated or take a comma-separated list. At most one *prompt*
+scenario can be selected per process; `auth-required`, `no-caps` and `log-requests`
+are additive modifiers. Exit code `2` means a usage error; `--help` prints usage to
+stdout and exits `0`.
+
+## Scenarios
+
+| Scenario | Behaviour |
+|---|---|
+| `default` (implicit) | Advertises `loadSession: true`, `promptCapabilities {image:true, embeddedContext:true, audio:false}`, `sessionCapabilities {list:{}, close:{}, fork:{}}`, `agentInfo {name:"fake-vibe", version:"0.0.0-test"}`, `authMethods [{id:"browser-auth"}]`, `protocolVersion: 1`. One `session/prompt` streams one text chunk then resolves `end_turn`. |
+| `auth-required` | Initialize still returns `authMethods [{id:"browser-auth"}]`; `session/new` fails with JSON-RPC `-32000` "Missing API key for test provider." (vibe's unauthenticated shape). `authenticate("browser-auth")` succeeds but does not unlock `session/new`. |
+| `stream` | `session/prompt` streams: `agent_thought_chunk`, five `agent_message_chunk` text deltas (same `messageId`), `tool_call` (kind `edit`, id `tc-stream-1`), `tool_call_update` (status `completed`, `content` with a text item and a `diff` item carrying absolute `path`, `oldText`, `newText`), a `plan` update with three entries, a final text chunk, then `end_turn`. |
+| `permission` | During `session/prompt` the agent sends `session/request_permission` with options `allow_once`, `allow_always`, `reject_once`. Selecting an `allow_*` option resolves `end_turn`; selecting `reject_once`, an unknown option, a client error, or `cancelled` resolves `refusal`. |
+| `fs` | `session/prompt` issues `fs/read_text_file` for `<session cwd>/hello.txt` and `fs/write_text_file` for `<session cwd>/out.txt` (content `written by fake-agent`). Errors from the client are recorded, not fatal. Final text reports `fs read ok: <bool>, fs write ok: <bool>`. |
+| `fs-escape` | Issues `fs/read_text_file` for `/etc/passwd` and `<session cwd>/../escape.txt` plus any paths in `FAKE_AGENT_FS_PATHS` (comma separated; useful for symlink-escape tests). Every error is recorded; final text reports `fs escape requests denied: n/m`. |
+| `terminal` | Runs the full lifecycle: `terminal/create` (`echo hi`) -> `terminal/output` -> `terminal/wait_for_exit` -> `terminal/release`, then `terminal/create` (`sleep 30`) -> `terminal/kill` -> `terminal/release`. Final text reports the first exit code. Errors are recorded and reported as `terminal unavailable`. |
+| `cancel` | Streams one 100 ms-spaced text chunk 50 times (~5 s). On `session/cancel` it stops and resolves the pending prompt with `stopReason: "cancelled"`; without a cancel it ends `end_turn`. |
+| `error` | `session/prompt` fails with a JSON-RPC error (`-31001` "Rate limit exceeded for fake provider." by default). |
+| `crash` | On the first `session/prompt`, streams one text chunk and calls `process.exit(1)` mid-turn. |
+| `unknown-update` | Emits one `session/update` with the unknown tag `fake_unknown_update` (with `_meta`), one unknown notification method `x/fake_unknown`, then a normal text chunk and `end_turn`. The v1 stable SDK client drops the unknown update (it logs `Error handling notification ... -32602` on stderr) and delivers the unknown method to its `"*"` fallback; the connection must survive. |
+| `no-caps` | Initialize returns `agentCapabilities {loadSession: false}` (no session capabilities). `session/load` and `session/list` then answer `-32601`; `session/close` still resolves so teardown works. |
+| `log-requests` | Additive: records every dispatched request and notification (see `FAKE_AGENT_LOG`). Without `FAKE_AGENT_LOG` the records go to stderr instead. |
+
+`--error-code <negative int>` overrides the code used by the `error` scenario
+(`-32603` is handled explicitly; any other code gets a generic message).
+
+## Other methods
+
+These are available in every scenario (capability-gated where noted):
+
+| Method | Behaviour |
+|---|---|
+| `initialize` | Always answers `protocolVersion: 1` (like vibe-acp, it ignores the requested version). |
+| `authenticate` | `methodId: "browser-auth"` resolves `{}`; anything else is `-32602`. |
+| `session/new` | Mints `sess-fake-1`, `sess-fake-2`, ... in order and returns `{sessionId}`. A relative/absent `cwd` is stored as-is; this agent performs no path validation. |
+| `session/load` | Requires `loadSession`. Accepts `sess-canned-1` or a live session id, replays a `user_message_chunk` (`hist-1`) and an `agent_message_chunk` (`hist-2`) before resolving `{}`. Unknown ids -> `-32602` "Session not found: <id>" with `data.sessionId`. |
+| `session/list` | Requires `sessionCapabilities.list`. Returns one canned session `{sessionId:"sess-canned-1", cwd:<request cwd or last known cwd>, title:"Fake canned session", updatedAt:"2026-11-23T00:00:00.000Z"}`. |
+| `session/close` | Always resolves `{}` and forgets the session (idempotent). |
+| `session/prompt` | Unknown/closed session -> `-32002`. Otherwise runs the selected prompt scenario. |
+| `session/cancel` (notification) | Marks that session cancelled; the `cancel` scenario's pending prompt then resolves `cancelled`. |
+| any unknown request | `-32601` "Method not found: <method>" (the `"*"` fallback; never left unanswered). |
+| any unknown notification | Logged/ignored. |
+
+## Environment variables
+
+| Variable | Meaning |
+|---|---|
+| `FAKE_AGENT_LOG` | Absolute path of a JSONL request log. Every dispatched request/notification appends one line: `{"kind":"recv","method":"<method>","id":<jsonrpc id or null>}`. Notification ids are `null`. Enables logging even without `--scenario log-requests`. |
+| `FAKE_AGENT_LOG_RESET` | `1` truncates `FAKE_AGENT_LOG` at startup (otherwise the file is appended to). |
+| `FAKE_AGENT_EVENTS` | Absolute path of a JSONL behaviour-event log: `session_new`, `session_close`, `session_cancel`, `cancel_observed`, `permission_outcome`, `permission_error`, `fs_read_ok|error`, `fs_write_ok|error`, `fs_escape_denied|allowed`, `terminal_created|output|exit|killed|error`, `unknown_notification`. File contents are never logged; only paths, byte counts, codes, exit codes and messages. |
+| `FAKE_AGENT_FS_PATHS` | Comma-separated absolute paths appended to the `fs-escape` scenario's read attempts (e.g. a symlink inside the temp root that points outside it). |
+
+All log/event writes are `appendFileSync` one JSON object per line, so tests can read
+them after the process exits. Missing parent directories are created.
+
+## Notes for test authors
+
+- Spawn with `node <repo>/tests/fake-agent/fake-agent.mjs` and `stdio: ["pipe","pipe","pipe"]`.
+  stdout is protocol only; diagnostics go to stderr prefixed `fake-agent:`.
+- The process exits `0` when its ACP connection closes (stdin EOF / client gone), so a
+  client that ends the connection does not leave an orphan. The `crash` scenario is the
+  only non-zero exit (`1`).
+- `sessionCapabilities` values are objects on the wire (`{}` means supported), matching
+  the ACP v1 schema; booleans would be rejected by the SDK's zod parser. `fork: {}` is
+  included to mirror vibe-acp, but the SDK 2.9.1 stable `SessionCapabilities` type has no
+  `fork` member, so a typed client strips it while the raw initialize JSON still carries
+  it.
+- `--check` assertions: set `FAKE_AGENT_LOG` and assert the log contains `initialize`
+  but no `session/new` and no `session/prompt`.
+- Typecheck/lint policy: this directory is intentionally plain `.mjs`. `tsconfig.json`
+  includes only `.ts`/`.tsx`, so `npm run typecheck` ignores it; the flat ESLint config
+  lints `**/*.mjs` with the repository's mandate rules (no network modules, no shell
+  execution, no credential access), and this file is lint-clean without an ignore entry.
+  Vitest's default `*.test.*`/`*.spec.*` globs do not pick it up as a test.
