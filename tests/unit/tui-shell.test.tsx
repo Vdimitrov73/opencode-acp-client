@@ -66,6 +66,7 @@ function makeStdin(): FakeStdin {
 }
 
 const mounted: Instance[] = [];
+const openStdin: FakeStdin[] = [];
 
 interface MountOptions {
   readonly columns?: number;
@@ -90,6 +91,7 @@ function mount(node: ReactNode, options: MountOptions = {}): {
     maxFps: 0,
   });
   mounted.push(instance);
+  openStdin.push(stdin);
   const frame = (): string => {
     for (let index = stdout.chunks.length - 1; index >= 0; index -= 1) {
       const text = stripAnsi(stdout.chunks[index] ?? "");
@@ -106,11 +108,56 @@ function flush(milliseconds = 25): Promise<void> {
   });
 }
 
+/**
+ * Polls until a condition holds instead of sleeping a fixed interval.
+ *
+ * ink renders asynchronously and `useInput` handlers update React state, so a
+ * fixed sleep races the commit: under CPU contention an assertion can read a
+ * stale frame, or the next key can be processed before the previous one is
+ * committed (observed as "hello" submitted instead of "hello\nworld").
+ */
+async function waitFor(
+  check: () => boolean,
+  description: string,
+  timeoutMs = 10_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() >= deadline) {
+      throw new Error(`timed out after ${timeoutMs}ms waiting for ${description}`);
+    }
+    await flush(10);
+  }
+}
+
+/**
+ * Waits for the first frame and then one macrotask more: ink writes a frame at
+ * commit, but `useInput` subscribes from a passive effect, so a key written in
+ * between is delivered to no handler at all.
+ */
+async function ready(app: { frame: () => string }): Promise<void> {
+  await waitFor(() => app.frame().length > 0, "the first shell frame");
+  await flush();
+}
+
+/**
+ * Writes one key sequence after a settle tick.
+ *
+ * `useInput` removes and re-subscribes its stdin listener in a passive effect
+ * on every render (the handler identity changes), so a key written between a
+ * committed frame and that effect is delivered to no listener and lost.
+ */
+async function sendKeys(target: { stdin: FakeStdin }, keys: string): Promise<void> {
+  await flush();
+  target.stdin.write(keys);
+}
+
 afterEach(() => {
   for (const instance of mounted.splice(0)) {
     instance.unmount();
     instance.cleanup();
   }
+  for (const stdin of openStdin.splice(0)) stdin.destroy();
 });
 
 function makeView(overrides: Partial<ViewState> = {}): ViewState {
@@ -237,115 +284,111 @@ describe("shell input box", () => {
   it("builds multiline text and submits on Ctrl+Enter", async () => {
     const { props, onSubmit } = harness();
     const app = mount(<ShellApp {...props} />);
-    await flush();
+    await ready(app);
 
-    app.stdin.write("hello");
-    await flush();
-    app.stdin.write("\r");
-    await flush();
-    app.stdin.write("world");
-    await flush();
+    await sendKeys(app, "hello");
+    await waitFor(() => app.frame().includes("hello"), "the first line to render");
+    const rendersBeforeNewline = app.stdout.chunks.length;
+    await sendKeys(app, "\r");
+    await waitFor(
+      () => app.stdout.chunks.length > rendersBeforeNewline,
+      "the newline to be committed",
+    );
+    await sendKeys(app, "world");
+    await waitFor(() => app.frame().includes("world"), "the second line to render");
 
     expect(app.frame()).toContain("hello");
     expect(app.frame()).toContain("world");
 
-    app.stdin.write("\u001B[13;5u");
-    await flush();
+    await sendKeys(app, "\u001B[13;5u");
+    await waitFor(() => onSubmit.mock.calls.length === 1, "the multiline submit");
 
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(onSubmit).toHaveBeenCalledWith("hello\nworld");
-    expect(app.frame()).not.toContain("hello");
+    await waitFor(() => !app.frame().includes("hello"), "the draft to clear after submit");
   });
 
   it("recalls submitted text with Up and restores the draft with Down", async () => {
     const { props } = harness();
     const app = mount(<ShellApp {...props} />);
-    await flush();
+    await ready(app);
 
-    app.stdin.write("first");
-    await flush();
-    app.stdin.write("\u001B[13;5u");
-    await flush();
-    app.stdin.write("second");
-    await flush();
-    app.stdin.write("\u001B[13;5u");
-    await flush();
+    await sendKeys(app, "first");
+    await waitFor(() => app.frame().includes("first"), "the first draft");
+    await sendKeys(app, "\u001B[13;5u");
+    await waitFor(() => !app.frame().includes("first"), "the first submit to clear the draft");
+    await sendKeys(app, "second");
+    await waitFor(() => app.frame().includes("second"), "the second draft");
+    await sendKeys(app, "\u001B[13;5u");
+    await waitFor(() => !app.frame().includes("second"), "the second submit to clear the draft");
 
-    app.stdin.write("draft");
-    await flush();
-    expect(app.frame()).toContain("draft");
+    await sendKeys(app, "draft");
+    await waitFor(() => app.frame().includes("draft"), "the draft to render");
 
-    app.stdin.write("\u001B[A");
-    await flush();
-    expect(app.frame()).toContain("second");
+    await sendKeys(app, "\u001B[A");
+    await waitFor(() => app.frame().includes("second"), "history entry second");
 
-    app.stdin.write("\u001B[A");
-    await flush();
-    expect(app.frame()).toContain("first");
+    await sendKeys(app, "\u001B[A");
+    await waitFor(() => app.frame().includes("first"), "history entry first");
 
-    app.stdin.write("\u001B[B");
-    await flush();
-    expect(app.frame()).toContain("second");
+    await sendKeys(app, "\u001B[B");
+    await waitFor(() => app.frame().includes("second"), "history entry second again");
 
-    app.stdin.write("\u001B[B");
-    await flush();
-    expect(app.frame()).toContain("draft");
+    await sendKeys(app, "\u001B[B");
+    await waitFor(() => app.frame().includes("draft"), "the restored draft");
   });
 
   it("ignores a submit while prompting and shows a notice", async () => {
     const { props, onSubmit } = harness({ prompting: true });
     const app = mount(<ShellApp {...props} />);
-    await flush();
+    await ready(app);
 
-    app.stdin.write("queued twice");
-    await flush();
-    app.stdin.write("\u001B[13;5u");
-    await flush();
+    await sendKeys(app, "queued twice");
+    await waitFor(() => app.frame().includes("queued twice"), "the typed draft");
+    await sendKeys(app, "\u001B[13;5u");
+    await waitFor(
+      () => app.frame().includes("A prompt is in progress"),
+      "the in-progress notice",
+    );
 
     expect(onSubmit).not.toHaveBeenCalled();
-    expect(app.frame()).toContain("A prompt is in progress");
   });
 
   it("cancels the in-flight turn on Esc and clears the draft when idle", async () => {
     const busy = harness({ prompting: true });
     const busyApp = mount(<ShellApp {...busy.props} />);
-    await flush();
-    busyApp.stdin.write("\u001B");
-    await flush();
-    expect(busy.onCancelTurn).toHaveBeenCalledTimes(1);
+    await ready(busyApp);
+    await sendKeys(busyApp, "\u001B");
+    await waitFor(() => busy.onCancelTurn.mock.calls.length === 1, "the turn cancel");
 
     const idle = harness();
     const idleApp = mount(<ShellApp {...idle.props} />);
-    await flush();
-    idleApp.stdin.write("scratch");
-    await flush();
-    expect(idleApp.frame()).toContain("scratch");
-    idleApp.stdin.write("\u001B");
-    await flush();
-    expect(idleApp.frame()).not.toContain("scratch");
+    await ready(idleApp);
+    await sendKeys(idleApp, "scratch");
+    await waitFor(() => idleApp.frame().includes("scratch"), "the idle draft");
+    await sendKeys(idleApp, "\u001B");
+    await waitFor(() => !idleApp.frame().includes("scratch"), "the draft to clear on Esc");
     expect(idle.onCancelTurn).not.toHaveBeenCalled();
   });
 
   it("clears the draft on Ctrl+C instead of exiting", async () => {
     const { props } = harness();
     const app = mount(<ShellApp {...props} />);
-    await flush();
-    app.stdin.write("clear me");
-    await flush();
-    app.stdin.write("\u0003");
-    await flush();
-    expect(app.frame()).not.toContain("clear me");
+    await ready(app);
+    await sendKeys(app, "clear me");
+    await waitFor(() => app.frame().includes("clear me"), "the typed draft");
+    await sendKeys(app, "\u0003");
+    await waitFor(() => !app.frame().includes("clear me"), "the draft to clear on Ctrl+C");
   });
 
   it("routes /quit through the quit intent", async () => {
     const { props, onQuit, onSubmit } = harness();
     const app = mount(<ShellApp {...props} />);
-    await flush();
-    app.stdin.write("/quit");
-    await flush();
-    app.stdin.write("\u001B[13;5u");
-    await flush();
-    expect(onQuit).toHaveBeenCalledTimes(1);
+    await ready(app);
+    await sendKeys(app, "/quit");
+    await waitFor(() => app.frame().includes("/quit"), "the slash command");
+    await sendKeys(app, "\u001B[13;5u");
+    await waitFor(() => onQuit.mock.calls.length === 1, "the quit intent");
     expect(onSubmit).not.toHaveBeenCalled();
   });
 });
@@ -355,54 +398,56 @@ describe("shell permission prompt", () => {
     const manager = new PermissionManager();
     const { props } = harness({ permissions: manager });
     const app = mount(<ShellApp {...props} />);
-    await flush();
+    await ready(app);
 
     const first = manager.request(permissionRequest("First task"));
     const second = manager.request(permissionRequest("Second task"));
+    await waitFor(() => app.frame().includes("First task"), "the queued permission prompt");
     await flush();
 
-    let frame = app.frame();
+    const frame = app.frame();
     expect(frame).toContain("Permission required");
-    expect(frame).toContain("First task");
     expect(frame).toContain("Allow once");
     expect(frame).toContain("(+1 queued)");
 
-    app.stdin.write("2");
-    await flush();
+    await sendKeys(app, "2");
+    await waitFor(() => app.frame().includes("Second task"), "the next queued request");
 
     expect(await first).toEqual({
       outcome: { outcome: "selected", optionId: "allow_always" },
     });
-    frame = app.frame();
-    expect(frame).toContain("Second task");
-    expect(frame).not.toContain("(+1 queued)");
+    expect(app.frame()).not.toContain("(+1 queued)");
 
-    app.stdin.write("\u001B");
-    await flush();
-
+    await sendKeys(app, "\u001B");
     expect(await second).toEqual({ outcome: { outcome: "cancelled" } });
-    await flush();
-    expect(app.frame()).not.toContain("Permission required");
+    await waitFor(
+      () => !app.frame().includes("Permission required"),
+      "the permission prompt to close",
+    );
   });
 
   it("keeps the editor disabled while a permission is pending", async () => {
     const manager = new PermissionManager();
     const { props, onSubmit } = harness({ permissions: manager });
     const app = mount(<ShellApp {...props} />);
-    await flush();
+    await ready(app);
 
     const answer = manager.request(permissionRequest("Typed while pending"));
+    await waitFor(() => app.frame().includes("Typed while pending"), "the pending permission");
     await flush();
 
-    app.stdin.write("x");
+    await sendKeys(app, "x");
     await flush();
-    app.stdin.write("\u001B[13;5u");
+    await sendKeys(app, "\u001B[13;5u");
     await flush();
     expect(onSubmit).not.toHaveBeenCalled();
 
     manager.cancelAllPending("session-cancel");
-    await flush();
     expect(await answer).toEqual({ outcome: { outcome: "cancelled" } });
+    await waitFor(
+      () => !app.frame().includes("Permission required"),
+      "the permission prompt to close",
+    );
   });
 });
 

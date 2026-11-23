@@ -16,7 +16,7 @@
  * are intentionally not inherited.
  */
 
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { composeApp } from "../../src/app.js";
@@ -132,6 +132,20 @@ describe("--check diagnostic", () => {
     } finally {
       rmSync(project, { recursive: true, force: true });
       rmSync(emptyPath, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("CLI entry point", () => {
+  // Failure guarded: a missing or stripped shebang makes dist/cli/main.js
+  // non-executable, breaking `npm link` and npm-installed bin shims.
+  it("keeps the node shebang in source and in the built entry point", () => {
+    const source = readFileSync(join(process.cwd(), "src", "cli", "main.ts"), "utf8");
+    expect(source.split("\n", 1)[0]).toBe("#!/usr/bin/env node");
+
+    const built = join(process.cwd(), "dist", "cli", "main.js");
+    if (existsSync(built)) {
+      expect(readFileSync(built, "utf8").split("\n", 1)[0]).toBe("#!/usr/bin/env node");
     }
   });
 });

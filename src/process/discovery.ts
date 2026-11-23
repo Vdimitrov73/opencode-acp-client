@@ -17,7 +17,7 @@ export const DEFAULT_EXECUTABLE = "vibe-acp";
 
 /** User-facing install hint used by NotInstalledError. */
 export const INSTALL_INSTRUCTION =
-  'Install the official Mistral Vibe CLI with "uv tool install vibe" ' +
+  'Install the official Mistral Vibe CLI with "uv tool install mistral-vibe" ' +
   "(https://docs.mistral.ai/vibe/code/cli/install-setup), then retry.";
 
 export interface DiscoveryDeps {

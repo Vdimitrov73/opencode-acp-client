@@ -275,7 +275,7 @@ describe("executable discovery", () => {
     const error = caught as NotInstalledError;
     expect(error.code).toBe("not-installed");
     expect(error.exitCode).toBe(3);
-    expect(error.message).toContain("uv tool install vibe");
+    expect(error.message).toContain("uv tool install mistral-vibe");
     expect(error.message).toContain("docs.mistral.ai/vibe/code/cli/install-setup");
     expect(error.message).toContain("--exe");
     expect(error.message).toContain(empty);

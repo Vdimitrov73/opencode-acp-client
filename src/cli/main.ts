@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 /**
  * CLI entry point (package.json bin -> dist/cli/main.js).
  *
