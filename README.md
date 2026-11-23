@@ -59,12 +59,19 @@ Local link (after `npm run build`):
 npm link
 ```
 
-`package.json` maps the `opencode-acp-client` bin to `dist/cli/main.js`.
-Known limitation: the emitted `dist/cli/main.js` currently has no `#!` shebang,
-so a POSIX symlink created by `npm link` / `npm i -g .` cannot execute it
-directly. Until that is fixed, invoke `node dist/cli/main.js` (or
-`node bin/opencode-acp-client.js`) explicitly. On Windows, npm generates a
-`.cmd` shim that runs the target through node, so the shebang is not needed.
+`package.json` maps the `opencode-acp-client` bin to `dist/cli/main.js`, and the
+source entry point starts with `#!/usr/bin/env node`, which `tsc` preserves in
+the build output. A POSIX symlink created by `npm link` / `npm i -g .` therefore
+runs directly after `npm run build`:
+
+```sh
+npm i -g .
+opencode-acp-client --check
+```
+
+On Windows, npm generates a `.cmd` shim that runs the target through node.
+Without a global install, invoke `node dist/cli/main.js` (or
+`node bin/opencode-acp-client.js`) explicitly.
 
 ## Quick start
 
@@ -208,7 +215,8 @@ logs under `~/.vibe/logs`.
   protocol behavior.
 - Windows and macOS behavior is implemented and unit-tested but was not
   exercised on those hosts during development.
-- Global bin installation is affected by the missing shebang noted above.
+- Global bin installation requires `npm run build` first; the bin is a compiled
+  `dist/cli/main.js`, not the TypeScript source.
 
 ## License
 
