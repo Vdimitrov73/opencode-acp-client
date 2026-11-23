@@ -1,0 +1,216 @@
+# opencode-acp-client
+
+A standalone terminal client for the official Mistral Vibe harness (`vibe-acp`),
+speaking ACP v1 over stdio.
+
+It is a **pure ACP client**: an Ink/React TUI plus the client-side protocol
+plumbing the agent asks for. It has
+
+- **no agent loop** and no tool implementations of its own;
+- **no direct Mistral API calls** (no `@mistralai/*`, no API host, no API key);
+- **no credential access** (never reads `~/.vibe`, a keyring, `.env` or env
+  secrets, and never logs them).
+
+`vibe-acp` is the only agent: it is spawned as a subprocess, owns the model
+conversation, authentication and session storage, and talks JSON-RPC 2.0
+(newline-delimited) on stdout. Mistral documents and supports using this
+harness from third-party IDE clients over ACP
+(https://docs.mistral.ai/vibe/code/use-vibe-in-other-ides); this project relies
+only on that documented interface.
+
+Status: version 0.1.0, ACP v1 only. `--check` has been verified against
+`vibe-acp` 3.1.2 on Linux (see `docs/research/vibe-check-output.md`). A live
+interactive session that sends a model prompt has **not** been run (it requires
+explicit user authorization and is billable).
+
+## Requirements
+
+- Node.js >= 20 (verified with Node 20.19.2, npm 9.2.0).
+- The official Vibe CLI, installed and authenticated, providing `vibe-acp`
+  (discovery checks `PATH` and the usual uv/pip install locations):
+  - install: `uv tool install mistral-vibe`
+  - authenticate: `vibe --setup` (or `vibe-acp --setup`), following
+    https://docs.mistral.ai/vibe/code/cli/install-setup
+- A project directory you want the agent to work in.
+
+The client does not read or manage Vibe credentials. If Vibe is not
+authenticated, the harness answers `-32000` and the client tells you to run the
+official setup.
+
+## Install
+
+```sh
+npm install
+npm run build
+node dist/cli/main.js --check
+```
+
+Run the app from the repository:
+
+```sh
+node dist/cli/main.js /path/to/project
+# or: npm run dev -- /path/to/project   (build + run)
+# or: node bin/opencode-acp-client.js /path/to/project
+```
+
+Local link (after `npm run build`):
+
+```sh
+npm link
+```
+
+`package.json` maps the `opencode-acp-client` bin to `dist/cli/main.js`.
+Known limitation: the emitted `dist/cli/main.js` currently has no `#!` shebang,
+so a POSIX symlink created by `npm link` / `npm i -g .` cannot execute it
+directly. Until that is fixed, invoke `node dist/cli/main.js` (or
+`node bin/opencode-acp-client.js`) explicitly. On Windows, npm generates a
+`.cmd` shim that runs the target through node, so the shebang is not needed.
+
+## Quick start
+
+```sh
+uv tool install mistral-vibe
+vibe --setup                         # authenticate once, official CLI
+vibe-acp --version
+
+cd /path/to/opencode-acp-client
+npm install
+npm run build
+node dist/cli/main.js --check        # non-billable ACP handshake
+node dist/cli/main.js /path/to/project
+```
+
+`--check` output on a working install looks like:
+
+```
+opencode-acp-client --check
+platform: linux
+project: /repo/opencode-acp-client
+executable: /home/user/.local/bin/vibe-acp
+discoverySource: known-location
+protocolVersion: 1
+agentInfo.name: @mistralai/mistral-vibe
+agentInfo.version: 3.1.2
+agentCapabilities: {"loadSession":true,...}
+clientCapabilities: {"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true}
+supportedFeatures: prompt.embeddedContext, prompt.image, session.close, session.list, session.load
+authMethods: browser-auth (reported only; --check does not authenticate)
+result: ok
+```
+
+`--check` only spawns the harness, performs the ACP `initialize` handshake, and
+shuts it down. It never calls `session/new` or sends `session/prompt`.
+
+## Usage
+
+```
+opencode-acp-client [projectDir] [options]
+
+  projectDir            Project directory (default: current directory).
+  --check               Non-billable diagnostic: discover vibe-acp, complete
+                        initialize, print protocol version, agent info and
+                        capabilities, then shut down.
+  --vibe-acp <path>     Harness executable (or OPENCODE_ACP_CLIENT_VIBE_ACP).
+  -- <args...>          Append the remaining argv to the agent, verbatim.
+  -h, --help            Show help and exit.
+  -V, --version         Show the version and exit.
+```
+
+Executable precedence: `--vibe-acp` > `OPENCODE_ACP_CLIENT_VIBE_ACP` > config
+`exePath` > `PATH` > known install locations.
+
+Exit codes: `0` success / diagnostic ok; `1` runtime or diagnostic failure
+(`--check` reports a missing harness as 1); `2` usage or configuration error;
+`3` harness not installed when starting the TUI, or build output missing in the
+`bin/` launcher.
+
+Interactive keys:
+
+- Enter: newline; Ctrl+Enter (Kitty protocol) or Ctrl+S: send
+- Esc: cancel the running turn (or clear the draft when idle)
+- Ctrl+C: clear the draft; Ctrl+Q or `/quit`: quit
+- Up/Down: prompt history
+
+When stdout/stdin are not a TTY (pipes, CI), the app prints one status line per
+state change instead of rendering Ink. See `docs/troubleshooting.md`.
+
+## How it works
+
+The CLI resolves the project directory, spawns `vibe-acp` with an argument array
+and a filtered environment, and exchanges ACP v1 JSON-RPC over the child's
+stdio. A pure reducer turns `session/update` notifications into an immutable
+view model; Ink renders that model. Agent-initiated work (`fs/*`, `terminal/*`,
+`session/request_permission`) is served by the client inside a project-root
+jail, with interactive approval by default. Full design:
+[docs/architecture.md](docs/architecture.md).
+
+## Testing
+
+```sh
+npm run unit          # headless unit tests
+npm run integration   # full flows against tests/fake-agent
+npm test              # both, sequentially
+```
+
+Fake-agent-first rule: every development step and every regression test runs
+against the deterministic fake ACP agent under `tests/fake-agent` (no network,
+no credentials, no model). The real harness is used only for `--check` or an
+interactive session the user explicitly authorized.
+
+Manual fake-agent run:
+
+```sh
+FAKE_AGENT_LOG=/tmp/fake.jsonl FAKE_AGENT_EVENTS=/tmp/events.jsonl \
+  node tests/fake-agent/fake-agent.mjs --scenario stream
+```
+
+See [tests/fake-agent/README.md](tests/fake-agent/README.md) for scenarios and
+environment variables, and [docs/development.md](docs/development.md) for the
+workflow.
+
+## Security
+
+- Subprocess lifecycle with a bounded shutdown ladder and process-group kill;
+  no orphaned agents.
+- Filesystem and terminal requests are confined to the project root
+  (symlink-safe) with read/write byte caps.
+- Permissions default to ask; dangerous or session-wide grants are never
+  auto-approved; timeouts deny.
+- Credentials are never read, copied or logged; the child gets an allowlisted
+  environment.
+- No network server, no direct Mistral API, no shell string execution.
+- Enforced by the dependency allowlist, ESLint rules and `npm run
+  audit:mandate`.
+
+Details and limitations: [SECURITY.md](SECURITY.md).
+
+## Logs and configuration
+
+The client owns a platform config directory outside `~/.vibe`:
+
+- Linux: `$XDG_CONFIG_HOME/opencode-acp-client` (default
+  `~/.config/opencode-acp-client`)
+- macOS: `~/Library/Application Support/opencode-acp-client`
+- Windows: `%APPDATA%\opencode-acp-client`
+
+`config.json` and `logs/app.log` live there; `OPENCODE_ACP_CLIENT_CONFIG_DIR`
+overrides the whole tree (absolute paths only, never inside `~/.vibe`). The log
+is file-only and redacted; it is never written to stdout. Vibe keeps its own
+logs under `~/.vibe/logs`.
+
+## Limitations
+
+- Protocol v1 only. A v2 answer closes the connection with an explicit error.
+- No authentication UI: authenticate with the official Vibe CLI.
+- No session resume/fork/delete/config-option UI; `session/load` and
+  `session/list` are used only when the agent advertises them.
+- No live model prompt has been run in this repository; the fake agent covers
+  protocol behavior.
+- Windows and macOS behavior is implemented and unit-tested but was not
+  exercised on those hosts during development.
+- Global bin installation is affected by the missing shebang noted above.
+
+## License
+
+No license file or `license` field is present in this repository yet. Add one
+before redistributing or publishing the package.

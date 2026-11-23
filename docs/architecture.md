@@ -1,66 +1,73 @@
 # Architecture - opencode-acp-client
 
-Task T05, plan 20261123-opencode-acp-client (revision 2). Status: initial version,
-finalized by T20 against the implemented tree.
-
+Final version (T20), matching the implemented tree. Initial draft: T05.
 Sources consolidated: `docs/research/vibe-harness.md` (T01),
-`docs/research/acp-protocol.md` (T02), `docs/research/community-implementations.md`
-(T03), `docs/research/tui-stack.md` (T04).
+`docs/research/acp-protocol.md` (T02),
+`docs/research/community-implementations.md` (T03),
+`docs/research/tui-stack.md` (T04), plus the source files cited below.
 
 ## 1. What this program is
 
-A standalone TypeScript terminal application that acts as an ACP v1 **client** to the
-official Mistral Vibe harness, `vibe-acp`, spawned as a subprocess over stdio. It is a
-client plus a UI and nothing else:
+A standalone TypeScript terminal application that acts as an ACP v1 client to
+the official Mistral Vibe harness, `vibe-acp`, spawned as a subprocess over
+stdio. It is a client plus a UI and nothing else:
 
-- no agent loop, no tool implementations of its own, no model orchestration;
-- no direct calls to any Mistral API host (enforced at build time, section 8.4);
-- no reading, copying, logging or duplicating Vibe credentials (`~/.vibe`, keyring,
-  `.env`, env secrets);
-- no terminal multiplexing tricks: `vibe-acp` owns the protocol session, we own the
-  screen.
+- no agent loop, no tool implementations, no model routing;
+- no direct calls to any Mistral API host, enforced at build time (section 10.4);
+- no reading, copying, logging or duplicating Vibe credentials (`~/.vibe`,
+  keyring, `.env`, env secrets);
+- no terminal multiplexing tricks: `vibe-acp` owns the protocol session and the
+  screen belongs to this client.
 
 The ACP layer (process, acp, session, state, permissions) is UI-independent and
-testable headless. The TUI is a renderer over an immutable view model.
+testable headless. The TUI renders an immutable view model.
 
-## 2. Component map (11 mandated components)
+Mistral documents ACP integration of this harness with third-party IDE clients
+(https://docs.mistral.ai/vibe/code/use-vibe-in-other-ides). This client uses
+only that documented interface.
 
-| # | Component | Directory | Owns |
+## 2. Component map (11 components)
+
+| # | Component | Real location | Owns |
 |---|---|---|---|
-| 1 | CLI entry / args / config | `src/cli`, `bin/` | argv parsing, mode selection (`tui` / `--check`), absolute project dir, object graph composition, exit codes |
-| 2 | vibe-acp process manager | `src/process` | discovery, spawn with arg arrays, stdio pipes, stderr capture, shutdown ladder, orphan protection, startup timeout |
-| 3 | ACP client | `src/acp` | SDK `client()` app, `ndJsonStream`, initialize handshake, capability ledger, typed request/notify, reverse-request registry |
-| 4 | Session manager | `src/session` | `session/new` (absolute cwd), `prompt`, `cancel`, capability-gated `load`/`list`/`close`, session id bookkeeping |
-| 5 | Filesystem client methods | `src/acp/fs` | `fs/read_text_file`, `fs/write_text_file` with project-root jail and symlink-safe resolution |
-| 6 | Terminal client methods | `src/acp/terminal` | `terminal/create`, `output`, `wait_for_exit`, `kill`, `release`; buffered output, exit status, cleanup |
-| 7 | Permission manager | `src/permissions` | pending queue, ask-first policy, option-id mapping, timeout reject, cancel-all, event stream |
-| 8 | Event / state manager | `src/state` | pure `SessionUpdate` -> `ViewState` reducer, unknown-variant audit, subscription for the TUI |
-| 9 | TUI | `src/tui` | Ink shell (header, input, status bar, resize) and conversation rendering (markdown, code, reasoning, tool calls, diffs) |
-| 10 | Config manager | `src/config` | platform config dir independent of `~/.vibe`, schema, load/save, defaults |
-| 11 | Logging / diagnostics | `src/logging` | file-only sink, levels, redaction, crash bundle assembly |
+| 1 | CLI entry / args / composition | `src/cli/` (`main.ts`, `args.ts`, `check.ts`, `app-root.tsx`), `src/app.ts` | argv parsing, mode selection (`tui` / `--check`), absolute project dir, object graph, exit codes |
+| 2 | vibe-acp process manager | `src/process/` | discovery, spawn with arg arrays, stdio pipes, stderr capture, shutdown ladder, orphan guards |
+| 3 | ACP client | `src/acp/client.ts`, `src/acp/registry.ts` | SDK `client()` app, `ndJsonStream`, initialize handshake, capability ledger, typed requests/notifications, reverse-request registry |
+| 4 | Session manager | `src/session/` (`manager.ts`, `types.ts`) | `session/new`, `prompt`, `cancel`, capability-gated `load`/`list`/`close`, replay routing |
+| 5 | Filesystem methods | `src/acp/fs.ts`, `src/acp/path-guard.ts` | `fs/read_text_file`, `fs/write_text_file`, root jail, symlink-safe resolution, size caps |
+| 6 | Terminal methods | `src/acp/terminal.ts` | `terminal/create|output|wait_for_exit|kill|release`, byte-capped output, process-group kill |
+| 7 | Permission manager | `src/permissions/` | pending queue, ask-first policy, dynamic option ids, timeout deny, cancel-all |
+| 8 | Event / state manager | `src/state/`, `src/core/state.ts` | pure `SessionUpdate` reducer, unknown-variant audit, subscription for the TUI |
+| 9 | TUI | `src/tui/`, `src/cli/app-root.tsx` | Ink shell (header, input, status bar, permission prompt, resize) and conversation rendering |
+| 10 | Config manager | `src/config/`, `src/core/config.ts` | platform config dir outside `~/.vibe`, strict schema, load/save |
+| 11 | Logging / diagnostics | `src/logging/` | file-only sink, levels, redaction, rotation |
 
 ## 3. Architecture diagram
 
 ```
 +--------------------------------------------------------------------------------------+
-| (1) CLI ENTRY / ARGS / COMPOSITION            src/cli/**   bin/opencode-acp-client.js |
-| argv: [projectDir] [--check] [--exe <path>] [--log-level <lvl>] [--help]              |
-| resolve projectDir to absolute; mode = tui | check; wire the graph below; exit codes   |
+| (1) CLI ENTRY / ARGS / COMPOSITION          src/cli/**   package.json bin:            |
+| argv: [projectDir] [--check] [--vibe-acp <path>] [-- <agent args>] [-h|--help]         |
+|       [-V|--version]                                                                  |
+| resolve projectDir to an absolute realpath; mode = tui | check; exit 0/1/2            |
+| bin launcher (bin/opencode-acp-client.js) selects 3 when dist/ is missing             |
 +----------------+--------------------------------+-----------------------------------+
                  |                                |
-                 | config load / overrides        | open log sink early (before spawn)
+                 | config load / overrides        | open file log early (before spawn)
                  v                                v
   +-------------------------------+   +------------------------------------------------+
   | (10) CONFIG MANAGER           |   | (11) LOGGING / DIAGNOSTICS                     |
-  | src/config                    |   | src/logging                                    |
-  | platform config dir only:     |   | file-only sink (never fd1, never fd2-as-       |
-  |  linux  $XDG_CONFIG_HOME/...  |   | protocol); level filter; redaction of env /    |
-  |  macos  ~/Library/Application |   | tokens / API-key shaped strings; stderr tap    |
-  |         Support/...           |   | from (2); crash bundle (versions, caps, tail)  |
-  |  win32  %APPDATA%/...         |   +-----------------------+------------------------+
-  | schema: exePath, extraArgs,   |                           ^
-  | theme, permissions, logLevel  |                           | log records
-  | NEVER opens ~/.vibe, keyring  |                           | from every module
+  | src/config, src/core/config   |   | src/logging                                    |
+  | platform config dir only:     |   | file-only sink (<configDir>/logs/app.log):     |
+  |  linux  $XDG_CONFIG_HOME/...  |   | levels, 1 MiB rotation, redaction before       |
+  |  macos  ~/Library/Application |   | serialization; stderr tap from (2); never fd1  |
+  |         Support/...           |   +-----------------------+------------------------+
+  |  win32  %APPDATA%/...         |                           ^
+  | strict zod schema: exePath,   |                           | log records
+  | extraArgs, theme, logLevel,   |                           | from every module
+  | permissionPolicy, timeouts,   |                           |
+  | optional projectDir           |                           |
+  | never opens ~/.vibe/keyring   |                           |
   +---------------+---------------+                           |
                   | exePath, args, permission policy          |
                   v                                           |
@@ -68,11 +75,11 @@ testable headless. The TUI is a renderer over an immutable view model.
   | (2) PROCESS MANAGER           |                           |
   | src/process                   |                           |
   | discover(): config -> PATH    |                           |
-  | spawn(exe, args[]) -> pipes   |                           |
+  |   -> known locations          |                           |
+  | spawn(exe, argv[]) shell:false|                           |
   | stdout reserved for protocol  |                           |
-  | stderr -> ring buffer + (11)  |                           |
-  | shutdown() ladder (8.2)       |---------------------------+
-  | orphan guard (8.2)            |
+  | stderr -> 64 KiB tail + log   |                           |
+  | shutdown ladder + tree kill   |---------------------------+
   +---------------+---------------+                |
                   |                               |
      stdin: NDJSON (client -> agent)  ^           | stderr
@@ -81,8 +88,8 @@ testable headless. The TUI is a renderer over an immutable view model.
 +-----------------------------------------------------------------------------------+
 |  vibe-acp SUBPROCESS  (official Mistral Vibe harness, unmodified, no args required) |
 |  stdin  <- JSON-RPC 2.0 requests + notifications, newline-delimited UTF-8          |
-|  stdout -> JSON-RPC ONLY. Never human text, never logs, so never parsed otherwise   |
-|  stderr -> diagnostics; captured by (2), written by (11), never shown as output     |
+|  stdout -> JSON-RPC only. Never human text, never logs.                            |
+|  stderr -> diagnostics; captured by (2), written by (11), never parsed as protocol |
 +-----------------------------------------+------------------------------------------+
                                           | bytes (NDJSON, multi-MB lines possible)
                                           v
@@ -90,677 +97,532 @@ testable headless. The TUI is a renderer over an immutable view model.
 | (3) ACP CLIENT                                  src/acp   |  | (5) FS METHODS      |
 |                                                          |  | src/acp/fs          |
 |  acp.client({ name })                                    |  |                     |
-|    .onRequest / .onNotification  (registered handlers)   |  | fs/read_text_file   |
-|    .connectWith( acp.ndJsonStream(                       |<-+ fs/write_text_file  |
+|    .onRequest / .onNotification                          |  | fs/read_text_file   |
+|    .connect(acp.ndJsonStream(                            |<-+ fs/write_text_file  |
 |        Writable.toWeb(child.stdin),                      |  |                     |
-|        Readable.toWeb(child.stdout) ) )                  |  | root-set check +    |
+|        Readable.toWeb(child.stdout)))                    |  | root-set check +    |
 |                                                          |  | realpath containment|
-|  - initialize: protocolVersion 1, clientCapabilities     |  | -32002 for escapes  |
-|    = implemented set only, clientInfo                    |  | and missing files   |
-|  - capability ledger (agent capabilities -> feature gate)|  |                     |
-|  - typed request() / notify() to the agent               |  +----------+----------+
-|  - reverse-request router:                               |             ^
-|      fs/*            -> (5)                               |             |
+|  - initialize: protocolVersion 1, clientCapabilities      |  | -32602 on escape,   |
+|    fs + terminal only, clientInfo                        |  | missing file or     |
+|  - capability ledger (agent caps -> feature gate)        |  | size overflow       |
+|  - typed request() / notify() to the agent               |  |                     |
+|  - reverse router:                                       |  +----------+----------+
+|      fs/*            -> (5)                               |             ^
 |      terminal/*      -> (6)                               |             |
 |      request_permission -> (7)                            |             |
-|      elicitation/create -> (9) form, else -32602          |             |
+|      elicitation/create -> -32602 (not advertised)        |             |
 |      anything else    -> -32601 (never silence)           |             |
 +----+--------------------------------+--------------------+             |
      |                                |                                  |
-     | session/update notifications    | handles return to (3) via SDK     |
-     | (all 19 v1 variants + replay)   | handler promise                   |
+     | session/update notifications    | handles return to (3) via SDK    |
+     | (all 19 v1 variants handled;    | handler promise                  |
+     | unknown tag -> audit list)      v                                  |
      v                                v                                  |
 +------------------------------+   +-----------------------------+        |
 | (4) SESSION MANAGER          |   | (6) TERMINAL METHODS        |        |
 | src/session                  |   | src/acp/terminal            |<-------+
 |                              |   |                             |
-| new(cwd absolute)            |   | terminal/create (no PTY)    |
-| prompt(blocks)               |   | terminal/output (byte cap)  |
-| cancel()                     |   | terminal/wait_for_exit      |
-| load/list/close ONLY if the  |   | terminal/kill               |
-| agent advertised them        |   | terminal/release (invalidate|
-| emits AcpEvent stream        |   | + kill if running)          |
+| newSession(cwd absolute)     |   | terminal/create (no PTY,    |
+| prompt(text)                 |   |   argv array, cwd jailed)   |
+| cancel()                     |   | terminal/output (256 KiB    |
+| load/list/close ONLY if the  |   |   buffer, outputByteLimit)  |
+| agent advertised them        |   | terminal/wait_for_exit      |
+| routes updates to (8)        |   | terminal/kill (group)       |
+|                              |   | terminal/release (kill +    |
+|                              |   |   invalidate, idempotent)   |
 +--------------+---------------+   +-----------------------------+
                |
-               | AcpEvent (sessionUpdate | promptResult | error | lifecycle)
+               | session updates / prompt result / lifecycle
                v
 +------------------------------+   +-----------------------------+
 | (8) EVENT / STATE MANAGER    |   | (7) PERMISSION MANAGER      |
-| src/state                    |   | src/permissions             |
+| src/state, src/core/state    |   | src/permissions             |
 |                              |   |                             |
-| reduce(ViewState, AcpEvent)  |   | queue of pending requests   |
-|   -> ViewState   (pure)      |   | default: ask                |
-| never throws; unknown tag -> |   | never auto-approve dangerous|
-| audit list (not silent drop) |   | option ids from the agent,  |
-| no import of src/tui         |   | mapped dynamically          |
-| caps: bounded ring buffers   |   | timeout -> reject           |
-+--------------+---------------+   | cancelAll() on session/cancel|
-               |                   +--------------+--------------+
-               | snapshot + subscribe               ^
-               v                                   | answer(id, optionId | cancel)
+| reduceSessionUpdate(state,   |   | FIFO pending queue          |
+|   update) -> ViewState pure  |   | default: ask                |
+| never throws; unknown tag -> |   | dangerous/session-wide never |
+| unknownUpdates audit list    |   | auto-approved               |
+| no import of src/tui         |   | option ids read from agent  |
+| caps: text 100k, output 8k,  |   | 5 min timeout -> deny       |
+| 500 finalized messages       |   | cancelAllPending() on cancel|
++--------------+---------------+   +--------------+--------------+
+               |                                  ^
+               | snapshot + subscribe             | answer(id, optionId | cancelled)
+               v                                  |
 +----------------------------------------------------------------------------+
-| (9) TUI   src/tui   (Ink 6 + React 19)                                     |
+| (9) TUI   src/tui + src/cli/app-root.tsx   (Ink 6 + React 19)              |
 |                                                                            |
-|  shell/  header: app | agent name+version | protocol v | conn | cwd        |
-|          multiline editor (Enter newline, Ctrl+Enter send, Esc cancel)     |
-|          status bar: activity, session, shortcuts; resize handling         |
+|  shell/  header: app | agent name+version | connection | project dir       |
+|          multiline InputBox (Enter newline, Ctrl+Enter/Ctrl+S send,        |
+|            Esc cancel, Ctrl+C clear, Ctrl+Q quit)                          |
+|          StatusBar: activity, session, shortcuts; resize handling          |
 |  conversation/  <Static> finalized messages, live tail for streaming       |
 |  shell/PermissionPrompt  inline prompt; resolves (7) without blocking      |
+|  shell/plain.ts  non-TTY fallback: one status line per state change        |
 |                                                                            |
-|  intents out: submit(text) | cancelTurn() | answerPermission() | quit()    |
+|  intents out: onSubmit(text) | onCancelTurn() | onQuit()                   |
 +----------------------------------------------------------------------------+
 ```
 
-Read the diagram as three columns: the left spine is lifecycle and configuration, the
-middle column is the wire (process, ACP, session, state), the right column is the
-agent-initiated work (fs, terminal, permission) plus rendering. Handlers (5)(6)(7)
-return their results *up* to (3) through the SDK handler promise; there is no second
-channel.
+Read the diagram as three columns: the left spine is lifecycle and
+configuration, the middle column is the wire (process, ACP, session, state), the
+right column is agent-initiated work (fs, terminal, permission) plus rendering.
+Handlers (5)(6)(7) return their results up to (3) through the SDK handler
+promise; there is no second channel.
 
 ## 4. Data flow
 
 ### 4.1 Startup (interactive)
 
-1. (1) parses argv, resolves `projectDir` to an absolute path, loads config via (10),
-   opens the log file via (11).
-2. (2) `discover()` resolves the executable: config `exePath` -> PATH -> known install
-   locations. Failure is a user-facing diagnostic, not a crash (see `--check`).
-3. (2) `spawn(exe, args[], { cwd: projectDir, stdio: ["pipe","pipe","pipe"] })`. No
-   shell string, ever. stderr is drained into a ring buffer and the log.
-4. (3) builds `ndJsonStream(Writable.toWeb(stdin), Readable.toWeb(stdout))` and
-   registers reverse handlers before `connectWith`, so no early request can be missed.
-5. (3) sends `initialize` with `protocolVersion: 1`, `clientInfo`, and only the
-   capabilities actually implemented. Response is validated: a non-1 version closes the
-   connection with a clear message.
-6. (4) creates a session with `cwd = projectDir` (absolute). `session/list` is offered
-   to the UI only if the agent advertised it.
+1. (1) parses argv, resolves `projectDir` to an absolute realpath (a missing
+   or non-directory path is a usage error, exit 2), loads config via (10), opens
+   the log file via (11).
+2. (2) resolves the executable: config `exePath` -> `PATH` -> known install
+   locations (`src/process/discovery.ts`).
+3. (2) spawns `spawn(executable, args, { cwd, env, shell: false, stdio:
+   ["pipe","pipe","pipe"] })`. The env is an allowlist plus explicit overrides
+   (`src/process/env.ts`). stderr is drained into a 64 KiB tail and the log.
+4. (3) builds `acp.ndJsonStream(Writable.toWeb(stdin), Readable.toWeb(stdout))`,
+   registers reverse handlers, then sends `initialize` with `protocolVersion: 1`,
+   `clientInfo`, and only the capabilities backed by handlers. A non-1 answer
+   closes the connection with a `ProtocolError`.
+5. (7) registers `session/request_permission` after the client starts, so the
+   last registration wins over the client's fail-closed default
+   (`src/app.ts:399`).
+6. (4) creates a session with `cwd = projectDir` (absolute).
 7. (9) renders the header from the capability ledger and connection state.
+   If stdout/stdin are not TTYs, `shell/plain.ts` prints status lines instead.
 
 ### 4.2 Startup (`--check`, non-billable)
 
-Same steps 1-5, then print negotiated protocol version, `agentInfo`, and the capability
-ledger, then run the shutdown ladder. `--check` never calls `session/new`, never sends
-`session/prompt`, and never creates a session. This is asserted in tests by
-instrumenting the fake agent's request log.
+Same discovery and handshake steps, then print the negotiated protocol version,
+agent info, agent capabilities, advertised client capabilities, supported
+features and auth methods, then run the shutdown ladder
+(`src/cli/check.ts:78-205`). `--check` never calls `session/new`, never sends
+`session/prompt`, never authenticates, and is bounded by a 15 s timeout
+(`DEFAULT_CHECK_TIMEOUT_MS`). Integration tests assert the zero-prompt property
+from the fake agent's request log.
 
 ### 4.3 Prompt turn
 
-1. (9) submits text -> (4) `prompt(sessionId, [{type:"text", text}])`.
-2. (3) streams `session/update` notifications in arrival order per session.
-3. (3) forwards each update to (8) as an `AcpEvent`.
-4. (8) reduces into a new immutable `ViewState`: append deltas to the streaming tail,
-   upsert tool calls by `toolCallId`, replace plan blocks, record usage, patch session
-   info.
-5. (9) re-renders only the tail; finalized messages move into `<Static>` once and are
-   never re-rendered.
-6. Turn ends when the `session/prompt` promise resolves with `stopReason`. (8) marks the
-   tail finalized and records the stop reason row when it is not `end_turn`.
+1. (9) submits text -> (4) `prompt(text)`.
+2. (3) delivers `session/update` notifications in arrival order.
+3. (4) routes each update to (8) and filters by active session.
+4. (8) produces a new immutable `ViewState`: append text deltas, upsert tool
+   calls by `toolCallId`, replace plan blocks, record usage and session info.
+5. (9) re-renders the live tail; finalized messages move into `<Static>` once.
+6. The turn ends when the prompt response resolves with `stopReason`; (8)
+   finalizes the tail and records a system row for non-`end_turn` stops.
 
 ### 4.4 Reverse request (agent -> client)
 
-1. Agent sends `fs/read_text_file`, `terminal/create`, `session/request_permission`,
-   `elicitation/create`, or an unknown method.
-2. (3) dispatches to the registered handler: (5), (6), (7), (9)-form, or the default
-   which returns JSON-RPC `-32601`.
-3. (5)/(6) validate the path/command against the session root set *at the time of use*
-   and perform the I/O; they return a typed result or throw a `RequestError` with the
-   right code (`-32002` for missing file / unknown terminal, `-32602` for unadvertised
-   elicitation mode).
-4. (7) enqueues a `PendingPermission`, publishes it on its event stream, and awaits the
-   user. On `session/cancel` it answers every pending request as `cancelled`.
-5. Unanswered requests deadlock the agent, so every code path returns either a result or
-   an explicit error. Handler exceptions become JSON-RPC errors, never silence.
+1. Agent sends `fs/read_text_file`, `terminal/create`,
+   `session/request_permission`, `elicitation/create`, or an unknown method.
+2. (3) dispatches to the registered handler: (5), (6), (7), the
+   elicitation handler, or the `"*"` fallback which returns `-32601`.
+3. (5)/(6) validate the path/command against the project root set at the time
+   of use and perform the I/O; failures throw `RequestError` (`-32602` for a
+   rejected path, `-32002` for an unknown terminal).
+4. (7) enqueues a permission, publishes it, and awaits the user. On
+   `session/cancel` or shutdown it answers every pending request as `cancelled`
+   (a deny on the vibe side).
+5. No reverse request is left unanswered: a result or an explicit error is
+   always returned, otherwise the agent would deadlock.
 
 ### 4.5 Cancel
 
-(9) `cancelTurn()` -> (4) sends `session/cancel` notification -> (7) answers all pending
-permissions with `{outcome:{outcome:"cancelled"}}` -> (8) marks unfinished tool calls
-cancelled -> the pending prompt resolves with `stopReason: "cancelled"`.
+(9) `onCancelTurn` -> (4) sends the `session/cancel` notification and waits up
+to 5 s for the prompt to settle -> (7) answers all pending permissions with
+`cancelled` -> (8) marks unfinished tool calls cancelled -> the prompt resolves
+with `stopReason: "cancelled"`.
 
 ### 4.6 Teardown
 
-(9) quit -> (4) `close()` for the active session if advertised -> (3) `close()`
-(connection closed, pending requests rejected with a typed `ConnectionClosed` error) ->
-(2) shutdown ladder -> (11) flush -> process exit.
+`quit()` resolves the app's `done` promise and runs (`src/app.ts:307-361`):
+permissions `cancelAllPending("shutdown")` -> session shutdown (gated
+`session/close`, then client close) -> process shutdown ladder -> confirm exit
+or force-kill the tree -> store marked closed -> logger flush. The ladder is
+idempotent and bounded.
 
 ## 5. Locked decisions
 
 | Decision | Locked value | Justification |
 |---|---|---|
-| Runtime | Node >= 20, ESM (`"type":"module"`, tsconfig `NodeNext`) | verified Node 20.19.2 on the target machine; ACP SDK, ink 6 and marked are ESM-only |
-| Distribution | npm package with a `bin` entry (`opencode-acp-client` -> `dist/cli/main.js`) | simplest cross-platform channel; Node SEA on v20 is experimental and CJS-main only, which conflicts with the ESM-only dependency chain |
-| TUI library | `ink@^6.8.0` + `react@^19` | ink 6 declares `engines.node >= 20`; ink 7/8 require Node >= 22 |
-| TUI library rejected | OpenTUI (`@opentui/core`) | `engines` are `bun >= 1.3.14` or `node >= 26.4.0` (+ `--experimental-ffi`); hard blocker on Node 20 |
-| ACP SDK | `@agentclientprotocol/sdk@^2.9.1` (v1 stable root import) + peer `zod` | published 2026-11-21; modern `client()` API; legacy `ClientSideConnection` classes were removed in 2.x |
-| Transport | `acp.ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout))` | no `StdioClientTransport` exists in 2.x; the SDK example uses exactly this |
-| Markdown | `marked@^12` + `marked-terminal@^7` | marked-terminal 8 requires Node >= 22.12 and pairs with marked >= 13; the v7/marked 12 pair is the Node 20 combination |
-| Code highlight | `emphasize@^7` (alternative: `shiki@^4.6.0`) | emphasize has no engines cap and emits ANSI via highlight.js 11; shiki is higher quality but heavier |
-| Diffs | `diff@^9` | compute line diffs for `ToolCallContent {type:"diff"}` and color them ourselves |
-| Tests | `vitest` (unit + integration), fake ACP agent under `tests/fake-agent` | fake agent gates all development before any real Vibe session |
-| Lint | `eslint` flat config | flat config is the supported format; carries the mandate rules in 8.4 |
-| Subprocess | `node:child_process` `spawn` with **arg arrays only** | no shell interpolation, no command-injection surface |
+| Runtime | Node >= 20, ESM (`"type":"module"`, tsconfig `NodeNext`) | verified Node 20.19.2; the ACP SDK, Ink 6 and marked are ESM-only |
+| Distribution | npm `bin` -> `dist/cli/main.js`; a separate `bin/opencode-acp-client.js` launcher reports a missing build with exit 3 | simplest cross-platform channel; Node SEA on v20 is experimental and CJS-main only |
+| TUI library | `ink@^6.8.0` + `react@^19` (installed 6.8.0 / 19.3.1) | Ink 6 supports Node >= 20; Ink 7+ requires Node >= 22 |
+| TUI library rejected | OpenTUI (`@opentui/core`) | requires Bun or Node >= 26 with experimental FFI |
+| ACP SDK | `@agentclientprotocol/sdk@^2.9.1` + peer `zod@^3.25` | published 2026-11-21; `client()` API; connection classes removed in 2.x |
+| Transport | `acp.ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout))` | no `StdioClientTransport` in 2.x; matches the SDK examples |
+| Markdown | `marked@^12` + `marked-terminal@^7` | marked-terminal 8 requires Node >= 22 |
+| Code highlight | `emphasize@^7` | no engines cap; ANSI output via highlight.js |
+| Diffs | `diff@^9` | line diffs for tool-call diff content |
+| Tests | `vitest` unit + integration, fake ACP agent in `tests/fake-agent` | fake agent gates development before any real Vibe session |
+| Lint | ESLint 9 flat config | carries the import/shell/network mandate rules |
+| Subprocess | `node:child_process` `spawn` with arg arrays only, `shell: false` | no shell interpolation, no command-injection surface |
+| TypeScript | `strict`, `noUncheckedIndexedAccess`, `noUnusedLocals/Parameters`, `verbatimModuleSyntax` | strictness is a project rule (`tsconfig.json`) |
 
-### 5.1 Dependency allowlist (T07 enforces this list)
+Runtime dependency allowlist (`scripts/audit-mandate.mjs:68-88`): SDK, zod, ink,
+react, marked, marked-terminal, emphasize, diff. Explicitly not allowed:
+`@mistralai/*`, LLM/HTTP SDKs, keytar/keyring/libsecret, native addons.
 
-Runtime:
-
-| Package | Version | Why |
-|---|---|---|
-| `@agentclientprotocol/sdk` | `^2.9.1` | ACP v1 client, `client()` + `ndJsonStream` |
-| `zod` | `^3.25.76` | required peer of the SDK (range `^3.25.76 || ^4.0.0`); lowest supported range avoids v4 migration risk in schemas we do not own |
-| `ink` | `^6.8.0` | Node >= 20 compatible TUI renderer |
-| `react` | `^19.0.0` | ink 6 peer requirement |
-| `marked` | `^12.0.0` | markdown tokenizer compatible with marked-terminal 7 |
-| `marked-terminal` | `^7.0.0` | markdown -> ANSI; `engines.node >= 16`; peer `marked >=1 <13` |
-| `emphasize` | `^7.0.0` | code-block syntax highlighting to ANSI |
-| `diff` | `^9.0.0` | tool-call diff rendering |
-
-Explicitly **not** allowed: `@mistralai/*`, any LLM/HTTP SDK, `keytar`, `keyring`,
-`libsecret`, any native addon, any package that opens `~/.vibe`. Everything not on the
-list is rejected by the allowlist check in T07.
-
-Dev: `typescript`, `vitest`, `eslint`, `@types/node`, `@types/react`. Exact versions are
-pinned by the committed `package-lock.json` at T07; no floating ranges in `dependencies`
-beyond the caret upper bounds above.
-
-### 5.2 Rejected alternatives
-
-- OpenTUI: better built-in markdown/code/diff widgets, but runtime floor excludes Node
-  20 and it needs either Bun or `--experimental-ffi`.
-- Bun as the required runtime: not installed on the target machine; optional
-  `bun build --compile` remains a future extra channel only.
-- Node SEA single binary: experimental on Node 20, CJS main only, conflicts with the
-  ESM-only dependency chain.
-- `ink-markdown`, `cli-highlight` as direct deps: unmaintained / stale.
-- Reusing OpenCode internals or the community `opencode-acp-client` server bridge:
-  requires the OpenCode v2 binary as UI, violating the independent-app decision.
-
-## 6. File layout
+## 6. File layout (actual)
 
 ```
 opencode-acp-client/
-  package.json                  name, bin, engines.node >= 20, type: module
-  package-lock.json             committed; exact pins
-  tsconfig.json                 strict, NodeNext, noUncheckedIndexedAccess
-  eslint.config.js              flat config + no-restricted-imports (8.4)
-  vitest.config.ts
+  package.json                 name, bin, engines.node >= 20, type: module
+  package-lock.json            committed exact pins
+  tsconfig.json                strict, NodeNext, noUncheckedIndexedAccess, noEmit
+  tsconfig.build.json          emits src/ -> dist/
+  eslint.config.mjs            flat config + mandate rules
+  vitest.config.ts             30 s timeouts, passWithNoTests
   bin/
-    opencode-acp-client.js      thin launcher -> dist/cli/main.js
+    opencode-acp-client.js     optional launcher -> dist/cli/main.js (exit 3 if missing)
+  scripts/
+    audit-mandate.mjs          source scan + manifest/allowlist audit
   src/
-    core/                       shared types and interfaces, no I/O
-      index.ts
-      acp-types.ts              re-exported subset of SDK types we depend on
-      view-model.ts             ViewState / Segment / MessageEntry (section 7.8)
-      errors.ts                 AppError, CapabilityError, PathEscapeError, ...
-      interfaces.ts             ProcessManager, AcpClient, SessionManager, ...
-      capabilities.ts           AgentFeature union + ledger types
+    app.ts                     composition root: start/stop, renderer selection
     cli/
-      main.ts                   entry: mode dispatch
-      args.ts                   argv parser + usage
-      check.ts                  --check flow (handshake only)
-      app.ts                    composition root for TUI mode
+      main.ts                  entry, mode dispatch, version, exit codes
+      args.ts                  argv parser, usage text, env override
+      check.ts                 --check handshake diagnostic
+      app-root.tsx             Ink root (store subscription, intents)
+    core/                      shared types, no I/O
+      types.ts                 ids, AgentInfo, StopReason, Usage, Unsubscribe
+      state.ts                 view model (section 8)
+      errors.ts                AppError hierarchy and JSON-RPC mapping helpers
+      capabilities.ts          AgentFeature union, ledger types
+      config.ts                strict config schema and defaults
+      logging.ts               Logger/Redactor interfaces, LogLevel
+      permissions.ts           pending permission and outcome types
+      process.ts               ProcessHandle, ShutdownOptions, ProcessManager
+      transport.ts             transport interface (requests/notifications)
+      index.ts                 barrel
     process/
-      discover.ts               executable discovery per platform
-      manager.ts                spawn / shutdown / signal handlers
-      orphan-guard.ts           pdeathsig | win-job-object | stdin-eof
-      stderr.ts                 stderr line capture + ring buffer
+      discovery.ts             config -> PATH -> known locations
+      discover.ts              re-export shim
+      manager.ts               ProcessManager: resolve, spawnAgent, shutdownAll, signals
+      handle.ts                one child: pipes, stderr capture, shutdown ladder
+      kill.ts                  process-group kill, taskkill /T /F
+      env.ts                   child env allowlist
+      stderr.ts                64 KiB ring buffer, line cap
+      platform.ts              platform detection
+      index.ts                 barrel
     acp/
-      client.ts                 SDK client() wiring, handshake, ledger
-      stream.ts                 pipe -> ndJsonStream adapter, stream limits
-      handlers.ts               reverse-request registry + defaults
-      fs/
-        methods.ts              fs/read_text_file, fs/write_text_file
-        path-guard.ts           root set + symlink-safe resolution
-      terminal/
-        methods.ts              terminal/create|output|wait_for_exit|kill|release
-        registry.ts             terminalId -> handle map
-        output.ts               byte-capped buffers, truncation, ANSI neutralization
+      client.ts                SDK client, initialize, ledger, reverse router
+      registry.ts              reverse-request registry (-32601 default)
+      fs.ts                    fs/read_text_file, fs/write_text_file (1/5 MiB caps)
+      path-guard.ts            root set, realpath containment, -32602 errors
+      terminal.ts              terminal/* lifecycle, 256 KiB buffers
+      index.ts                 barrel
     session/
-      manager.ts                session/new, prompt, cancel, gated load/list/close
-      types.ts                  SessionHandle, PromptResult, SessionEvent
+      manager.ts               newSession, prompt, cancel, load/list/close, shutdown
+      types.ts                 SessionHandle, PromptResult, AuthError, SessionError
+      index.ts                 barrel
     state/
-      store.ts                  StateStore, subscribe, select
-      reducer.ts                pure reduce(ViewState, AcpEvent)
-      segments.ts               segment upsert/append helpers (pure)
-      unknown.ts                unknown variant audit list
+      store.ts                 StateStore: snapshot, applyUpdate, subscribe
+      reducer.ts               pure reducers for all 19 update variants
+      segments.ts              text/tool-call segment helpers and caps
+      unknown.ts               unknown-update and error audit lists
+      index.ts                 barrel
     permissions/
-      manager.ts                queue, answer, timeout, cancelAll
-      policy.ts                 dangerous-op classification, default ask
-      types.ts                  PendingPermission, PermissionOutcome
+      manager.ts               queue, answer, timeout, cancelAllPending
+      policy.ts                option classification, dangerous-request detection
+      types.ts                 policy and event types
+      index.ts                 barrel
     tui/
-      types.ts                  TuiProps, TuiIntents, component prop types
+      types.ts                 prop types, pure projections, render options
       shell/
-        App.tsx                 frame, header, status bar, resize
+        App.tsx                frame, resize, /quit
         Header.tsx
-        InputBox.tsx            multiline editor + history
+        InputBox.tsx           multiline editor and history
         StatusBar.tsx
         PermissionPrompt.tsx
+        plain.ts               non-TTY line output
+        index.ts
       conversation/
-        Conversation.tsx        <Static> list + live tail
-        Message.tsx
-        ToolCall.tsx
+        Conversation.tsx       <Static> history + live tail
+        MessageView.tsx
+        ToolCallView.tsx
         DiffBlock.tsx
         PlanBlock.tsx
-        markdown.ts             marked + marked-terminal pipeline, code highlighting
-        sanitize.ts             control/escape sequence neutralization
+        render.ts              markdown/code pipeline
+        sanitize.ts            control-sequence neutralization
+        marked-terminal.d.ts   local type declarations
+        index.ts
     config/
-      manager.ts                load/save, schema, defaults
-      paths.ts                  platform config dir resolution
-      schema.ts                 typed config schema + validation
+      manager.ts               config.json load/save, atomic write
+      schema.ts                client schema (adds optional projectDir)
+      paths.ts                 platform directories, ~/.vibe guard
+      index.ts                 barrel
     logging/
-      logger.ts                 levels, child loggers, file sink
-      redact.ts                 secret-shaped value redaction
-      diagnostics.ts            crash bundle assembly
+      logger.ts                FileLogger, rotation, NullLogger
+      redact.ts                SecretRedactor
+      index.ts                 barrel
   tests/
-    unit/                       one file per module; reducer covers every variant
-    integration/                full flows against the fake agent
-    fake-agent/                 ACP v1 agent (SDK agent API), scenario flags, README
+    unit/                      one file per module
+    integration/               flows against the fake agent
+    fake-agent/                deterministic ACP v1 agent + README
   docs/
-    architecture.md             this file
-    acp-compatibility.md        method/capability matrix (T06)
-    development.md              setup, scripts, fake-agent-first workflow
-    troubleshooting.md          discovery/handshake/auth failure paths
-    research/                   T01-T04 reports, vibe-check-output.md
-    review/                     final review
+    architecture.md            this file
+    acp-compatibility.md       method/capability matrix
+    development.md             setup, scripts, fake-agent workflow
+    troubleshooting.md         failure paths and fixes
+    research/                  T01-T04 reports, vibe-check-output.md
+    plan/                      plan and review notes
 ```
 
-### 6.1 Import direction (enforced by eslint `no-restricted-imports`)
+Empty `.gitkeep` placeholders remain in some directories from the initial
+layout; they carry no code.
 
-```
-core        <- everything            (no imports out of core)
-logging     <- everything            (must not import tui, session, state)
-config      <- cli, tui             (must not import tui)
-process     <- cli, acp
-acp         <- cli, session, permissions
-session     <- cli, tui
-state       <- cli, tui              (must never import tui)
-permissions <- cli, tui
-tui         <- cli                   (leaf: imports core, state, permissions only)
-```
-
-Hard rules: `src/state` and `src/permissions` never import `src/tui`; `src/acp` never
-imports `src/tui`; nothing imports `src/cli`.
-
-## 7. Module interfaces (signatures only)
-
-Signatures are TypeScript declarations; no implementation is implied. All public types
-live in `src/core` unless the module owns a domain type (`SessionHandle`,
-`PendingPermission`, ...).
+## 7. Module interfaces (implemented surface)
 
 ### 7.1 Process manager (component 2)
 
 ```ts
 export type Platform = "linux" | "darwin" | "win32";
 
-export interface DiscoveryProbe {
-  path: string;
-  exists: boolean;
-  executable: boolean;
-}
-
+export interface DiscoveryProbe { path: string; exists: boolean; executable: boolean; }
 export interface DiscoveryResult {
   found: boolean;
   executablePath: string | null;
   source: "config" | "path" | "known-location";
-  probes: DiscoveryProbe[];
+  probes: readonly DiscoveryProbe[];
   platform: Platform;
 }
 
-export interface SpawnOptions {
-  executablePath: string;
-  args: readonly string[];            // arg array only; never a shell string
-  cwd: string;                        // must be absolute
-  env: Readonly<Record<string, string | undefined>>;
-  startupTimeoutMs: number;
-  label: string;                      // log correlation ("vibe-acp", "fake-agent")
-}
-
-export interface ExitInfo {
-  code: number | null;
-  signal: NodeJS.Signals | null;
-  at: number;
-}
-
-export interface SpawnedProcess {
+export interface ProcessHandle {
   readonly pid: number;
   readonly stdin: NodeJS.WritableStream;
   readonly stdout: NodeJS.ReadableStream;
   readonly stderr: NodeJS.ReadableStream;
   readonly exited: Promise<ExitInfo>;
   readonly startupTimedOut: boolean;
+  readonly running: boolean;
   onExit(listener: (info: ExitInfo) => void): Unsubscribe;
   onStderrLine(listener: (line: string) => void): Unsubscribe;
   stderrTail(maxLines?: number): readonly string[];
-}
-
-export interface ShutdownOptions {
-  cancelFlushMs?: number;             // 250  - outstanding session/cancel window
-  stdinEndWaitMs?: number;            // 1000 - graceful EOF
-  termWaitMs?: number;                // 1000 - SIGTERM
-  killWaitMs?: number;                // 500  - SIGKILL
-  postExitDrainMs?: number;           // 250  - bounded pipe drain after exit
-}
-
-export interface ShutdownReport {
-  escalated: "already-exited" | "stdin-end" | "sigterm" | "sigkill";
-  exit: ExitInfo;
-  orphansKilled: number;
-  durationMs: number;
-  pipeDrainTimedOut: boolean;
-}
-
-export type OrphanGuard =
-  | { kind: "pdeathsig"; signal: "SIGTERM" }
-  | { kind: "win-job-object"; killOnClose: true }
-  | { kind: "stdin-eof"; note: string };
-
-export interface OrphanGuardFactory {
-  available(platform: Platform): boolean;
-  install(pid: number, platform: Platform): OrphanGuard;
-  release(pid: number): void;
+  waitForExit(timeoutMs?: number): Promise<ExitInfo>;
+  kill(signal?: NodeJS.Signals): boolean;
 }
 
 export interface ProcessManager {
-  discover(override?: { executablePath?: string }): Promise<DiscoveryResult>;
-  spawn(options: SpawnOptions): Promise<SpawnedProcess>;
-  shutdown(process: SpawnedProcess, options?: ShutdownOptions): Promise<ShutdownReport>;
-  installSignalHandlers(onSignal: (signal: NodeJS.Signals) => Promise<void>): Unsubscribe;
   readonly platform: Platform;
+  discover(override?: { executablePath?: string }): Promise<DiscoveryResult>;
+  resolveExecutablePath(override?: { executablePath?: string }): Promise<string>;
+  spawn(options: SpawnOptions): Promise<ProcessHandle>;
+  shutdown(handle: ProcessHandle, options?: ShutdownOptions): Promise<ShutdownReport>;
+  shutdownAll(reason?: string): Promise<void>;
+  killAllSync(): number;
+  installSignalHandlers(onSignal: (signal: NodeJS.Signals) => Promise<void>): Unsubscribe;
 }
 ```
 
-Contract notes: `spawn` validates that `executablePath` is a resolved absolute path and
-that `args` is a literal array; it never builds a command string. Platform kill: posix
-spawns `detached: true` and escalates via `process.kill(-pid, sig)` so the whole group
-dies; Windows escalates via `taskkill /pid <pid> /T /F`. `shutdown` is idempotent and
-memoized; it never awaits pipe EOF unbounded after the child exits (bounded by
-`postExitDrainMs`).
+Contract notes: `spawn` requires an absolute executable and `cwd`, passes a
+literal argv array, and always sets `shell: false`. posix spawns
+`detached: true` and signals the group; Windows uses
+`taskkill /pid <pid> /T /F`. Shutdown is memoized per child and escalates stdin
+EOF -> group SIGTERM -> group SIGKILL, then sweeps the tree.
 
 ### 7.2 ACP client (component 3)
 
 ```ts
-export type AgentFeature =
-  | "session.load"
-  | "session.list"
-  | "session.resume"
-  | "session.close"
-  | "session.delete"
-  | "session.additionalDirectories"
-  | "session.systemPrompt"
-  | "prompt.image"
-  | "prompt.audio"
-  | "prompt.embeddedContext"
-  | "auth.logout";
-
 export interface CapabilityLedger {
-  protocolVersion: 1;
-  agentInfo: AgentInfo;
-  advertised: ClientCapabilitiesToAdvertise;
-  supported: ReadonlySet<AgentFeature>;
-  authMethods: readonly AuthMethod[];
-  raw: AgentCapabilities;
+  readonly protocolVersion: 1;
+  readonly agentInfo: AgentInfo;
+  readonly advertised: ClientCapabilities;
+  readonly supported: ReadonlySet<AgentFeature>;
+  readonly authMethods: readonly AuthMethod[];
+  readonly raw: InitializeResponse;
 }
 
-export interface ClientCapabilitiesToAdvertise {
-  fs: { readTextFile: true; writeTextFile: true };
-  terminal: true;
-  elicitation?: { form: Record<string, never> };
-  plan?: Record<string, never>;
-}
-
-export interface AcpClientOptions {
-  process: SpawnedProcess;
-  clientInfo: { name: string; version: string; title?: string };
-  capabilities: ClientCapabilitiesToAdvertise;
-  handlers: ReverseRequestHandlers;
-  logger: Logger;
-  maxMessageBytes?: number;
-  requestTimeoutMs?: number;
-}
-
-export interface ReverseRequestHandlers {
-  readTextFile(params: ReadTextFileRequest): Promise<ReadTextFileResponse>;
-  writeTextFile(params: WriteTextFileRequest): Promise<WriteTextFileResponse>;
-  terminal: TerminalHost;
-  requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse>;
-  elicitationCreate?: (params: ElicitationCreateRequest) => Promise<ElicitationCreateResponse>;
-  unknownRequest(method: string, params: unknown): RequestError;
-}
-
-export interface RequestOptions {
-  signal?: AbortSignal;
-  timeoutMs?: number;
-}
-
-export interface AcpClient {
-  start(): Promise<CapabilityLedger>;
-  request<M extends AgentRequestMethod>(
-    method: M,
-    params: AgentRequestParams<M>,
-    options?: RequestOptions,
-  ): Promise<AgentRequestResult<M>>;
-  notify<M extends AgentNotificationMethod>(
-    method: M,
-    params: AgentNotificationParams<M>,
-  ): void;
+export class AcpClient {
+  get status(): AcpClientStatus;
+  get ledger(): CapabilityLedger | null;
+  get protocolVersion(): 1 | null;
+  get terminalHost(): TerminalHost | null;
+  get rootSet(): RootSet | null;
   supports(feature: AgentFeature): boolean;
-  events(): AsyncIterable<AcpEvent>;
-  readonly status: "idle" | "starting" | "ready" | "closing" | "closed" | "failed";
-  readonly ledger: CapabilityLedger | null;
-  close(options?: { reason: string; flushMs?: number }): Promise<void>;
+  onUpdate(listener: (event: SessionUpdateEvent) => void): Unsubscribe;
+  onUnknownNotification(listener: (event: UnknownNotificationEvent) => void): Unsubscribe;
+  onDisconnect(listener: (event: DisconnectEvent) => void): Unsubscribe;
+  registerRequestHandler<P, R>(method: string, handler: (params: P) => R | Promise<R>): void;
+  start(): Promise<CapabilityLedger>;
+  request<Result = unknown>(method: string, params?: unknown, options?: AcpRequestOptions): Promise<Result>;
+  notify(method: string, params?: unknown): void;
+  close(options: { reason: string; flushMs?: number }): Promise<void>;
 }
 ```
 
-Contract notes: `ClientCapabilitiesToAdvertise` is a closed type; adding a field is the
-only way to advertise a capability, and the field must be backed by a registered
-handler. `elicitation.form` is absent until the form renderer exists, so the agent never
-sends form elicitation; `elicitationCreate` still answers `-32602` defensively.
-`plan` is advertised only because the reducer implements `plan`, `plan_update` and
-`plan_removed`. `supports()` reads the ledger only - no version sniffing.
+Contract notes: advertised capabilities are exactly `fs` (read+write) and
+`terminal: true` when the handlers exist; `elicitation.form` is advertised only
+if an elicitation handler is supplied (none is today). `plan` is not
+advertised. `supports()` reads the ledger, never the agent version. Unknown
+reverse requests get `-32601`; `elicitation/create` answers `-32602` when no
+handler exists.
 
 ### 7.3 Session manager (component 4)
 
 ```ts
-export interface SessionHandle {
-  readonly sessionId: string;
-  readonly cwd: string;
-  readonly createdAt: number;
-  readonly modes: readonly SessionMode[] | null;
-  readonly configOptions: readonly ConfigOption[] | null;
-  readonly resumed: boolean;
-}
-
-export interface PromptResult {
-  stopReason: StopReason;               // end_turn | cancelled | max_tokens
-                                        // | max_turn_requests | refusal
-  usage?: Usage;
-  durationMs: number;
-}
-
-export interface SessionListPage {
-  sessions: readonly SessionSummary[];
-  nextCursor: string | null;
-}
-
-export interface SessionManager {
-  create(options: { cwd: string; additionalDirectories?: readonly string[] }): Promise<SessionHandle>;
-  prompt(sessionId: string, blocks: readonly ContentBlock[]): Promise<PromptResult>;
-  cancel(sessionId: string): void;
-  list(options?: { cwd?: string; cursor?: string }): Promise<SessionListPage>;
-  load(options: { sessionId: string; cwd: string }): Promise<SessionHandle>;
-  close(sessionId: string): Promise<void>;
-  setConfigOption(sessionId: string, configId: string, value: string | boolean): Promise<readonly ConfigOption[]>;
-  readonly active: SessionHandle | null;
-  events(): AsyncIterable<SessionEvent>;
+export class SessionManager {
+  get active(): SessionHandle | null;
+  get sessions(): readonly SessionSummary[];
+  onCancel(handler: CancelHook): Unsubscribe;
+  newSession(projectDir: string): Promise<SessionHandle>;
+  prompt(text: string, options?: PromptOptions): Promise<PromptResult>;
+  cancel(expectedSessionId?: SessionId): void;
+  list(options?: SessionListOptions): Promise<SessionListPage>;
+  load(sessionId: SessionId): Promise<SessionHandle>;
+  close(expectedSessionId?: SessionId): Promise<void>;
+  shutdown(): Promise<void>;
+  getSessionId(): SessionId;
 }
 ```
 
-Contract notes: `cwd` is rejected unless absolute (contract, not a runtime guess).
-`list`, `load`, `close`, `setConfigOption` throw `CapabilityError` when the ledger lacks
-the corresponding feature - the TUI hides those affordances when
-`client.supports(...)` is false, and the manager is the second line of defense. No local
-session database; Vibe's own store is authoritative and replays via `session/load`.
+Contract notes: one prompt at a time (`PromptInFlightError`); `cwd` is resolved
+to an absolute realpath. `list`, `load` and `close` check the capability ledger
+and throw `CapabilityError` when absent. `session/load` replays history as
+`session/update`; both `-32002` and `-32602` are treated as "unknown session"
+for close/load. Auth failures (`-32000`) become `AuthError` carrying the
+official setup instruction; no credential is read. No local session database.
 
 ### 7.4 State store (component 8)
 
 ```ts
 export interface StateStore {
   readonly state: ViewState;
-  dispatch(event: AcpEvent): void;
+  getState(): ViewState;
+  applyUpdate(sessionId: string, update: unknown): void;
+  applyNotification(method: string, params: unknown): void;
+  setConnection(status: ConnectionStatus, detail?: string | null): void;
+  setSessionInfo(sessionId: string, cwd: string, title: string | null): void;
+  finishTurn(stopReason: StopReason, usage?: Usage | null): void;
+  cancel(): void;
+  reset(): void;
   subscribe(listener: (state: ViewState) => void): Unsubscribe;
-  select<T>(selector: (state: ViewState) => T): T;
 }
 
-export function initialViewState(bootstrap: UiBootstrap): ViewState;
-
-export function reduce(state: ViewState, event: AcpEvent): ViewState;
-
-export type AcpEvent =
-  | { kind: "handshake"; ledger: CapabilityLedger }
-  | { kind: "sessionUpdate"; sessionId: string; update: SessionUpdate; raw: unknown }
-  | { kind: "promptResult"; sessionId: string; result: PromptResult }
-  | { kind: "sessionOpened"; session: SessionHandle }
-  | { kind: "sessionClosed"; sessionId: string }
-  | { kind: "connection"; status: AcpClient["status"]; detail?: string }
-  | { kind: "permissionQueued"; permission: PendingPermission }
-  | { kind: "permissionAnswered"; id: string; outcome: PermissionOutcome }
-  | { kind: "error"; error: AppError };
+export function reduceSessionUpdate(
+  state: ViewState,
+  sessionId: string,
+  raw: unknown,
+  options: ReduceOptions,
+): ViewState;
 ```
 
-Contract notes: `reduce` is total - it never throws, has a `default` branch that records
-the unknown tag in `ViewState.unknownUpdates` and leaves the rest of the state untouched.
-It performs no I/O and imports nothing from `src/tui`. Text caps and ring buffers bound
-memory (tool output truncated with an explicit marker, segment history capped).
+Contract notes: updates are typed `unknown` on purpose; a malformed or
+newer-than-SDK payload is recorded in `state.errors` / `state.unknownUpdates`
+and never thrown at the caller. The reducer is pure, performs no I/O and imports
+nothing from `src/tui`. Caps: 100,000 chars per text segment, 8,000 chars per
+tool output excerpt, 500 finalized messages, 100 unknown updates, 100 state
+errors.
 
 ### 7.5 Filesystem methods (component 5)
 
 ```ts
-export interface RootSet {
-  roots: readonly string[];             // absolute, realpath-normalized
-  caseSensitive: boolean;
-}
+export interface RootSet { readonly roots: readonly string[]; readonly caseSensitive: boolean; }
 
-export interface PathGuard {
-  buildRootSet(input: { cwd: string; additionalDirectories?: readonly string[] }): Promise<RootSet>;
-  assertReadable(rootSet: RootSet, requestedPath: string): Promise<string>;
-  assertWritable(rootSet: RootSet, requestedPath: string): Promise<string>;
-  requiresConfirmation(rootSet: RootSet, resolvedPath: string): boolean;
-}
+export function buildRootSet(input: { cwd: string; additionalDirectories?: readonly string[] }): Promise<RootSet>;
+export function assertReadable(rootSet: RootSet, requestedPath: string): Promise<string>;
+export function assertWritable(rootSet: RootSet, requestedPath: string): Promise<string>;
+export function assertDirectoryInside(rootSet: RootSet, requestedPath: string): Promise<string>;
 
-export interface FsMethods {
-  readTextFile(params: ReadTextFileRequest, rootSet: RootSet): Promise<ReadTextFileResponse>;
-  writeTextFile(params: WriteTextFileRequest, rootSet: RootSet): Promise<WriteTextFileResponse>;
-}
+export function createFsMethods(options: {
+  rootSet: RootSet;
+  maxReadBytes?: number;   // default 1 MiB
+  maxWriteBytes?: number;  // default 5 MiB
+}): FsMethods;
 ```
 
-Contract notes: every method re-validates at call time (roots can change when a session
-adds `additionalDirectories`). Writes create missing files but never create directories
-outside the root. Escapes throw `RequestError(-32002)`; a `NUL` byte or a non-absolute
-path is rejected. See section 8.1.
+Contract notes: every request is re-validated at call time. Roots are realpath
+resolved. A symlink that resolves outside the root is rejected. Missing writes
+are allowed only when the parent directory already exists; directories are never
+created. Rejections use JSON-RPC `-32602`; reads also cap file size and reject
+directories. Hard links are not detectable and are not blocked (see
+SECURITY.md).
 
 ### 7.6 Terminal methods (component 6)
 
 ```ts
-export interface TerminalHandle {
-  readonly terminalId: string;
-  readonly command: string;
-  readonly cwd: string;
-  readonly createdAt: number;
-}
-
 export interface TerminalHost {
-  create(params: CreateTerminalRequest, rootSet: RootSet): Promise<CreateTerminalResponse>;
-  output(params: TerminalOutputRequest): TerminalOutputResponse;
+  create(params: CreateTerminalRequest): Promise<CreateTerminalResponse>;
+  output(params: TerminalOutputRequest): Promise<TerminalOutputResponse>;
   waitForExit(params: WaitForTerminalExitRequest): Promise<WaitForTerminalExitResponse>;
-  kill(params: KillTerminalRequest): Promise<Record<string, never>>;
-  release(params: ReleaseTerminalRequest): Promise<Record<string, never>>;
+  kill(params: KillTerminalRequest): Promise<KillTerminalResponse>;
+  release(params: ReleaseTerminalRequest): Promise<ReleaseTerminalResponse>;
   releaseAll(reason: string): Promise<void>;
   readonly count: number;
 }
 ```
 
-Contract notes: no PTY is allocated; the child is spawned with an arg array, `cwd`
-inside the root set, and env filtered against the sensitive-key list. Output is held in
-a byte-capped ring buffer honoring `outputByteLimit`; truncation happens on a character
-boundary and sets `truncated: true`. `kill` keeps the id valid; `release` kills if
-running, invalidates the id, and is idempotent. `releaseAll` runs on session close and
-process shutdown.
+Contract notes: no PTY; the command is spawned with an argv array, `shell:
+false`, a jailed `cwd`, and an env built from the allowlist plus validated
+overrides (sensitive names such as `*KEY*`, `*TOKEN*` are dropped). Each terminal
+keeps a 256 KiB buffer honoring `outputByteLimit`; truncation is explicit.
+`kill` signals the process group after a 500 ms grace; `release` kills if
+running, invalidates the id and is idempotent. `releaseAll` runs on close and
+connection loss. Unknown ids answer `-32002`.
 
 ### 7.7 Permission manager (component 7)
 
 ```ts
-export type PermissionOptionId = string;   // agent-owned ids, never hardcoded
-
-export interface PendingPermission {
-  id: string;
-  sessionId: string;
-  toolCallId: string;
-  toolCall: ToolCallUpdate;
-  options: readonly PermissionOption[];
-  dangerous: boolean;
-  receivedAt: number;
-}
-
-export type PermissionOutcome =
-  | { kind: "selected"; optionId: PermissionOptionId }
-  | { kind: "cancelled" }
-  | { kind: "timeout" };
-
-export interface PermissionManager {
-  request(params: RequestPermissionRequest, sessionId: string): Promise<RequestPermissionResponse>;
-  answer(id: string, optionId: PermissionOptionId | "cancelled"): boolean;
-  cancelAll(reason: "session-cancel" | "shutdown" | "connection-lost"): number;
+export class PermissionManager {
+  constructor(options?: { policy?: Partial<PermissionPolicy>; timeoutMs?: number; logger?: Logger });
+  get defaultMode(): PermissionDefaultMode;   // "ask" today
+  get pendingCount(): number;
+  registerAsHandler(host: PermissionHandlerHost): void;
+  request(params: RequestPermissionRequest): Promise<RequestPermissionResponse>;
   list(): readonly PendingPermission[];
-  subscribe(listener: (event: PermissionEvent) => void): Unsubscribe;
-  readonly defaultPolicy: "ask";
+  waitForAnswer(requestId: string): Promise<PermissionOutcome>;
+  answer(requestId: string, answer: PermissionAnswer): PermissionOutcome;
+  cancelAllPending(reason: PermissionCancelReason): number;
+  subscribe(listener: PermissionManagerListener): Unsubscribe;
 }
 ```
 
-Contract notes: default is always `ask`; there is no config value that turns an
-arbitrary request into an automatic allow. `dangerous` classification (write outside the
-root, execution-controlling files, `rm`-class commands) forces `ask` even if a future
-policy would auto-approve reads. Timeout answers with the agent's reject option when one
-is offered, otherwise `{outcome:{outcome:"cancelled"}}`; `cancelled` is treated as deny
-by vibe-acp. Option ids and kinds are read from the request, never from a fixed list.
+Contract notes: every request is answered exactly once. With no interactive
+listener the manager denies immediately. Dangerous requests (tool kinds
+`execute/edit/write/delete/move`, or any session-wide/permanent grant option)
+are never auto-approved. Timeout (default 300 s) answers `cancelled`, which
+vibe treats as DENY. A reject option also maps to `cancelled`; option ids are
+never hardcoded.
 
 ### 7.8 Config manager (component 10)
 
 ```ts
-export interface ConfigPaths {
-  configDir: string;                    // platform dir, never inside ~/.vibe
-  configFile: string;
-  logDir: string;
-  cacheDir: string;
-}
-
-export interface AppConfig {
-  exePath: string;                      // default "vibe-acp"
+export interface ClientConfig {
+  exePath: string;             // default "vibe-acp"
   extraArgs: readonly string[];
   theme: "auto" | "dark" | "light";
-  permissionPolicy: "ask";              // only "ask" is valid today
-  logLevel: LogLevel;
-  startupTimeoutMs: number;
-  requestTimeoutMs: number;
+  permissionPolicy: "ask";     // only value today
+  logLevel: "debug" | "info" | "warn" | "error";
+  startupTimeoutMs: number;    // default 30_000
+  requestTimeoutMs: number;    // default 120_000
+  projectDir?: string;         // optional per-user default
 }
 
-export interface ConfigManager {
+export class ConfigManager {
+  constructor(options?: ConfigManagerOptions);
   paths(): ConfigPaths;
-  load(overrides?: Partial<AppConfig>): Promise<AppConfig>;
-  save(config: AppConfig): Promise<void>;
-  validate(candidate: unknown): AppConfig;   // throws ConfigError with field path
-  readonly origins: Readonly<Record<keyof AppConfig, "default" | "file" | "cli">>;
+  getConfig(): ClientConfig;
+  get origins(): ConfigOrigins;
+  validate(candidate: unknown): ClientConfig;
+  load(overrides?: Partial<ClientConfig>): Promise<ClientConfig>;
+  save(config: ClientConfig): Promise<void>;
 }
 ```
 
-Contract notes: `paths()` is a pure function of `process.env` and `process.platform`;
-it never resolves anything under `~/.vibe`, never reads `.env` files, never touches a
-keyring. Unknown keys are a validation error (fail closed), not a warning.
+Contract notes: the schema is strict; unknown keys are a `ConfigError` (exit 2).
+`config.json` is written atomically with mode 0600 after validation. Paths are a
+pure function of env/platform; `resolveConfigPaths` throws if the result would
+be inside `<home>/.vibe`. No `.env` or keyring access exists. Today
+`exePath`, `extraArgs`, `permissionPolicy`, `logLevel` and the two timeouts
+affect runtime behavior; `theme` and the optional `projectDir` are accepted by
+the schema but not applied by the CLI (the positional argument or cwd wins).
 
 ### 7.9 Logger (component 11)
 
 ```ts
-export type LogLevel = "debug" | "info" | "warn" | "error";
-
 export interface Logger {
   debug(message: string, fields?: Record<string, unknown>): void;
   info(message: string, fields?: Record<string, unknown>): void;
@@ -768,20 +630,16 @@ export interface Logger {
   error(message: string, fields?: Record<string, unknown>): void;
   child(bindings: Record<string, unknown>): Logger;
   flush(): Promise<void>;
-  readonly destination: string;         // absolute log file path
-}
-
-export interface Redactor {
-  redact(value: unknown): unknown;      // strings, arrays, plain objects
-  readonly patterns: readonly RegExp[];
+  readonly destination: string;
 }
 ```
 
-Contract notes: the only sink is a file under `ConfigPaths.logDir`; the logger holds no
-reference to `process.stdout` or fd 1 and refuses to write there even if asked. Every
-record passes through `Redactor` (env-like keys, `*_KEY`, `*_TOKEN`, `Bearer ...`,
-`sk-...`, `Authorization` headers). The crash bundle contains versions, capability
-ledger, last N log lines, child stderr tail - never environment dumps.
+Contract notes: the only sink is `<configDir>/logs/app.log`, mode 0600, rotated
+once at 1 MiB to `app.log.1`. Writes are synchronous so crash paths keep their
+records. The logger never holds stdout/stderr and cannot write there. Every
+record is redacted: `Bearer ...`, `Authorization`, `key=value` secrets, `sk-`
+keys, long hex strings, and literal values of sensitive-looking environment
+variables (held in memory only for scrubbing).
 
 ### 7.10 TUI boundary (component 9)
 
@@ -789,145 +647,105 @@ ledger, last N log lines, child stderr tail - never environment dumps.
 export interface TuiIntents {
   submit(text: string): void;
   cancelTurn(): void;
-  answerPermission(id: string, outcome: PermissionOptionId | "cancelled"): void;
-  resize(columns: number, rows: number): void;
   quit(): Promise<void>;
 }
 
-export interface TuiProps {
-  store: StateStore;
-  permissions: PermissionManager;
-  intents: TuiIntents;
-  config: AppConfig;
-}
-
-export interface TuiBootstrap {
-  appName: string;
-  version: string;
-  projectDir: string;
-  supportsPlan: boolean;
+export interface ShellAppProps {
+  view: ViewState;
+  conversationNode?: ReactNode;
+  permissions?: PermissionPromptSource | null;
+  appName?: string;
+  version?: string;
+  prompting?: boolean;
+  onSubmit(text: string): void;
+  onCancelTurn(): void;
+  onQuit(): void;
+  onResize?(columns: number, rows: number): void;
 }
 ```
 
-The TUI reads `useSyncExternalStore(store.subscribe, () => store.state)` and never calls
-the ACP client directly; all writes go through `intents`. `main.ts` owns the intent
-implementations.
+The Ink root (`src/cli/app-root.tsx`) reads the store with
+`useSyncExternalStore` and passes the conversation node down. Components never
+call the ACP client; all writes go through the composition root's intents.
+Ink is imported lazily, only when both stdin and stdout are TTYs; otherwise
+`plain.ts` writes status lines. `/quit` is handled by the shell; Enter inserts a
+newline, Ctrl+Enter (Kitty) or Ctrl+S sends, Esc cancels a running turn or
+clears the draft, Ctrl+C clears, Ctrl+Q quits, Up/Down navigate history.
 
 ### 7.11 CLI entry (component 1)
 
 ```ts
 export interface CliOptions {
-  projectDir: string;                   // resolved absolute
-  mode: "tui" | "check";
-  exePathOverride?: string;
-  logLevelOverride?: LogLevel;
-  help: boolean;
-  version: boolean;
+  readonly projectDir: string;        // absolute realpath
+  readonly mode: "tui" | "check";
+  readonly exePathOverride?: string;
+  readonly agentArgs: readonly string[];
+  readonly help: boolean;
+  readonly version: boolean;
 }
 
-export interface CliRunResult {
-  exitCode: 0 | 1 | 2 | 3;              // ok | runtime failure | usage error | not installed
-  summary: string;                      // one line for --check, stderr for failures
-}
-
-export function parseArgs(argv: readonly string[]): CliOptions;      // throws UsageError
-export function usageText(toolVersion: string): string;
-export function run(options: CliOptions, deps: RuntimeDeps): Promise<CliRunResult>;
+export function parseArgv(argv: readonly string[], env?: Record<string, string | undefined>): ParsedArgs;
+export function parseArgs(argv: readonly string[], deps?: ParseArgsDeps): Promise<CliOptions>;
+export function usageText(version: string): string;
+export function main(argv?: readonly string[]): Promise<number>;
 ```
 
-`RuntimeDeps` bundles the injectable constructors (process manager, config, logger,
-client factory, TUI bootstrap) so `--check` and the TUI run the same wiring with a fake
-agent in tests.
+Flags: `--check`, `--vibe-acp <path>` (or `--vibe-acp=<path>`), `-- <agent
+args>`, `-h/--help`, `-V/--version`. Unknown options and extra positionals are
+usage errors (exit 2). Executable precedence: flag > `OPENCODE_ACP_CLIENT_VIBE_ACP`
+> config > discovery. `main` returns 0 (ok), 1 (runtime/diagnostic failure),
+2 (usage/config) or 3 (`NotInstalledError` when starting the TUI). The `bin/`
+launcher also uses 3 when `dist/` is missing.
 
 ## 8. View-model contract (state <-> TUI)
 
-This is the frozen boundary that lets T14 (shell) and T15 (conversation) work in
-parallel.
+Implemented in `src/core/state.ts`; produced by `src/state/reducer.ts`.
 
 ```ts
+export type ConnectionStatus =
+  | "idle" | "starting" | "initializing" | "ready" | "closing" | "closed" | "failed";
+
 export type SegmentKind =
   | "text" | "reasoning" | "toolcall" | "diff" | "plan" | "error" | "notice" | "unknown";
 
-export interface SegmentBase {
-  readonly id: string;            // stable across updates
-  readonly kind: SegmentKind;
-  readonly finalized: boolean;    // false only while inside the streaming tail
-}
+export interface SegmentBase { readonly id: string; readonly kind: SegmentKind; readonly finalized: boolean; }
 
-export interface TextSegment extends SegmentBase {
-  readonly kind: "text";
-  readonly text: string;
-  readonly truncated: boolean;
-}
-
-export interface ReasoningSegment extends SegmentBase {
-  readonly kind: "reasoning";
-  readonly text: string;
-}
-
+export interface TextSegment extends SegmentBase { readonly kind: "text"; readonly text: string; readonly truncated: boolean; }
+export interface ReasoningSegment extends SegmentBase { readonly kind: "reasoning"; readonly text: string; }
 export interface ToolCallSegment extends SegmentBase {
   readonly kind: "toolcall";
-  readonly toolCallId: string;
+  readonly toolCallId: ToolCallId;
   readonly title: string;
   readonly name: string | null;
-  readonly toolKind: ToolKind;                 // read|edit|delete|move|search|
-                                               // execute|think|fetch|switch_mode|other
-  readonly status: ToolCallStatus;             // pending|in_progress|completed|failed
+  readonly toolKind: ToolKind;
+  readonly status: ToolCallStatus;
   readonly locations: readonly ToolCallLocation[];
   readonly rawInput: unknown;
-  readonly outputExcerpt: string;              // capped
+  readonly outputExcerpt: string;
   readonly terminalId: string | null;
 }
-
 export interface DiffSegment extends SegmentBase {
   readonly kind: "diff";
-  readonly toolCallId: string;
+  readonly toolCallId: ToolCallId;
   readonly path: string;
   readonly oldText: string | null;
   readonly newText: string;
   readonly added: number;
   readonly removed: number;
 }
+export interface PlanEntry { readonly content: string; readonly status: "pending" | "in_progress" | "completed"; readonly priority: "low" | "medium" | "high"; }
+export interface PlanSegment extends SegmentBase { readonly kind: "plan"; readonly entries: readonly PlanEntry[]; }
+export interface ErrorSegment extends SegmentBase { readonly kind: "error"; readonly code: number | null; readonly message: string; readonly fatal: boolean; }
+export interface NoticeSegment extends SegmentBase { readonly kind: "notice"; readonly severity: string; readonly title: string; readonly description: string | null; }
+export interface UnknownSegment extends SegmentBase { readonly kind: "unknown"; readonly tag: string; readonly raw: unknown; }
 
-export interface PlanEntry {
-  readonly content: string;
-  readonly status: "pending" | "in_progress" | "completed";
-  readonly priority: "low" | "medium" | "high";
-}
-
-export interface PlanSegment extends SegmentBase {
-  readonly kind: "plan";
-  readonly entries: readonly PlanEntry[];
-}
-
-export interface ErrorSegment extends SegmentBase {
-  readonly kind: "error";
-  readonly code: number | null;                // JSON-RPC code when known
-  readonly message: string;
-  readonly fatal: boolean;
-}
-
-export interface NoticeSegment extends SegmentBase {
-  readonly kind: "notice";
-  readonly severity: string;                   // open enum, preserved verbatim
-  readonly title: string;
-  readonly description: string | null;
-}
-
-export interface UnknownSegment extends SegmentBase {
-  readonly kind: "unknown";
-  readonly tag: string;
-  readonly raw: unknown;                       // preserved, never re-parsed
-}
-
-export type Segment =
-  | TextSegment | ReasoningSegment | ToolCallSegment
-  | DiffSegment | PlanSegment | ErrorSegment | NoticeSegment | UnknownSegment;
+export type Segment = TextSegment | ReasoningSegment | ToolCallSegment | DiffSegment
+  | PlanSegment | ErrorSegment | NoticeSegment | UnknownSegment;
 
 export type MessageRole = "user" | "agent" | "thought" | "system";
 
 export interface MessageEntry {
-  readonly id: string;                         // agent messageId, or "local:<n>"
+  readonly id: string;                 // agent messageId or "local:<n>"
   readonly role: MessageRole;
   readonly segments: readonly Segment[];
   readonly stopReason: StopReason | null;
@@ -935,21 +753,20 @@ export interface MessageEntry {
 }
 
 export interface ConversationView {
-  readonly finalized: readonly MessageEntry[]; // append-only -> Ink <Static>
-  readonly tail: MessageEntry | null;          // at most one streaming entry
+  readonly finalized: readonly MessageEntry[];  // append-only -> Ink <Static>
+  readonly tail: MessageEntry | null;           // at most one streaming entry
 }
 
+export interface UnknownUpdateRecord { readonly tag: string; readonly at: number; }
+
 export interface ViewState {
-  readonly connection: {
-    status: "idle" | "starting" | "initializing" | "ready" | "closing" | "closed" | "failed";
-    detail: string | null;
-  };
+  readonly connection: { readonly status: ConnectionStatus; readonly detail: string | null };
   readonly agent: AgentInfo | null;
   readonly protocolVersion: 1 | null;
   readonly capabilities: CapabilityLedger | null;
   readonly projectDir: string;
   readonly sessions: readonly SessionSummary[];
-  readonly activeSessionId: string | null;
+  readonly activeSessionId: SessionId | null;
   readonly sessionTitle: string | null;
   readonly conversation: ConversationView;
   readonly toolCalls: Readonly<Record<string, ToolCallSegment>>;
@@ -959,173 +776,168 @@ export interface ViewState {
   readonly configOptions: readonly ConfigOption[];
   readonly usage: Usage | null;
   readonly lastStopReason: StopReason | null;
-  readonly unknownUpdates: readonly { tag: string; at: number }[];
+  readonly unknownUpdates: readonly UnknownUpdateRecord[];
   readonly errors: readonly ErrorSegment[];
-}
-
-export interface UiBootstrap {
-  projectDir: string;
-  appName: string;
-  version: string;
 }
 ```
 
-Invariants the reducer guarantees (T11 tests them, T14/T15 rely on them):
+Invariants the reducer guarantees:
 
-1. `finalized` is append-only; an existing entry object is never mutated.
-2. At most one message has `finalized: false`, and it lives only in `tail`.
-3. Segment `id` is stable: text chunks append to the same segment id per `messageId`,
-   tool calls key on `toolCallId`, diffs key on `toolCallId` + path.
-4. Every segment is JSON-serializable: no functions, no class instances, no `Date`.
-5. Unknown data is preserved, never dropped: unknown tags land in `unknownUpdates`, and
-   an `unknown` segment renders a one-line, inert placeholder.
-6. Length is bounded: tool output and text are capped with `truncated: true`; finalized
-   history keeps the last N messages (configurable) and the log keeps the rest.
-7. `stopReason` is recorded on the message, and non-`end_turn` stops also produce a
-   system entry row so the user sees why the turn ended.
+1. `finalized` is append-only; entry objects are never mutated.
+2. At most one message is unfinalized, and it lives in `tail`.
+3. Segment ids are stable: text appends per message id, tool calls key on
+   `toolCallId`, diffs key on `toolCallId` plus path.
+4. Every value is JSON-serializable: no functions, no class instances, no Date.
+5. Unknown data is preserved: an unknown tag lands in `unknownUpdates` and an
+   `unknown` segment renders an inert placeholder; it is never silently dropped.
+6. Length is bounded (section 7.4 caps); truncation sets `truncated: true` or
+   appends an explicit marker.
+7. Non-`end_turn` stop reasons also produce a system row, so the user sees why
+   the turn ended.
+
+Sources of these caps: `src/state/segments.ts:16-18`,
+`src/state/unknown.ts:11-12`, `src/state/reducer.ts:46`.
 
 ## 9. Security boundaries
 
-### 9.1 Path validation (components 5, 6)
+### 9.1 Path jail (components 5, 6)
 
-- Roots are the session `cwd` plus any `additionalDirectories`, each resolved with
-  `fs.realpath` at session creation and re-checked at each use.
-- Requested path -> must be absolute -> `realpath` of the deepest existing ancestor ->
-  the resulting path must equal a root or start with `root + sep`. Comparison is
-  case-insensitive on win32/darwin, case-sensitive elsewhere.
-- Symlinks are resolved *before* the containment check; a symlink inside the root that
-  points outside is rejected (`-32002`). A write whose parent does not exist is checked
-  against its nearest existing ancestor and refuses to create directories.
-- NUL bytes, relative paths and paths on another volume are rejected.
-- Writes to execution-controlling files (`.git/hooks/*`, `package.json` scripts,
-  shell rc files, `.vibe/config.toml`, anything under a `.vibe` or `.agents` config dir)
-  require an explicit permission prompt even when inside the root.
-- Terminal `cwd` uses the same guard; `command` and `args` come as an array and are
-  spawned without a shell, so agent text cannot inject shell syntax.
+- Roots: the session `cwd` plus optional additional directories, each realpath
+  resolved when the client starts (`src/acp/path-guard.ts:49-70`).
+- Requested paths must be absolute and NUL-free; the candidate is resolved
+  against a root, then realpath-checked. A symlink inside the root that resolves
+  outside is rejected; a path is accepted only when the resolved target equals a
+  root or starts with `root + "/"` (case-folded on Windows/macOS).
+- Writes: an existing file is realpath-checked; a missing file is checked via
+  its real parent plus basename, so a symlinked parent is caught and missing
+  directories are never created.
+- Failures are `-32602` (invalid params). The fs handler additionally rejects
+  directories, non-regular files and reads over 1 MiB or writes over 5 MiB.
+- Terminal `cwd` uses the same jail and must be an existing directory; command
+  and args are spawned without a shell, so agent text cannot inject syntax.
+- Hard links cannot be distinguished from regular files by path; they are not
+  blocked (documented limitation).
 
 ### 9.2 Subprocess lifecycle (component 2)
 
-- stdout carries protocol only. Nothing in this codebase writes to `child.stdin` outside
-  the NDJSON stream, and nothing writes human text to our own stdout while the TUI owns
-  the terminal except through Ink.
-- Shutdown ladder, in order: (1) flush an outstanding `session/cancel` for `cancelFlushMs`;
-  (2) `child.stdin.end()` - the documented cross-platform stop signal for vibe-acp;
-  (3) wait `stdinEndWaitMs`; (4) SIGTERM to the process group, wait `termWaitMs`;
-  (5) SIGKILL to the process group, wait `killWaitMs`. Idempotent, memoized.
-- posix: `detached: true` + `process.kill(-pid, sig)` kills the whole group, so shells
-  and other descendants of the agent die too. Windows: `taskkill /pid <pid> /T /F`.
-- Orphan guard is layered: stdin EOF (a dead client's pipe closes, and vibe-acp exits
-  when its client stops), plus `prctl(PR_SET_PDEATHSIG)` on Linux and a Job object with
-  kill-on-close on Windows where the platform hook is available; macOS falls back to EOF
-  plus signal handlers. `SIGINT`/`SIGTERM`/`SIGHUP` and `uncaughtException` all route
-  through the same shutdown.
-- After child exit, pipes are drained for at most `postExitDrainMs`; descendants may hold
-  them open and the client must not hang on EOF.
-- Startup timeout (`startupTimeoutMs`) covers spawn-to-initialize-response; expiry is a
-  typed failure that still runs the shutdown ladder.
+- stdout carries protocol only; nothing writes to `child.stdin` outside the
+  NDJSON stream, and nothing writes human text to stdout while Ink owns the
+  terminal.
+- Shutdown ladder: `stdin.end()`, wait 1000 ms, group SIGTERM, wait 1000 ms,
+  group SIGKILL, wait 500 ms; then an orphan sweep and a bounded pipe drain
+  (250 ms default; 150 ms in the app). Idempotent and memoized per child.
+- posix: `detached: true` and `process.kill(-pid, sig)` kill the whole group;
+  Windows: `taskkill /pid <pid> /T /F` via an arg array.
+- Startup timeout (default 30 s from config; 15 s in `--check`) covers
+  spawn-to-initialize; expiry is a typed failure that still runs the ladder.
+- `SIGINT`/`SIGTERM`/`SIGHUP` and normal process exit route through the same
+  shutdown (`installExitGuards`). Live children are force-killed by
+  `killAllSync` on the final guard. Uncaught exceptions use Node's default
+  handling; startup and runtime errors are caught in the CLI/app and still run
+  the stop sequence.
+- After exit, pipes are drained for a bounded window so descendants holding them
+  open cannot hang the client.
 
 ### 9.3 Credential isolation (components 2, 10, 11)
 
-- The client never opens `~/.vibe`, `~/.vibe/.env`, `~/.vibe/logs`, any keyring API, or
-  any OS secret store. Vibe manages its own credentials; auth problems are surfaced as
-  an instruction to run the official Vibe setup (`vibe --setup` / `vibe-acp --setup`),
-  never by us prompting for or storing a key.
-- Child env = inherited parent env plus explicitly configured `extraArgs`-level options.
-  No key is injected. A `MISTRAL_API_KEY` already present in the parent environment is
-  inherited by the child and never read, copied, or logged by us.
-- The logger redacts before serializing; the crash bundle has no env dump. Tests plant a
-  decoy `~/.vibe/.env` under a temp `HOME` and assert it is never opened.
+- The client never opens `~/.vibe`, `~/.vibe/.env`, `~/.vibe/logs`, any keyring
+  or any OS secret store. `resolveConfigPaths` throws if the config tree would
+  resolve inside `<home>/.vibe` (`src/config/paths.ts:147-162`).
+- Child env is an allowlist: HOME/PATH/SHELL/TERM/TMPDIR/USER/LOGNAME/LANG/LC_*/
+  TZ/XDG_* on posix, the platform shims on Windows, plus explicit overrides
+  (`src/process/env.ts:13-50`). Arbitrary parent variables are dropped, so
+  secrets do not leak implicitly. Terminal children use the same allowlist and
+  drop sensitive variable names.
+- Auth failures are surfaced as an instruction to run the official Vibe CLI
+  setup; the client never prompts for, stores or forwards a key.
+- The logger redacts secret-shaped values before serialization
+  (`src/logging/redact.ts`); no environment dump is written.
+- Tests plant a decoy `~/.vibe/.env` under a temp HOME and assert it is never
+  opened, and assert the config directory guard.
 
 ### 9.4 No network, no direct Mistral API
 
-- No server: the program never calls `listen()`, never opens a port, never serves HTTP or
-  WebSocket. Integration tests assert no listening socket is created.
-- No direct Mistral API usage: no `@mistralai/*` import, no `api.mistral.ai` or other
-  `mistral.ai` API host, no API-key handling. Enforced at build time by
-  (a) the dependency allowlist in `package.json` (T07), (b) eslint flat config with
-  `no-restricted-imports` banning `@mistralai/*`, credential/keyring modules and raw
-  LLM SDKs, and (c) `npm run audit:mandate`, which greps the source tree for forbidden
-  hosts, key usage and `~/.vibe` reads and exits non-zero on any hit (plan revision 2,
-  critic F4). T21 re-runs all three.
+- No server: the program never calls `listen()` and never opens a port.
+- No direct Mistral API: no `@mistralai/*` import, no `mistral.ai` API host, no
+  API-key handling. Enforced by (a) the dependency allowlist and manifest checks
+  in `scripts/audit-mandate.mjs`, (b) ESLint `no-restricted-imports` /
+  `no-restricted-syntax` (Mistral SDKs, keyring modules, network modules, shell
+  execution, `MISTRAL_API_KEY` reads), and (c) `npm run audit:mandate`, which
+  scans `src/`, `tests/`, `scripts/` and `bin/` and exits non-zero on a hit.
 - `--check` performs the initialize handshake only: no `session/new`, no
-  `session/prompt`. The fake agent records every request so tests can prove zero prompts.
+  `session/prompt`, no authentication. Tests prove zero prompts from the fake
+  agent's request log.
 
 ### 9.5 Untrusted agent output
 
-All agent-authored strings, paths, URIs and terminal output are untrusted. Markdown is
-rendered from plain text (no HTML, no link auto-open), ANSI/control sequences are
-neutralized before rendering (`src/tui/conversation/sanitize.ts`, also applied to terminal
-output), and no agent string ever reaches a shell.
+All agent-authored strings, paths, URIs and terminal output are untrusted.
+Markdown is rendered from plain text (no HTML, no link auto-open); ANSI/control
+sequences are neutralized before display (`src/tui/conversation/sanitize.ts`,
+also applied to terminal output); no agent string reaches a shell.
 
 ## 10. Protocol notes (ACP v1 + vibe-acp)
 
-- **Version.** Always send `protocolVersion: 1`. vibe-acp ignores the requested version
-  and answers `1`; a non-1 answer is a hard failure that closes the connection with the
-  "agent requires protocol vX" message. Never send or import v2 (`experimental/v2`).
-- **Client capabilities.** Advertise the implemented set only, and treat every field as a
-  promise: `fs.readTextFile`, `fs.writeTextFile`, `terminal: true`, `plan` (reducer
-  implements `plan_update`/`plan_removed`). `elicitation.form` stays off until a complete
-  form renderer exists; `session.notices`, `session.compaction` and `subagents` stay off.
-  With `fs`/`terminal` advertised and implemented, file and shell actions arrive as
-  reverse requests; if they were not advertised the harness executes them itself, which
-  would bypass our path guard - so they are implemented and advertised together.
-- **Agentable requests we register.** `session/update` (notification),
-  `session/request_permission`, `fs/read_text_file`, `fs/write_text_file`,
-  `terminal/create|output|wait_for_exit|kill|release`, `elicitation/create` (present only
-  when advertised), plus `onNotification("*")` for unknown `_`-prefixed methods. Unknown
-  requests get `-32601`; unadvertised elicitation modes get `-32602`.
-- **Closed update union.** In the v1 stable SDK, `SessionUpdate` is a closed union: an
-  unknown `sessionUpdate` tag fails zod parsing inside the SDK router, which logs and
-  drops the notification - it never reaches our handlers. Our state store therefore adds
-  its own layered fallback: `reduce` has a total `default` branch (records the tag in
-  `unknownUpdates`, leaves state intact) so a future SDK/bridge that does deliver an
-  unknown variant cannot crash the UI. Extensions delivered as unknown *methods* do reach
-  `onNotification("*")` and are logged and ignored.
-- **Session replay.** `session/load` requires `agentCapabilities.loadSession` (vibe
-  advertises it) and replays the full history as `session/update` notifications before
-  responding. Replayed updates go through the same reducer; the UI marks the session as
-  being hydrated and does not treat the burst as new output. Unknown session id ->
-  `-32602`.
-- **Capability gating.** `session/load`/`list`/`resume`/`close`/`delete` are called only
-  when the corresponding agent capability is present; absence degrades to new sessions
-  only, never to a hardcoded call. `-32002` on close/delete is success (the SDK maps it).
-- **Permission option ids.** Options come from the agent and are rendered dynamically.
-  vibe-acp offers `allow_once`, `allow_always`,
-  `allow_always_permanent`/`allow_permanent_exact`/`allow_permanent_directory_recursive`,
-  `allow_session_exact`/`allow_session_directory_recursive`, `reject_once`. The client
-  answers `{outcome:{outcome:"selected", optionId}}` and never invents an id; a cancelled
-  outcome means deny (vibe initializes the decision to DENY), so `cancelled` and timeout
-  are safe defaults.
+- **Version.** Always send `protocolVersion: 1`. vibe-acp answers `1`. A non-1
+  answer closes the connection with "agent requires ACP protocol vX"; v2 is
+  never imported or requested.
+- **Advertised client capabilities (actual):** `fs.readTextFile`,
+  `fs.writeTextFile`, `terminal: true`. `elicitation.form` is absent because no
+  form renderer exists; `plan` is not advertised (the reducer still renders plan
+  updates if sent). `_meta` auth opt-ins (browser-auth-delegated,
+  terminal-auth) are not sent.
+- **Agent features gated from the ledger:** `session.load`, `session.list`,
+  `session.resume`, `session.close`, `session.delete`,
+  `session.additionalDirectories`, `prompt.image`, `prompt.audio`,
+  `prompt.embeddedContext`. Only load/list/close are used by the session
+  manager.
+- **Registered reverse handlers:** `fs/read_text_file`, `fs/write_text_file`,
+  all five `terminal/*` methods, `session/request_permission`,
+  `elicitation/create` (answers `-32602`), plus notification handlers for
+  `session/update`, `elicitation/complete` (ignored), and `"*"` for unknown
+  extension notifications (logged, never throws). Unknown requests get
+  `-32601`.
+- **Closed update union.** The SDK v1 `SessionUpdate` is a closed union: an
+  unknown tag is dropped by the SDK router before our handlers. The state store
+  adds a total `default` branch that records the tag in `unknownUpdates` and
+  leaves state intact for any future transport that delivers it.
+- **Replay.** `session/load` requires `loadSession` and replays history as
+  `session/update` before responding; the same reducer consumes it.
+- **Permission ids.** Options come from the agent (`allow_once`, `allow_always`,
+  path-scoped `allow_session_*` / `allow_permanent_*`, `reject_once`). They are
+  rendered dynamically. `cancelled` and timeout mean deny.
 - **Stop reasons.** `end_turn`, `cancelled`, `max_tokens`, `max_turn_requests`,
-  `refusal`. Only `end_turn` is silent; the others render a system row. JSON-RPC errors
-  (`-32000` unauthenticated, `-32800` cancelled, `-31001`..`-31008` harness errors) are
-  typed, user-presentable failures; `-32800` is not an error banner.
-- **Session cancel.** `session/cancel` is a notification; the pending prompt resolves with
-  `stopReason: "cancelled"`. Pending permission requests are answered `cancelled` and
-  unfinished tool calls are marked cancelled in state.
-- **Message size.** Readiness for multi-MB NDJSON lines (base64 images; the Python SDK
-  buffer is 50 MB) is configured via `maxMessageBytes`; terminal output relies on
-  `outputByteLimit` truncation instead of huge messages. Arrays/batches are never sent.
+  `refusal`; only `end_turn` is silent. JSON-RPC errors (`-32000`
+  unauthenticated, `-32800` cancelled, `-31001..-31008` harness errors) are
+  typed, user-presentable failures.
+- **Cancel.** `session/cancel` is a notification; the pending prompt resolves
+  with `cancelled`; pending permissions are answered `cancelled`.
+- **Message size.** Multi-MB NDJSON lines are supported (`maxMessageBytes`
+  pass-through); terminal output is truncated by `outputByteLimit` instead.
+  JSON arrays/batches are never sent.
+- **Non-TTY.** vibe-acp needs no TTY; logs go to files and stderr. The client
+  never parses stderr as protocol and never treats non-JSON stdout as anything
+  but a fatal protocol error.
 
 ## 11. Extension points and non-goals
 
-Non-goals: own agent loop, tool implementations, model routing, prompt history storage,
-session database, plugin API, multi-agent fan-out, network transports (HTTP/WS), ACP v2,
-OAuth or credential handling, auto-approval of anything.
+Non-goals: own agent loop, tool implementations, model routing, prompt history
+storage, session database, plugin API, multi-agent fan-out, network transports
+(HTTP/WS), ACP v2, OAuth or credential handling, auto-approval.
 
-Extension points that do not break the layout: additional read-only reverse-request
-handlers registered through `ReverseRequestHandlers`; new `Segment` kinds added to the
-view model (TUI renders unknown kinds as inert placeholders); `_`-prefixed agent
-extension methods surfaced through the `onNotification("*")` log path; a future
-packaging channel (`bun build --compile`) that leaves `src/` untouched.
+Extension points that keep the layout: additional reverse-request handlers
+registered through `AcpClient.registerRequestHandler`; new `Segment` kinds (the
+TUI renders unknown kinds as inert placeholders); `_`-prefixed extension
+notifications surfaced through `onUnknownNotification`; a future packaging
+channel (for example `bun build --compile`) that leaves `src/` untouched.
 
-## 12. Open questions resolved by earlier tasks
+## 12. Resolved questions
 
 | Question | Resolution | Source |
 |---|---|---|
-| Does vibe-acp need a TTY? | No. It speaks ACP on piped stdout; logs go to files | T01 section 3 |
-| Which protocol version? | 1, always; the agent ignores the request and answers 1 | T01 section 6 |
+| Does vibe-acp need a TTY? | No; ACP on piped stdout, logs to files | T01 section 3 |
+| Which protocol version? | 1, always | T01 section 6; `src/acp/client.ts` |
 | Which TUI library on Node 20? | Ink 6; OpenTUI is runtime-blocked | T04 section 8 |
-| Which SDK API? | `client()` + `ndJsonStream`; no connection classes in 2.x | T02 section 2 |
-| Where do sessions live? | Vibe's own store; use `session/list` + `session/load`, no local DB | T01 section 11 |
+| Which SDK API? | `client()` + `ndJsonStream` | T02 section 2 |
+| Where do sessions live? | Vibe's own store; load/list, no local DB | T01 section 11 |
 | Why not OpenCode internals? | Its TUI needs the OpenCode binary; independent app mandated | T03 section 4.2 |
+| Is vibe-acp installed here? | Yes, 3.1.2; `--check` passed on 2026-11-23 | `docs/research/vibe-check-output.md` |

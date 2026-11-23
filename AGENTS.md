@@ -1,0 +1,96 @@
+# AGENTS.md
+
+Instructions for coding agents working in this repository. Read in this order:
+`README.md`, `docs/architecture.md`, `docs/development.md`. For protocol work
+also read `docs/acp-compatibility.md`; for failure paths,
+`docs/troubleshooting.md`; for the security boundary, `SECURITY.md`.
+
+## What this project is, and is not
+
+opencode-acp-client is a pure ACP v1 client and terminal UI for the official
+Mistral Vibe harness (`vibe-acp`). Non-negotiable:
+
+- Do not add an agent loop, tool implementations, model routing, prompt
+  history storage, a session database or a plugin system.
+- Do not call Mistral APIs, import `@mistralai/*`, or add any LLM/HTTP SDK.
+- Do not read, copy, log or forward credentials: no `~/.vibe`, no `.env`, no
+  keyring (`keytar`, `libsecret`, `secret-tool`), no API-key reads.
+- Do not add a network server (no `listen()`, no HTTP/WebSocket).
+- Do not execute shell strings. Spawn with an argument array and
+  `shell: false`; `exec*` is forbidden.
+
+These rules are enforced by ESLint and `npm run audit:mandate`. Do not weaken
+the rules, delete checks, or add `audit-mandate:allow` outside a decoy fixture
+that proves the client never opens a path (with a justifying comment).
+
+## Testing discipline
+
+- Fake agent first. `tests/fake-agent/fake-agent.mjs` is the peer for every
+  protocol path; all unit and integration tests use it. It has no network, no
+  credentials and no model.
+- Use the real `vibe-acp` only for `--check` (handshake only, non-billable) or
+  an interactive session the user explicitly authorized. Never send a model
+  prompt from a test, script or automation.
+- Add a fake-agent scenario when you need a new protocol behavior, and assert
+  with `FAKE_AGENT_LOG` / `FAKE_AGENT_EVENTS`.
+- Every reverse request must get a result or an explicit JSON-RPC error; an
+  unanswered request deadlocks the agent. Tests must prove it.
+- Tests use temp directories, inject clocks/filesystems where possible, keep
+  stdout clean and assert process cleanup (no orphans).
+- Timeouts are 30 s (`vitest.config.ts`). The Ink shell tests are timing
+  sensitive; re-run a failing file alone before treating it as a bug.
+
+## Code rules
+
+- TypeScript strict, ESM, `NodeNext`. Avoid `any`; narrow `unknown`.
+- ASCII only in code, docs and output. No emoji or smart punctuation.
+- Respect import direction: `core`/`logging` import nothing higher; `state`,
+  `permissions` and `acp` never import `tui`; nothing imports `cli`.
+- Bound all buffers and histories (text, tool output, stderr, logs, permission
+  history).
+- Logs go through `src/logging` to the config-dir file, never stdout.
+- Keep the ACP layer UI-independent and headless-testable.
+- When an implemented contract changes, update `docs/architecture.md` (and
+  `docs/acp-compatibility.md` for protocol behavior).
+
+## File ownership and parallel work
+
+- Work only on the files your task owns. In parallel waves, do not edit another
+  task's files, even to "fix" them; report the issue instead.
+- Prefer small, focused changes. Do not reformat unrelated code.
+
+## Commands
+
+```sh
+npm ci
+npm run build
+npm run typecheck
+npm run lint
+npm run unit
+npm run integration
+npm run audit:mandate
+```
+
+`npm test` runs unit then integration. `npm run diagnostics` runs `--check`
+against the real harness. Note: `dist/cli/main.js` has no shebang, so
+`npm link` / `npm i -g .` are broken on POSIX; use
+`node dist/cli/main.js` or `node bin/opencode-acp-client.js`.
+
+## Git
+
+- One commit per task on `main`, conventional prefix (`feat:`, `fix:`,
+  `test:`, `docs:`), describing behavior.
+- Run the full gates before committing: build, typecheck, lint, unit,
+  integration, audit:mandate.
+- Keep `package-lock.json` committed. No new dependencies outside the
+  allowlist in `scripts/audit-mandate.mjs` without an explicit decision.
+
+## Known gaps (do not pretend they are done)
+
+- No live multi-turn session against the real harness has run.
+- `session/resume`, `session/fork`, `session/delete`, `set_session_mode` and
+  `set_config_option` are not implemented.
+- Protocol v1 only.
+- The bin entry lacks a shebang (POSIX install limitation).
+- Windows/macOS code paths are unit-tested but were not exercised on those
+  hosts in this repository.
