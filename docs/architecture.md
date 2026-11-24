@@ -209,10 +209,13 @@ from the fake agent's request log.
 2. (3) delivers `session/update` notifications in arrival order.
 3. (4) routes each update to (8) and filters by active session.
 4. (8) produces a new immutable `ViewState`: append text deltas, upsert tool
-   calls by `toolCallId`, replace plan blocks, record usage and session info.
+   calls by `toolCallId`, replace plan blocks, replace the ephemeral usage
+   status (`usage:current`) instead of appending one line per report, and
+   record session info.
 5. (9) re-renders the live tail; finalized messages move into `<Static>` once.
 6. The turn ends when the prompt response resolves with `stopReason`; (8)
-   finalizes the tail and records a system row for non-`end_turn` stops.
+   finalizes the tail, records the prompt-response `usage` when present, and
+   records a system row for non-`end_turn` stops.
 
 ### 4.4 Reverse request (agent -> client)
 
@@ -513,9 +516,13 @@ export function reduceSessionUpdate(
 Contract notes: updates are typed `unknown` on purpose; a malformed or
 newer-than-SDK payload is recorded in `state.errors` / `state.unknownUpdates`
 and never thrown at the caller. The reducer is pure, performs no I/O and imports
-nothing from `src/tui`. Caps: 100,000 chars per text segment, 8,000 chars per
-tool output excerpt, 500 finalized messages, 100 unknown updates, 100 state
-errors.
+nothing from `src/tui`. Usage is an ephemeral status: a `usage_update` (or a
+`notice` titled `Context usage`, which vibe sends for the same report) replaces
+the single `usage:current` notice segment and sets `state.usage`; `finishTurn`
+also records the prompt-response token totals. Every other `notice` stays
+append-only because it is a distinct event. Caps: 100,000 chars per text
+segment, 8,000 chars per tool output excerpt, 500 finalized messages, 100
+unknown updates, 100 state errors.
 
 ### 7.5 Filesystem methods (component 5)
 
@@ -759,6 +766,16 @@ export interface ConversationView {
 
 export interface UnknownUpdateRecord { readonly tag: string; readonly at: number; }
 
+/** Context-window occupancy from `usage_update` (no token counts invented). */
+export interface ContextUsage {
+  readonly contextUsed: number;   // usage_update.used
+  readonly contextSize: number;   // usage_update.size
+  readonly cost: { readonly amount: number; readonly currency: string } | null;
+}
+
+/** Latest usage report: turn totals (`Usage`) or context occupancy. */
+export type UsageStatus = Usage | ContextUsage;
+
 export interface ViewState {
   readonly connection: { readonly status: ConnectionStatus; readonly detail: string | null };
   readonly agent: AgentInfo | null;
@@ -774,7 +791,7 @@ export interface ViewState {
   readonly permissions: readonly PendingPermission[];
   readonly commands: readonly AvailableCommand[];
   readonly configOptions: readonly ConfigOption[];
-  readonly usage: Usage | null;
+  readonly usage: UsageStatus | null;
   readonly lastStopReason: StopReason | null;
   readonly unknownUpdates: readonly UnknownUpdateRecord[];
   readonly errors: readonly ErrorSegment[];
@@ -794,6 +811,10 @@ Invariants the reducer guarantees:
    appends an explicit marker.
 7. Non-`end_turn` stop reasons also produce a system row, so the user sees why
    the turn ended.
+8. The usage status is ephemeral: `usage_update` replaces the single
+   `usage:current` notice segment and `ViewState.usage` rather than
+   accumulating lines, so repeated reports render once. `UsageStatus` is
+   either turn token totals (`Usage`) or context occupancy (`ContextUsage`).
 
 Sources of these caps: `src/state/segments.ts:16-18`,
 `src/state/unknown.ts:11-12`, `src/state/reducer.ts:46`.

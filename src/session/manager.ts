@@ -33,6 +33,7 @@ import type {
   SessionSummary,
   StopReason,
   Unsubscribe,
+  Usage,
 } from "../core/index.js";
 import type { StateStore } from "../state/index.js";
 import {
@@ -423,12 +424,14 @@ export class SessionManager {
   private completePrompt(pending: PendingPrompt, response: acp.PromptResponse): void {
     if (pending.settled) return;
     const stopReason = normalizeStopReason(response.stopReason);
+    const usage = extractPromptUsage(response);
     // cancel() already finalized the turn as cancelled; never double-finish.
     if (!pending.cancelled) {
-      this.store.finishTurn(stopReason);
+      this.store.finishTurn(stopReason, usage);
     }
     pending.resolve({
       stopReason: pending.cancelled ? "cancelled" : stopReason,
+      ...(usage === null ? {} : { usage }),
       durationMs: this.now() - pending.startedAt,
     });
   }
@@ -574,6 +577,38 @@ function normalizeStopReason(value: unknown): StopReason {
   return typeof value === "string" && STOP_REASONS.has(value)
     ? (value as StopReason)
     : "end_turn";
+}
+
+/**
+ * Token totals from the prompt response. The stable v1 SDK type carries only
+ * `stopReason`, but vibe 3.1.2 sends the unstable `usage` field, so read it
+ * defensively: a malformed report is dropped instead of failing a turn that
+ * already completed.
+ */
+function extractPromptUsage(response: acp.PromptResponse): Usage | null {
+  const raw: unknown = (response as { readonly usage?: unknown }).usage;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const record = raw as Readonly<Record<string, unknown>>;
+  const inputTokens = record["inputTokens"];
+  const outputTokens = record["outputTokens"];
+  const totalTokens = record["totalTokens"];
+  if (
+    typeof inputTokens !== "number" ||
+    !Number.isFinite(inputTokens) ||
+    typeof outputTokens !== "number" ||
+    !Number.isFinite(outputTokens)
+  ) {
+    return null;
+  }
+  if (totalTokens === undefined || totalTokens === null) {
+    return { inputTokens, outputTokens };
+  }
+  if (typeof totalTokens !== "number" || !Number.isFinite(totalTokens)) {
+    return null;
+  }
+  return { inputTokens, outputTokens, totalTokens };
 }
 
 function mapModes(

@@ -58,7 +58,7 @@ Spec v1 catalog = 19 variants. The reducer has an explicit case for every one
 | available_commands_update | /protocol/v1/slash-commands.md | implemented: replaces command list | sent after session start (agent.py:1810-1812) |
 | config_option_update | /protocol/v1/session-config-options.md#from-the-agent | implemented: replaces config options | agent.py:1814-1821 |
 | current_mode_update | /protocol/v1/session-modes.md | implemented: rendered as a notice | unstable surface |
-| usage_update | /protocol/v1/prompt-turn.md | implemented: records usage | vibe usually returns usage on PromptResponse instead |
+| usage_update | /protocol/v1/prompt-turn.md | implemented: sets `ViewState.usage` and upserts one ephemeral `Context usage` segment (id `usage:current`); a `notice` titled `Context usage` replaces the same segment instead of appending | vibe sends usage repeatedly per turn (`_send_usage_update`) and may pair it with a notice; it can also return `usage` on PromptResponse (unstable) |
 | notice | /protocol/v1/ (session notices) | implemented: severity preserved verbatim | capability-gated (`session.notices`) |
 | compaction_update, compaction_summary_chunk | /protocol/v1/ (compaction) | implemented: rendered as notices/chunks | capability-gated (`session.compaction`) |
 | subagent_update | /protocol/v1/subagents.md | implemented: rendered as a notice | capability-gated (`subagents`) |

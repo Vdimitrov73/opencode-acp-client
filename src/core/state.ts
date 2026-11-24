@@ -156,6 +156,26 @@ export interface UnknownUpdateRecord {
   readonly at: number;
 }
 
+/**
+ * Context-window occupancy reported by a `usage_update` notification. Kept
+ * separate from `Usage` (turn token totals) so no token count is fabricated.
+ */
+export interface ContextUsage {
+  /** Tokens currently in the context window (`usage_update.used`). */
+  readonly contextUsed: number;
+  /** Total context window size in tokens (`usage_update.size`). */
+  readonly contextSize: number;
+  readonly cost: { readonly amount: number; readonly currency: string } | null;
+}
+
+/**
+ * Latest usage report. Ephemeral: a new report REPLACES the previous one and
+ * is never accumulated. `Usage` comes from a prompt-response token report,
+ * `ContextUsage` from a `usage_update` notification; the two can alternate
+ * within a turn, so consumers narrow on `'contextUsed' in usage`.
+ */
+export type UsageStatus = Usage | ContextUsage;
+
 /** Per-session slice of the view state. */
 export interface SessionViewModel {
   readonly sessionId: SessionId | null;
@@ -163,7 +183,7 @@ export interface SessionViewModel {
   readonly conversation: ConversationView;
   readonly toolCalls: Readonly<Record<string, ToolCallSegment>>;
   readonly plan: readonly PlanEntry[];
-  readonly usage: Usage | null;
+  readonly usage: UsageStatus | null;
   readonly lastStopReason: StopReason | null;
 }
 
@@ -185,7 +205,7 @@ export interface ViewState {
   readonly permissions: readonly PendingPermission[];
   readonly commands: readonly AvailableCommand[];
   readonly configOptions: readonly ConfigOption[];
-  readonly usage: Usage | null;
+  readonly usage: UsageStatus | null;
   readonly lastStopReason: StopReason | null;
   readonly unknownUpdates: readonly UnknownUpdateRecord[];
   readonly errors: readonly ErrorSegment[];

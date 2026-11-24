@@ -15,6 +15,7 @@ import type {
   AvailableCommand,
   ConfigOption,
   ConnectionStatus,
+  ContextUsage,
   DiffSegment,
   ErrorSegment,
   MessageEntry,
@@ -44,6 +45,15 @@ import {
 import { addErrorSegment, addUnknownRecord } from "./unknown.js";
 
 export const DEFAULT_MAX_FINALIZED_MESSAGES = 500;
+
+/**
+ * Stable id of the single ephemeral usage status segment. `usage_update` and a
+ * notice titled `Context usage` both write this id, so the status is replaced
+ * in place instead of appending one line per report (vibe 3.1.2 sends usage
+ * several times per turn).
+ */
+export const USAGE_SEGMENT_ID = "usage:current";
+export const CONTEXT_USAGE_TITLE = "Context usage";
 
 export interface ReduceOptions {
   readonly now: number;
@@ -285,6 +295,32 @@ function appendNotice(
     description: notice.description,
   };
   return setTail(withTail, { ...tail, segments: [...tail.segments, segment] });
+}
+
+/**
+ * Replace-in-place notice for status slots that carry a single current value
+ * (usage). Unlike `appendNotice`, a repeated update reuses `id` so the live
+ * tail keeps exactly one segment for that status.
+ */
+function upsertNotice(
+  state: ViewState,
+  ctx: ReduceOptions,
+  id: string,
+  notice: { severity: string; title: string; description: string | null },
+): ViewState {
+  const { state: withTail, tail } = ensureTail(state, "agent", ctx);
+  const segment: NoticeSegment = {
+    id,
+    kind: "notice",
+    finalized: false,
+    severity: notice.severity,
+    title: notice.title,
+    description: notice.description,
+  };
+  return setTail(withTail, {
+    ...tail,
+    segments: upsertSegment(tail.segments, segment),
+  });
 }
 
 function appendUnknownSegment(
@@ -803,19 +839,47 @@ function applyUsage(
   const used = readRequiredNumber(record, "used");
   const size = readRequiredNumber(record, "size");
   let description = `${used} of ${size} context tokens`;
-  const cost = record["cost"];
-  if (cost !== undefined && cost !== null) {
-    const costRecord = asRecord(cost, "cost");
-    description += `, ${readRequiredNumber(costRecord, "amount")} ${readRequiredString(
-      costRecord,
-      "currency",
-    )}`;
+  let cost: ContextUsage["cost"] = null;
+  const rawCost = record["cost"];
+  if (rawCost !== undefined && rawCost !== null) {
+    const costRecord = asRecord(rawCost, "cost");
+    const amount = readRequiredNumber(costRecord, "amount");
+    const currency = readRequiredString(costRecord, "currency");
+    cost = { amount, currency };
+    description += `, ${amount} ${currency}`;
   }
-  return appendNotice(state, ctx, {
+  // Ephemeral status: the numeric report replaces ViewState.usage and the
+  // notice segment replaces the previous one at the same stable id, so N
+  // usage_update notifications render exactly one usage line.
+  const usage: ContextUsage = { contextUsed: used, contextSize: size, cost };
+  return upsertNotice({ ...state, usage }, ctx, USAGE_SEGMENT_ID, {
     severity: "info",
-    title: "Context usage",
+    title: CONTEXT_USAGE_TITLE,
     description,
   });
+}
+
+/**
+ * A notice is a distinct event and stays append-only, except the `Context
+ * usage` title: vibe pairs it with `usage_update` for the same report, so it
+ * maps onto the one ephemeral usage status instead of adding a second line.
+ * Only `usage_update` carries numbers, so this path never rewrites
+ * `ViewState.usage`.
+ */
+function applyNotice(
+  state: ViewState,
+  record: JsonRecord,
+  ctx: ReduceOptions,
+): ViewState {
+  const title = readRequiredString(record, "title");
+  const notice = {
+    severity: readOptionalString(record, "severity") ?? "info",
+    title,
+    description: readNullableString(record, "description") ?? null,
+  };
+  return title === CONTEXT_USAGE_TITLE
+    ? upsertNotice(state, ctx, USAGE_SEGMENT_ID, notice)
+    : appendNotice(state, ctx, notice);
 }
 
 function applyCompactionChunk(
@@ -957,11 +1021,7 @@ export function reduceSessionUpdate(
     case "usage_update":
       return applyUsage(adopted, record, ctx);
     case "notice":
-      return appendNotice(adopted, ctx, {
-        severity: readOptionalString(record, "severity") ?? "info",
-        title: readRequiredString(record, "title"),
-        description: readNullableString(record, "description") ?? null,
-      });
+      return applyNotice(adopted, record, ctx);
     case "compaction_update": {
       const status = readRequiredString(record, "status");
       return appendNotice(adopted, ctx, {

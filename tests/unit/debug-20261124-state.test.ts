@@ -111,3 +111,90 @@ describe("debug 20261124 symptom A: duplicate usage notices", () => {
     expect(texts).toHaveLength(1);
   });
 });
+
+describe("debug 20261124 symptom A: ephemeral usage status", () => {
+  it("increasing usage replaces the previous line (0 -> 9029 shows only the latest)", () => {
+    const store = freshStore();
+    // Catches a regression where each report appends instead of replacing:
+    // 0 is a real value vibe sends before the first reply.
+    store.applyUpdate("s1", usageUpdate(0, 940_000));
+    store.applyUpdate("s1", usageUpdate(9_029, 940_000));
+
+    const notices = usageNotices(store.getState());
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.description).toBe("9029 of 940000 context tokens");
+    expect(store.getState().usage).toEqual({
+      contextUsed: 9_029,
+      contextSize: 940_000,
+      cost: null,
+    });
+  });
+
+  it("non-usage notices stay append-only (they are distinct events)", () => {
+    const store = freshStore();
+    store.applyUpdate("s1", {
+      sessionUpdate: "notice",
+      severity: "info",
+      title: "Debug notice",
+      description: "first",
+    });
+    store.applyUpdate("s1", {
+      sessionUpdate: "notice",
+      severity: "info",
+      title: "Debug notice",
+      description: "second",
+    });
+
+    const notices = allSegments(store.getState()).filter(
+      (segment): segment is NoticeSegment => segment.kind === "notice",
+    );
+    expect(notices).toHaveLength(2);
+    expect(notices.map((notice) => notice.description)).toEqual([
+      "first",
+      "second",
+    ]);
+    expect(store.getState().usage).toBeNull();
+  });
+
+  it("stop and cancel notices are unaffected by the usage status", () => {
+    const store = freshStore();
+    store.applyUpdate("s1", usageUpdate(9_029, 940_000));
+    store.finishTurn("max_tokens");
+
+    const afterStop = usageNotices(store.getState());
+    expect(afterStop).toHaveLength(1);
+    const stopTitles = allSegments(store.getState())
+      .filter((segment) => segment.kind === "notice")
+      .map((segment) => (segment.kind === "notice" ? segment.title : ""));
+    expect(stopTitles).toContain("Stopped: token limit reached");
+
+    const cancelStore = freshStore();
+    cancelStore.applyUpdate("s1", usageUpdate(1_000, 940_000));
+    cancelStore.applyUpdate("s1", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "partial" },
+      messageId: "msg-1",
+    });
+    cancelStore.cancel();
+
+    const cancelTitles = allSegments(cancelStore.getState())
+      .filter((segment) => segment.kind === "notice")
+      .map((segment) => (segment.kind === "notice" ? segment.title : ""));
+    expect(cancelTitles).toContain("Turn cancelled");
+    expect(usageNotices(cancelStore.getState())).toHaveLength(1);
+  });
+
+  it("an unknown variant after usage is audited without disturbing the usage status", () => {
+    const store = freshStore();
+    store.applyUpdate("s1", usageUpdate(9_029, 940_000));
+    store.applyUpdate("s1", { sessionUpdate: "future_variant", payload: 1 });
+
+    const state = store.getState();
+    expect(state.errors).toEqual([]);
+    expect(state.unknownUpdates.map((record) => record.tag)).toEqual([
+      "future_variant",
+    ]);
+    expect(usageNotices(state)).toHaveLength(1);
+    expect(state.usage).not.toBeNull();
+  });
+});

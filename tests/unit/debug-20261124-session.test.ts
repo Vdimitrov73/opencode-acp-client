@@ -174,4 +174,47 @@ describe("debug 20261124 question 2: exactly-once update application", () => {
     expect(state.errors).toEqual([]);
     expect(state.unknownUpdates).toEqual([]);
   });
+
+  it("records the prompt-response usage in the store and the result", async () => {
+    const harness = await startHarness(async () => {
+      // vibe 3.1.2 sends token totals on the (unstable) PromptResponse.usage
+      // field; the stable SDK type omits it, so the fixture casts.
+      return {
+        stopReason: "end_turn",
+        usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
+      } as unknown as acp.PromptResponse;
+    });
+    await harness.manager.newSession(harness.project);
+
+    const result = await harness.manager.prompt("hello");
+
+    expect(result.usage).toEqual({
+      inputTokens: 10,
+      outputTokens: 2,
+      totalTokens: 12,
+    });
+    expect(harness.store.getState().usage).toEqual({
+      inputTokens: 10,
+      outputTokens: 2,
+      totalTokens: 12,
+    });
+    expect(harness.store.getState().errors).toEqual([]);
+  });
+
+  it("a malformed prompt-response usage does not fail the completed turn", async () => {
+    const harness = await startHarness(async () => {
+      return {
+        stopReason: "end_turn",
+        usage: { inputTokens: "ten" },
+      } as unknown as acp.PromptResponse;
+    });
+    await harness.manager.newSession(harness.project);
+
+    const result = await harness.manager.prompt("hello");
+
+    expect(result.stopReason).toBe("end_turn");
+    expect(result.usage).toBeUndefined();
+    expect(harness.store.getState().usage).toBeNull();
+    expect(harness.store.getState().errors).toEqual([]);
+  });
 });
