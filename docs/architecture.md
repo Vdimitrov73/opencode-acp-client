@@ -506,6 +506,7 @@ export interface StateStore {
   setSessionInfo(sessionId: string, cwd: string, title: string | null): void;
   finishTurn(stopReason: StopReason, usage?: Usage | null): void;
   cancel(): void;
+  beginTurn(): void;
   reset(): void;
   subscribe(listener: (state: ViewState) => void): Unsubscribe;
 }
@@ -528,6 +529,21 @@ also records the prompt-response token totals. Every other `notice` stays
 append-only because it is a distinct event. Caps: 100,000 chars per text
 segment, 8,000 chars per tool output excerpt, 500 finalized messages, 100
 unknown updates, 100 state errors.
+
+Turn-closed gate. `cancel()` finalizes the tail as `cancelled` and closes the
+turn. Real vibe 3.1.2 keeps flushing trailing `session/update` notifications
+after `session/cancel` (text, `usage_update`, `tool_call_update`); applying them
+would reopen a streaming tail that nothing finalizes, so the view model would
+never return to idle (`docs/review/live-phase3.json` step 5). While the turn is
+closed, `applyUpdate` and `applyNotification` drop `session/update` payloads
+without touching state; unknown notification methods are still audited.
+`SessionManager.prompt` calls `beginTurn()` before it sends
+`session/prompt`, and `setSessionInfo`/`reset` clear the gate so a new or loaded
+session receives its replayed updates. `finishTurn` neither opens nor closes the
+gate; a cancelled turn is never double-finished because
+`SessionManager.completePrompt` skips `finishTurn` when `pending.cancelled` is
+set. Added in d18b70b, with regression coverage in `tests/unit/state.test.ts`
+and `tests/unit/session.test.ts`.
 
 ### 7.5 Filesystem methods (component 5)
 
@@ -945,7 +961,9 @@ also applied to terminal output); no agent string reaches a shell.
   unauthenticated, `-32800` cancelled, `-31001..-31008` harness errors) are
   typed, user-presentable failures.
 - **Cancel.** `session/cancel` is a notification; the pending prompt resolves
-  with `cancelled`; pending permissions are answered `cancelled`.
+  with `cancelled`; pending permissions are answered `cancelled`. The store
+  closes the turn on cancel, so trailing `session/update` payloads are dropped
+  until the next prompt calls `beginTurn()` (section 7.4).
 - **Message size.** Multi-MB NDJSON lines are supported (`maxMessageBytes`
   pass-through); terminal output is truncated by `outputByteLimit` instead.
   JSON arrays/batches are never sent.

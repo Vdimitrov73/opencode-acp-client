@@ -126,5 +126,18 @@ client):
 - After `session/cancel`, vibe keeps flushing trailing `session/update`
   notifications (text, `usage_update`, `tool_call_update`). The store closes the
   cancelled turn so those updates cannot reopen a streaming tail
-  (fix for `docs/review/live-phase3.json` step 5); the next prompt reopens it
-  through `StateStore.beginTurn()`.
+  (fix for `docs/review/live-phase3.json` step 5, commit d18b70b); the next
+  prompt reopens it through `StateStore.beginTurn()`.
+
+The committed evidence files are the original runs, not reruns:
+
+- `live-phase2.json` records step 4 as `pass: false` (and the phase as
+  `pass: false`) because the model used vibe's local builtin tools. d18b70b made
+  that step informational when `acpTerminalUsed=false`; the quota was not spent
+  again, so the file was not regenerated.
+- `live-phase3.json` records step 5 as `pass: false` (the reopened tail) and the
+  phase as `pass: false`. The fix and its regression tests are in d18b70b; a
+  live rerun is still pending.
+- `live-phase4.json` is the linux `SKIP` record. Run
+  `node tests/live/live-verify.mjs --phase 4` on a Windows host to produce the
+  real result.

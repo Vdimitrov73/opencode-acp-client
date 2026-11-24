@@ -32,7 +32,9 @@ Verdict: **compatible-with-gaps** (see Executive summary).
 - The fs/terminal/permission reverse-request surface and the load/list/close
   lifecycle are verified only against the fake agent plus source reading of
   vibe 3.1.2; they have NOT been exercised against the real harness (would
-  need a live session). Classification matrix in section 7.
+  need a live session). Classification matrix in section 6. Section 12 records
+  the later live-verification runs, which exercised the lifecycle and two
+  billable turns against the real harness.
 
 ## 2. Confirmed WSL + Windows results (user-tested; not re-run)
 
@@ -484,3 +486,192 @@ SessionNotFoundError -32602 85-91, UnauthenticatedError -32000 58-66);
 `vibe/core/tools/builtins/read_file.py:18`, `write_file.py:15-16` (absolute-path
 tool schema); `acp/client/connection.py:272-274` (`_` wire prefix),
 `acp/router.py:166-179`; `acp/core.py:44` use_unstable_protocol.
+
+## 12. Phase 2 live verification results (2026-11-24, vibe-acp 3.1.2, Debian WSL; native Windows prompt path verified by user earlier)
+
+The heading keeps the plan's name (plan 20261124-live-verification, the "Phase 2"
+work stream of this audit); the section reports all four harness phases. Runner:
+`node tests/live/live-verify.mjs --phase <N>` (commit 37e523b), which composes
+the production modules (`ProcessManager`, `AcpClient`, `SessionManager`,
+`StateStore`, `PermissionManager`) against the real harness. Evidence:
+`docs/review/live-phase1.json` to `live-phase4.json`. Phases 2 and 3 were
+authorized for exactly one prompt each and were not re-run. The harness spawns
+`vibe-acp` with the production env allowlist and relies on the harness's own
+login, so no credential is read. Verdict for the exercised paths: compatible.
+Two live defects were found and fixed (D1 close idempotency, F3 post-cancel
+tail); section 12.6 lists what remains unverified.
+
+### 12.1 Per-phase results
+
+| Phase | Billable | Result | Classification | Evidence |
+|---|---|---|---|---|
+| 1 lifecycle | no | PASS, every asserted step | Verified against real Vibe | live-phase1.json |
+| 2 edit + command, one prompt | yes, authorized | PASS after step 4 rescored informational (F2) | Verified against real Vibe; ACP fs/terminal reverse path not exercised | live-phase2.json |
+| 3 cancel mid-tool, one prompt | yes, authorized | FAILED then FIXED (F3); all other steps pass | Failed-then-fixed | live-phase3.json, commit d18b70b |
+| 4 Windows process cleanup | yes by design | SKIP on this host ("phase 4 requires win32") | Not applicable here; pending Windows host | live-phase4.json |
+
+Phase 1 (non-billable, live PASS; two prompts are guarded off in this phase):
+discovery found `/home/vlad/.local/bin/vibe-acp` via `known-location`;
+`initialize` answered protocol version 1 as `@mistralai/mistral-vibe` 3.1.2
+with `loadSession` and `sessionCapabilities {list, fork, close}`; `session/new`
+opened `c7e6b401-e076-636a-24f8-e71b927c5b3f` in a temp cwd with 4 modes and 3
+config options; `session/list` round-tripped through the capability gate (8
+saved sessions, all mapped to `SessionSummary`, `nextCursor` null) but did not
+contain the new session (F1); `session/load` replayed 2 updates
+(`usage_update` 1, `available_commands_update` 1) and both were routed into the
+store before the response; `session/close` cleared the active session; a second
+close got raw `-32602 "Session not found"` and `SessionManager.close` still
+resolved (D1 fix, commit d504ff9, verified live); `session/cancel` on the closed
+id is a notification (no JSON-RPC response defined), vibe logged
+`SessionNotFound` on stderr and the connection stayed usable (`session/list`
+probe succeeded after it); shutdown ran permissions -> session -> process with
+pid 254450 exiting on SIGTERM, `alive=false`, `liveCount=0`, zero orphans.
+`usage_update` fired without any prompt; `config_option_update` was not observed
+non-billably (see F1).
+
+Phase 2 (billable, one prompt, authorized): stop reason `end_turn` after 8,752
+ms (36,519 input / 342 output / 36,861 total tokens); one `tool_call_update`
+diff for `.../hello.txt` `hello world` -> `goodbye world` rendered and the file
+on disk read `goodbye world\n`; one `session/request_permission` (kind `other`,
+classified dangerous) offered exactly vibe's ids `allow_once`, `allow_always`,
+`allow_always_permanent`, `reject_once` and was answered `allow_once`; no
+permission was left pending; shutdown left no `vibe-acp` (pid 254631) or
+terminal child. F2: the ACP reverse fs/terminal path was not used - `fsWrites=[]`
+and `terminalCreates=0` even though the model edited the file and ran the
+command - because vibe 3.1.2 local mode executes tools with its own builtin
+tools (`file_system.read_file`, `file_system.edit`, `file_system.bash` per its
+session log). `live-phase2.json` is the pre-rescore artefact: it records step 4
+as `pass: false` and the phase as `pass: false`; d18b70b made step 4
+informational when `acpTerminalUsed=false`, so a rerun now passes. No rerun was
+made (quota).
+
+Phase 3 (billable, one prompt, authorized): the cancel was sent 3.1 s in, after
+an `execute` tool call was observed in progress (no `terminal/create`, vibe ran
+the command locally); the prompt resolved `stopReason=cancelled` in 3.26 s with
+no error; no permission was pending at the instant of cancel (the single request
+had already been answered `allow_once`) and the cancel hook reported
+`allPendingCancelled=true`; `session/cancel` reached the agent mid-tool. The
+store check failed: `lastStopReason=cancelled` but `tail=true`, because vibe
+kept flushing trailing `session/update` notifications (text, `usage_update`,
+`tool_call_update`) after the cancel and each one reopened a streaming tail that
+nothing finalized. Fixed in d18b70b: `StateStore.cancel()` closes the turn and
+`applyUpdate`/`applyNotification` drop `session/update` payloads until the next
+`SessionManager.prompt` calls `StateStore.beginTurn()`; `setSessionInfo` and
+`reset` clear the gate (docs/architecture.md section 7.4). Regression tests were
+red before and green after in `tests/unit/state.test.ts` (cancelled turn stays
+closed, next turn reopens, no double finish) and `tests/unit/session.test.ts`
+(late-flushed trailing text is not rendered; late response does not
+double-finish). The live re-run was not repeated (quota). Shutdown left no
+`vibe-acp` (pid 255149, `liveCount=0`) and no surviving terminal pid; no
+terminal pid had been captured because vibe executed locally, so child death
+rests on the post-shutdown process sweep, not on a tracked pid.
+
+Phase 4 (native Windows process cleanup): NOT executed here - no win32 host in
+this environment; `live-phase4.json` records `skipped: true, reason: "phase 4
+requires win32"`, exit 0. Prepared and committed: `tests/live/live-verify.mjs
+--phase 4` plus `tests/live/phase4-runner.mjs` (a child runner starts a session
+and a long-running terminal, writes `{clientPid, vibePid, terminalPid}`, then
+parks; the parent kills the client with `taskkill /F` on the parent pid only,
+without `/T`, waits 10 s and records each pid as alive or dead via `tasklist`).
+Run on the Windows host: `node tests/live/live-verify.mjs --phase 4`.
+
+### 12.2 Findings
+
+- F1 (vibe behaviour, not a client defect): `session/list` indexes persisted
+  session logs, which vibe writes on the first turn
+  (`core/session/session_loader.py`), so a freshly created, unprompted session
+  is absent from the list although `session/load` of that same id succeeds.
+  Phase 1 therefore asserts the round-trip and the mapping and records the
+  absence. `usage_update` did fire during `session/new` and `session/load`
+  replay; `available_commands_update` arrived after `session/new`;
+  `config_option_update` was not observed non-billably (it needs a live config
+  change, and the `session/new` response already carries modes and config
+  options).
+- F2 (vibe behaviour, protocol consequence): in local mode vibe 3.1.2 executes
+  tools itself, so client-advertised `fs/read_text_file`, `fs/write_text_file`
+  and `terminal/*` were never invoked by the real harness
+  (`terminalCreates=0`, `fsWrites=[]`). Our handlers stay protocol-correct and
+  fake-agent-verified; for real vibe, path containment of a tool write rests on
+  vibe's own permission prompt firing first, which it did (one permission
+  request, answered `allow_once`).
+- F3 (client defect, fixed): post-cancel trailing `session/update`
+  notifications reopened a streaming tail, so the view model never returned to
+  idle (phase 3 step 5). Fixed in d18b70b with the turn-closed gate; covered by
+  unit and session regression tests. Live confirmation of the fix is pending a
+  further billable run.
+
+### 12.3 Strict classification
+
+- Verified against real Vibe: asserted and observed in a live run or supplied by
+  the user's own live run on WSL/Windows; evidence file or section cited.
+- Fake-agent only: implemented and covered by fake-agent unit/integration tests
+  (and, where noted, vibe source comparison), but not observed from the real
+  harness.
+- Failed-then-fixed: a live run failed, the cause was fixed and regression
+  tested; the fix has not been re-verified live.
+- Not applicable: cannot be exercised on this host or feature deliberately not
+  implemented.
+- Pending: the harness step exists and is committed, but it needs a host or a
+  paid run not available here.
+
+### 12.4 Updated feature matrix
+
+Extends the section 6 matrix with the live results.
+
+| Feature | Classification | Basis |
+|---|---|---|
+| initialize (v1) | Verified against real Vibe | phase 1 + `--check`; real capabilities recorded |
+| session/new | Verified against real Vibe | phase 1; user WSL/Windows run |
+| session/prompt + streaming text | Verified against real Vibe | phase 2 end_turn, phase 3 cancelled; user WSL/Windows run |
+| tool_call / tool_call_update diff rendering | Verified against real Vibe | phase 2 diff `hello world` -> `goodbye world` |
+| usage_update | Verified against real Vibe | `session/new`, load replay, post-turn |
+| available_commands_update | Verified against real Vibe | after `session/new`, 14 commands routed |
+| config_option_update | Fake-agent only | not observed non-billably; modes/config options arrive in the `session/new` response |
+| session/list | Verified against real Vibe | phase 1 (8 entries mapped); F1 for unprompted sessions |
+| session/load (replay routing) | Verified against real Vibe | phase 1, 2 updates routed before the response |
+| session/close + idempotent re-close | Verified against real Vibe, Fixed | phase 1: raw `-32602` tolerated (D1, d504ff9) |
+| session/cancel (unknown id) | Verified against real Vibe | phase 1: notification, agent logged `SessionNotFound`, connection alive |
+| session/cancel (mid-tool) | Verified against real Vibe | phase 3: `stopReason=cancelled`, cancel reached the agent |
+| session/request_permission | Verified against real Vibe | phase 2: vibe option ids, answered `allow_once` |
+| fs/read_text_file, fs/write_text_file | Fake-agent only | F2: `fsWrites=[]` with real vibe local mode |
+| terminal/create, output, wait, kill, release | Fake-agent only | F2: `terminalCreates=0`; fake-agent e2e plus orphan sweep |
+| elicitation/create (defensive `-32602`) | Fake-agent only | not advertised, so vibe disables user-input tools |
+| auth error `-32000` mapping | Fake-agent only | not triggered live (harness authenticated) |
+| `-31001..-31008` harness errors | Fake-agent only | not triggered live |
+| unknown update tag / unknown notification (`_`-methods) | Fake-agent only | no `_`-method arrived during phases 1-3 |
+| store turn-closed gate after cancel | Failed-then-fixed | phase 3 step 5, d18b70b, unit + session regressions |
+| win32 tree kill / client-crash cleanup | Pending (Windows host) | phase 4 prepared but not run here; otherwise simulated only |
+| session/resume, session/fork, session/delete, setSessionMode, setConfigOption | Not implemented (deliberate) | docs/acp-compatibility.md:36-41 |
+
+### 12.5 Gates after the fixes (2026-11-24, this tree)
+
+| Gate | Command | Exit | Result |
+|---|---|---|---|
+| build | `npm run build` | 0 | clean emit |
+| typecheck | `npm run typecheck` | 0 | strict, zero errors |
+| lint | `npm run lint` | 0 | eslint, zero problems |
+| unit | `npm run unit` | 0 | 16 files, 247 tests passed |
+| integration | `npm run integration` | 0 | 5 files, 38 tests passed |
+| mandate audit | `npm run audit:mandate` | 0 | clean, 97 files, 717,277 bytes |
+
+### 12.6 Remaining limitations
+
+1. Phase 4 has not run on Windows; until it does, the win32 client-crash and
+   tree-kill behaviour is unverified on a real host.
+2. The ACP fs/terminal reverse path has not been observed with real vibe in
+   local mode (F2). Client-side path-jail safety for real vibe therefore relies
+   on vibe's own permission prompt, which did fire, not on our handlers being
+   exercised.
+3. `config_option_update` and the `_`-prefixed extension notifications have not
+   been seen from the real harness; they remain fake-agent and source-reading
+   only.
+4. win32 kill paths are simulated in unit tests only (section 5).
+5. `live-phase2.json` and `live-phase3.json` are pre-rescore/pre-fix artefacts.
+   The D1 fix is confirmed live by phase 1; the F3 fix is confirmed by unit and
+   integration regressions but not by a fresh billable run (quota).
+6. Phase 3 could not track a terminal pid (vibe executed locally), so "the
+   long-running child died" is inferred from the post-shutdown process sweep,
+   not from a pid it captured.
+7. This is not a universal compatibility claim: it covers ACP v1 against
+   `vibe-acp` 3.1.2 on Debian WSL, with the prompt path also seen on native
+   Windows by the user.
