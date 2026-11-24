@@ -230,6 +230,9 @@ export class SessionManager {
       },
     };
     this.pendingPrompt = pending;
+    // Reopen the store's turn: a previous cancel closed it so trailing agent
+    // notifications could not resurrect a finalized cancelled turn.
+    this.store.beginTurn();
 
     void this.client
       .request<acp.PromptResponse>(acp.methods.agent.session.prompt, {

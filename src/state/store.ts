@@ -57,6 +57,12 @@ export interface StateStore {
   finishTurn(stopReason: StopReason, usage?: Usage | null): void;
   /** Cancel mid-stream: mark unfinished tool calls, then finalize as cancelled. */
   cancel(): void;
+  /**
+   * Marks the start of a turn, clearing the cancelled-turn gate. `cancel()`
+   * closes the turn, so the agent's trailing notifications cannot reopen it;
+   * the next prompt must call this before its first update arrives.
+   */
+  beginTurn(): void;
   reset(): void;
   subscribe(listener: (state: ViewState) => void): Unsubscribe;
 }
@@ -73,6 +79,13 @@ export function createStateStore(
 
   let current = initialViewState(bootstrapProjectDir);
   let sequence = 0;
+  // A cancelled turn is closed: `cancel()` finalizes the tail, and vibe keeps
+  // flushing trailing `session/update` notifications afterwards (text, usage,
+  // tool_call_update). Applying them would reopen a streaming tail that nothing
+  // finalizes, so the view model would never return to idle
+  // (docs/review/live-phase3.json step 5). The aborted remainder is dropped
+  // until the next prompt calls `beginTurn()`.
+  let turnClosed = false;
   const listeners = new Set<(state: ViewState) => void>();
 
   const buildOptions = (seq: number): ReduceOptions => ({
@@ -111,6 +124,7 @@ export function createStateStore(
     },
 
     applyUpdate(sessionId: string, update: unknown): void {
+      if (turnClosed) return;
       const seq = nextSequence();
       try {
         if (typeof sessionId !== "string" || sessionId.length === 0) {
@@ -123,6 +137,7 @@ export function createStateStore(
     },
 
     applyNotification(method: string, params: unknown): void {
+      if (method === "session/update" && turnClosed) return;
       const seq = nextSequence();
       if (method === "session/update") {
         try {
@@ -158,6 +173,9 @@ export function createStateStore(
     },
 
     setSessionInfo(sessionId: string, cwd: string, title: string | null): void {
+      // A new or loaded session starts fresh; the previous turn's cancel gate
+      // must not swallow its replayed updates.
+      turnClosed = false;
       commit(setSessionInfoState(current, sessionId, cwd, title));
     },
 
@@ -169,10 +187,16 @@ export function createStateStore(
 
     cancel(): void {
       commit(cancelTurnState(current, buildOptions(nextSequence())));
+      turnClosed = true;
+    },
+
+    beginTurn(): void {
+      turnClosed = false;
     },
 
     reset(): void {
       sequence = 0;
+      turnClosed = false;
       current = initialViewState(bootstrapProjectDir);
       for (const listener of [...listeners]) {
         try {

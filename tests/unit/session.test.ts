@@ -242,6 +242,11 @@ async function waitFor(predicate: () => boolean, timeoutMs: number): Promise<voi
   }
 }
 
+/** Let queued NDJSON notifications reach the client before asserting. */
+async function flushSettledUpdates(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 50));
+}
+
 describe("SessionManager session creation", () => {
   it("sends session/new with an absolute realpath cwd and records the session", async () => {
     const harness = await startHarness();
@@ -338,6 +343,80 @@ describe("SessionManager cancel", () => {
     expect(harness.store.state.lastStopReason).toBe("cancelled");
     expect(harness.store.state.conversation.finalized.at(-1)?.role).toBe("system");
     unsubscribe();
+  });
+
+  it("settles idle when the agent flushes a trailing update after cancel", async () => {
+    // Reproduces docs/review/live-phase3.json step 5: vibe keeps sending
+    // session/update after session/cancel. Those updates must not reopen a tail
+    // that nothing finalizes.
+    let releasePrompt: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => {
+      releasePrompt = resolve;
+    });
+    const lateFlushed = createDeferred<void>();
+    const harness = await startHarness({
+      onPrompt: async (ctx) => {
+        await sendUpdate(ctx, ctx.params.sessionId, textChunk("Partial answer.", "msg-1"));
+        await released;
+        await sendUpdate(
+          ctx,
+          ctx.params.sessionId,
+          textChunk("Late trailing text.", "msg-2"),
+        );
+        lateFlushed.resolve();
+        return { stopReason: "cancelled" };
+      },
+      onCancel: () => releasePrompt(),
+    });
+    await harness.manager.newSession(harness.project);
+
+    const pending = harness.manager.prompt("run something long");
+    await waitFor(
+      () => textSegments(harness.store.state).includes("Partial answer."),
+      1_000,
+    );
+    harness.manager.cancel();
+    await expect(pending).resolves.toMatchObject({ stopReason: "cancelled" });
+    await lateFlushed.promise;
+    await flushSettledUpdates();
+
+    const state = harness.store.state;
+    expect(state.conversation.tail).toBeNull();
+    expect(state.lastStopReason).toBe("cancelled");
+    expect(state.conversation.finalized.at(-1)?.role).toBe("system");
+    expect(textSegments(state).join(" ")).not.toContain("Late trailing text.");
+  });
+
+  it("never double-finishes when the cancelled response settles late", async () => {
+    const deferred = createDeferred<acp.PromptResponse>();
+    const harness = await startHarness(
+      { onPrompt: () => deferred.promise },
+      { cancelTimeoutMs: 40 },
+    );
+    await harness.manager.newSession(harness.project);
+
+    const pending = harness.manager.prompt("long turn");
+    await waitFor(() => harness.agent.requests.includes("session/prompt"), 1_000);
+    harness.manager.cancel();
+    await expect(pending).resolves.toMatchObject({ stopReason: "cancelled" });
+
+    const afterCancel = harness.store.state;
+    const stopRows = afterCancel.conversation.finalized.filter(
+      (entry) => entry.role === "system",
+    ).length;
+    expect(stopRows).toBe(1);
+
+    deferred.resolve({ stopReason: "cancelled" });
+    await flushSettledUpdates();
+
+    const state = harness.store.state;
+    expect(state.conversation.finalized).toHaveLength(
+      afterCancel.conversation.finalized.length,
+    );
+    expect(
+      state.conversation.finalized.filter((entry) => entry.role === "system"),
+    ).toHaveLength(1);
+    expect(state.conversation.tail).toBeNull();
   });
 });
 

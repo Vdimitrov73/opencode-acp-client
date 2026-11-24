@@ -664,7 +664,13 @@ describe("turn completion and cancellation", () => {
   it("cancels mid-stream: marks tools cancelled, finalizes and leaves a marker", () => {
     const store = freshStore();
     store.applyUpdate("s1", toolCall("t1"));
+    store.applyUpdate("s1", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t1",
+      status: "in_progress",
+    });
     store.applyUpdate("s1", agentChunk("partial answer"));
+    const finalizedBefore = store.getState().conversation.finalized.length;
 
     store.cancel();
 
@@ -672,6 +678,9 @@ describe("turn completion and cancellation", () => {
     expect(state.conversation.tail).toBeNull();
     expect(state.lastStopReason).toBe("cancelled");
     expect(state.toolCalls["t1"]?.status).toBe("cancelled");
+    expect(state.toolCalls["t1"]?.finalized).toBe(true);
+    // The agent entry and the "Turn cancelled" stop row both land in history.
+    expect(state.conversation.finalized).toHaveLength(finalizedBefore + 2);
 
     const agentEntry = state.conversation.finalized.find(
       (entry) => entry.role === "agent",
@@ -683,14 +692,62 @@ describe("turn completion and cancellation", () => {
     expect(cancelledTool?.kind).toBe("toolcall");
     if (cancelledTool?.kind === "toolcall") {
       expect(cancelledTool.status).toBe("cancelled");
+      expect(cancelledTool.finalized).toBe(true);
     }
     const marker = agentEntry?.segments.find(
       (segment) => segment.kind === "notice" && segment.title === "Turn cancelled",
     );
     expect(marker).toBeDefined();
+    expect(marker?.finalized).toBe(true);
     expect(
       state.conversation.finalized.some((entry) => entry.role === "system"),
     ).toBe(true);
+  });
+
+  it("does not reopen the streaming tail for updates arriving after cancel", () => {
+    const store = freshStore();
+    store.applyUpdate("s1", toolCall("t1"));
+    store.applyUpdate("s1", agentChunk("partial answer"));
+    store.cancel();
+
+    const before = store.getState();
+    expect(before.conversation.tail).toBeNull();
+
+    // Live defect (docs/review/live-phase3.json step 5): vibe keeps flushing
+    // trailing session/update notifications after session/cancel. Each of these
+    // used to reopen a tail that nothing ever finalized, so the view model never
+    // returned to idle.
+    store.applyUpdate("s1", agentChunk("late trailing text", "m2"));
+    store.applyUpdate("s1", {
+      sessionUpdate: "usage_update",
+      used: 1_000,
+      size: 940_000,
+    });
+    store.applyUpdate("s1", toolUpdate("t1"));
+
+    const after = store.getState();
+    expect(after.conversation.tail).toBeNull();
+    expect(after.conversation.finalized).toHaveLength(
+      before.conversation.finalized.length,
+    );
+    expect(after.lastStopReason).toBe("cancelled");
+    expect(after.conversation.finalized.at(-1)?.role).toBe("system");
+  });
+
+  it("streams normally once the next turn begins after a cancel", () => {
+    const store = freshStore();
+    store.applyUpdate("s1", agentChunk("partial"));
+    store.cancel();
+
+    store.beginTurn();
+    store.applyUpdate("s1", agentChunk("next turn", "m2"));
+
+    const state = store.getState();
+    expect(state.conversation.tail?.role).toBe("agent");
+    const tailText = (state.conversation.tail?.segments ?? [])
+      .filter((segment) => segment.kind === "text")
+      .map((segment) => (segment.kind === "text" ? segment.text : ""));
+    expect(tailText).toEqual(["next turn"]);
   });
 });
 

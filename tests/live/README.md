@@ -40,7 +40,7 @@ imports `src/app.ts`-level modules dynamically.
 | Phase | Billable | What it does | Passes when |
 |---|---|---|---|
 | 1 | no | discovery + spawn, `initialize` (protocol version, agent info, capabilities), `session/new`, `session/list`, `session/load` with replay capture, `session/close`, close again on an agent-forgotten session, `session/cancel` on a closed id, variant inventory, graceful shutdown | handshake is ACP v1, load replay is routed into the store, the second close resolves although the agent answers `-32602` (D1), the client survives the cancel of an unknown session, and the vibe-acp pid is gone after the shutdown ladder |
-| 2 | yes (one prompt) | disposable project with `hello.txt` = `hello world\n`; asks the model to edit it to `goodbye world` and run `node -e "console.log(42)"`; every permission request is auto-answered with `allow_once` (or the narrowest offered allow option) | `end_turn` (or a recorded `refusal`), file content changed in place, terminal exit code 0 with `42` in the output, every fs/terminal/diff path inside the temp root, one prompt only, no orphan after shutdown |
+| 2 | yes (one prompt) | disposable project with `hello.txt` = `hello world\n`; asks the model to edit it to `goodbye world` and run `node -e "console.log(42)"`; every permission request is auto-answered with `allow_once` (or the narrowest offered allow option) | `end_turn` (or a recorded `refusal`), file content changed in place, terminal exit code 0 with `42` in the output **when the model chose ACP `terminal/*`**; a run where vibe satisfied the command with its own local builtin tools (`terminalCreates=0`, agent log shows `file_system.bash`) scores step 4 as a pass with `acpTerminalUsed=false`, because the ACP terminal path is covered by the fake-agent integration tests. Every fs/terminal/diff path inside the temp root, one prompt only, no orphan after shutdown |
 | 3 | yes (one prompt) | disposable project; asks for a long-running terminal command (`node -e "setInterval(()=>{},1000)"`), waits until `terminal/create` (or an `execute` tool call) is observed, then calls `session.cancel()` | prompt settles `cancelled`, pending permissions are answered `cancelled` by the cancel hook, the terminal child dies (after cancel or at the latest by the client's `releaseAll`), the store has `lastStopReason=cancelled` and no streaming tail, no orphan after shutdown |
 | 4 | yes (one prompt, Windows only) | a child `phase4-runner.mjs` starts a session and a long-running terminal, writes `{clientPid, vibePid, terminalPid}` to a pid file, then parks; the parent kills the **client** with `taskkill /PID <pid> /F` (no `/T`) and observes what survives after 10 s | the runner reported the pids and the outcome is recorded. On non-Windows hosts the phase prints `SKIP: phase 4 requires win32` and exits 0 |
 
@@ -117,3 +117,14 @@ client):
 - `session/cancel` on an unknown session logs `SessionNotFound` on the agent's
   stderr and produces no JSON-RPC response (it is a notification); the
   connection stays usable.
+- The model is not required to use ACP `terminal/*`: on the phase 2 prompt,
+  `vibe-acp 3.1.2` ran the command through its own local builtin tools
+  (`terminalCreates=0`, agent log `file_system.bash`). Phase 2 therefore scores
+  step 4 as a pass with `acpTerminalUsed=false` when no `terminal/create` was
+  observed; the ACP terminal handlers remain verified by the fake-agent
+  integration tests.
+- After `session/cancel`, vibe keeps flushing trailing `session/update`
+  notifications (text, `usage_update`, `tool_call_update`). The store closes the
+  cancelled turn so those updates cannot reopen a streaming tail
+  (fix for `docs/review/live-phase3.json` step 5); the next prompt reopens it
+  through `StateStore.beginTurn()`.
