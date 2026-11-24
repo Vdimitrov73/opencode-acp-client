@@ -36,6 +36,7 @@ interface AgentConfig {
   readonly onCancel?: ((sessionId: string) => void) | undefined;
   readonly newSessionError?: acp.RequestError | undefined;
   readonly loadError?: ((sessionId: string) => acp.RequestError | null) | undefined;
+  readonly closeError?: ((sessionId: string) => acp.RequestError | null) | undefined;
   readonly replayOnLoad?: boolean;
   readonly sessions?: readonly acp.SessionInfo[];
 }
@@ -135,8 +136,12 @@ function createAgent(config: AgentConfig = {}): InProcessAgent {
     }
     return {};
   });
-  app.onRequest(acp.methods.agent.session.close, () => {
+  app.onRequest(acp.methods.agent.session.close, (ctx) => {
     requests.push("session/close");
+    const failure = config.closeError?.(ctx.params.sessionId);
+    if (failure !== undefined && failure !== null) {
+      throw failure;
+    }
     return {};
   });
   app.onNotification(acp.methods.agent.session.cancel, (ctx) => {
@@ -426,6 +431,26 @@ describe("SessionManager load and close", () => {
     expect(harness.agent.requests.filter((r) => r === "session/close")).toHaveLength(1);
     expect(harness.store.state.activeSessionId).toBeNull();
     expect(harness.manager.active).toBeNull();
+  });
+
+  it("treats -32602 on close as idempotent success but still rejects load", async () => {
+    // Regression for audit D1: vibe-acp 3.1.2 raises SessionNotFoundError
+    // (-32602) for a session it forgot, so close() must not surface it.
+    const harness = await startHarness({
+      closeError: (sessionId) =>
+        new acp.RequestError(-32602, `Session not found: ${sessionId}`),
+      loadError: () => new acp.RequestError(-32602, "Session not found: missing"),
+    });
+    await harness.manager.newSession(harness.project);
+
+    await expect(harness.manager.close()).resolves.toBeUndefined();
+
+    expect(harness.agent.requests).toContain("session/close");
+    expect(harness.manager.active).toBeNull();
+    expect(harness.store.state.activeSessionId).toBeNull();
+    // The same code must remain a failure for load: -32602 is only tolerated
+    // as "already closed", never as "successfully loaded".
+    await expect(harness.manager.load("missing")).rejects.toBeInstanceOf(SessionError);
   });
 
   it("cancels a running turn, closes the session and disconnects on shutdown", async () => {

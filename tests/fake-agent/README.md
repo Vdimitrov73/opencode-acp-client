@@ -16,8 +16,8 @@ node tests/fake-agent/fake-agent.mjs [--scenario <name>]... [--error-code <n>] [
 ```
 
 `--scenario` may be repeated or take a comma-separated list. At most one *prompt*
-scenario can be selected per process; `auth-required`, `no-caps` and `log-requests`
-are additive modifiers. Exit code `2` means a usage error; `--help` prints usage to
+scenario can be selected per process; `auth-required`, `no-caps`, `forget-session`
+and `log-requests` are additive modifiers. Exit code `2` means a usage error; `--help` prints usage to
 stdout and exits `0`.
 
 ## Scenarios
@@ -36,6 +36,7 @@ stdout and exits `0`.
 | `crash` | On the first `session/prompt`, streams one text chunk and calls `process.exit(1)` mid-turn. |
 | `unknown-update` | Emits one `session/update` with the unknown tag `fake_unknown_update` (with `_meta`), one unknown notification method `x/fake_unknown`, then a normal text chunk and `end_turn`. The v1 stable SDK client drops the unknown update (it logs `Error handling notification ... -32602` on stderr) and delivers the unknown method to its `"*"` fallback; the connection must survive. |
 | `no-caps` | Initialize returns `agentCapabilities {loadSession: false}` (no session capabilities). `session/load` and `session/list` then answer `-32601`; `session/close` still resolves so teardown works. |
+| `forget-session` | Additive: `session/close` answers `-32602` "Session not found: <id>" for the live session id, mirroring vibe-acp 3.1.2's `SessionNotFoundError`, to prove the client treats close as idempotent. |
 | `log-requests` | Additive: records every dispatched request and notification (see `FAKE_AGENT_LOG`). Without `FAKE_AGENT_LOG` the records go to stderr instead. |
 
 `--error-code <negative int>` overrides the code used by the `error` scenario
@@ -52,7 +53,7 @@ These are available in every scenario (capability-gated where noted):
 | `session/new` | Mints `sess-fake-1`, `sess-fake-2`, ... in order and returns `{sessionId}`. A relative/absent `cwd` is stored as-is; this agent performs no path validation. |
 | `session/load` | Requires `loadSession`. Accepts `sess-canned-1` or a live session id, replays a `user_message_chunk` (`hist-1`) and an `agent_message_chunk` (`hist-2`) before resolving `{}`. Unknown ids -> `-32602` "Session not found: <id>" with `data.sessionId`. |
 | `session/list` | Requires `sessionCapabilities.list`. Returns one canned session `{sessionId:"sess-canned-1", cwd:<request cwd or last known cwd>, title:"Fake canned session", updatedAt:"2026-11-23T00:00:00.000Z"}`. |
-| `session/close` | Always resolves `{}` and forgets the session (idempotent). |
+| `session/close` | Resolves `{}` and forgets the session (idempotent). Unknown id, or any id under `--scenario forget-session`, -> `-32602` "Session not found: <id>" with `data.sessionId`. |
 | `session/prompt` | Unknown/closed session -> `-32002`. Otherwise runs the selected prompt scenario. |
 | `session/cancel` (notification) | Marks that session cancelled; the `cancel` scenario's pending prompt then resolves `cancelled`. |
 | any unknown request | `-32601` "Method not found: <method>" (the `"*"` fallback; never left unanswered). |

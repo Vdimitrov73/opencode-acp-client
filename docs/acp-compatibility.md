@@ -35,7 +35,7 @@ omitted so the agent cannot send it.
 | session/list | /protocol/v1/session-list.md | `methods.agent.session.list` | implemented only when `sessionCapabilities.list`; `nextCursor` followed opaquely (`manager.ts:281-305`) | `cursor` ignored (`del cursor`, agent.py:1055); no server-side pagination (1052-1071) |
 | session/resume (unstable) | /protocol/v1/session-setup.md#resuming-sessions | `methods.agent.session.resume` | not implemented (feature is recorded in the ledger but unused) | Re-creates a non-live session (agent.py:1158-1180); unstable |
 | session/fork (unstable) | /protocol/v1/session-setup.md | unstable surface | not implemented (fork is not in the stable SDK type) | Fork at a message id (agent.py:1125-1139); advertised in sessionCapabilities.fork |
-| session/close | /protocol/v1/session-setup.md#closing-active-sessions | `methods.agent.session.close` | implemented only when `sessionCapabilities.close`; -32002 treated as success (`manager.ts:352-366`) | Closes/removes the live session; unknown id -> SessionNotFoundError (agent.py:1009-1023) |
+| session/close | /protocol/v1/session-setup.md#closing-active-sessions | `methods.agent.session.close` | implemented only when `sessionCapabilities.close`; -32002 or -32602 (vibe's SessionNotFoundError) treated as idempotent success (`manager.ts:352-372`) | Closes/removes the live session; unknown id -> SessionNotFoundError -32602 (agent.py:1006-1012) |
 | session/set_session_mode | /protocol/v1/session-modes.md | `methods.agent.session.setMode` | not implemented | Switches approval policy (agent.py:1074-1082) |
 | session/set_config_option | /protocol/v1/session-config-options.md | `methods.agent.session.setConfigOption` | not implemented; config updates received from the agent are rendered | Supported ids mode/agent/model/thinking/max_turns/max_tokens; other ids -> -32602 (agent.py:1085-1122) |
 | ext session/delete (`_/session/delete`) | /protocol/v1/session-delete.md | `methods.agent.session.delete` where advertised | not implemented | Ext method on the wire (agent.py:401-413, 1234) |
@@ -65,6 +65,12 @@ Spec v1 catalog = 19 variants. The reducer has an explicit case for every one
 | session_message, session_message_chunk | /protocol/v1/ (subagents/messages) | implemented: rendered as messages/chunks | capability-gated |
 | unknown tag | - | dropped by the SDK router before our handlers; the reducer default records it defensively | extension notifications (`_/session/retrying`, `_/config/changed`, `_/voice/*`) are logged and ignored |
 
+`_`-prefixed extension notifications (`_/session/retrying`, `_/config/changed`,
+`_/voice/*`) are received via the wildcard handler and logged to the diagnostics
+log only; they are intentionally not recorded in `ViewState.unknownUpdates`
+(`store.applyNotification` has no production caller), so a retry storm is visible
+in the log, not in the UI.
+
 ### 1.3 Agent -> client reverse requests
 
 | Request | SDK support | Our client support | vibe-acp behavior + security rule |
@@ -87,11 +93,11 @@ Spec v1 catalog = 19 variants. The reducer has an explicit case for every one
 | -32700 | parse error | fatal protocol error; stdout must be JSON | stdio NDJSON; 50 MB message buffer in the Python SDK |
 | -32600 | invalid request | never send arrays; first call is initialize | - |
 | -32601 | method not found | our answer to unknown agent->client requests | - |
-| -32602 | invalid params | fs path/size rejections; session load/close unknown id becomes SessionError; rendered as a user-facing failure | unknown session on load -> -32602 "Session not found" (agent.py:637-640); unknown config id -> -32602 (1085-1122) |
+| -32602 | invalid params | fs path/size rejections; an unknown session id becomes `SessionError` on load and idempotent success on close; other cases render as a user-facing failure | unknown session on load AND close -> -32602 "Session not found" (agent.py:637-640, 1006-1012); unknown config id -> -32602 (1085-1122) |
 | -32603 | internal error | surfaced | - |
 | -32800 | request cancelled | cancellation, not an error banner | - |
 | -32000 | auth required | `AuthError` with the official setup hint; never reads credentials; message text is also sniffed for auth wording | session/new or prompt without auth -> -32000 "Missing API key for ..." (agent.py:631-636) |
-| -32002 | resource not found | unknown terminal id; close/load of an unknown session is treated as a session failure or success per operation | spec uses -32002; vibe uses -32602 for load |
+| -32002 | resource not found | unknown terminal id; close of an already-forgotten session is idempotent success (same as -32602); load of an unknown session is a `SessionError` | spec uses -32002; vibe uses -32602 for load and close (agent.py:1006-1012) |
 | -31001..-31008 | vibe app errors | typed user-presentable failures | rate limit, config, conversation limit, context too long, refusal, compaction, invalid image, images unsupported (exceptions.py:31-46, 186-216) |
 
 ## 2. Client capabilities advertised (actual)

@@ -365,7 +365,10 @@ export class SessionManager {
         { sessionId: session.sessionId },
       );
     } catch (error) {
-      // -32002 means the agent already forgot the session: close is idempotent.
+      // The agent already forgot the session, so close is idempotent: -32002 as
+      // the spec states, or -32602 as vibe-acp 3.1.2 does (SessionNotFoundError
+      // from agent.py:1006-1012). This tolerance is close-only; session/load
+      // must still fail on -32602 (an unknown session cannot be resumed).
       if (!isSessionNotFound(error)) {
         throw this.sessionFailure(error, "session/close");
       }
@@ -569,8 +572,17 @@ function isAuthFailure(error: acp.RequestError): boolean {
   );
 }
 
+/**
+ * "The agent has no such session", used only by close() to treat teardown as
+ * idempotent. -32002 is the spec code; vibe-acp 3.1.2 raises SessionNotFoundError
+ * (-32602) for close and load alike, so both codes count here. Load must not use
+ * this helper: an unknown id is a real failure there.
+ */
 function isSessionNotFound(error: unknown): boolean {
-  return error instanceof acp.RequestError && error.code === -32002;
+  return (
+    error instanceof acp.RequestError &&
+    (error.code === -32002 || error.code === -32602)
+  );
 }
 
 function normalizeStopReason(value: unknown): StopReason {

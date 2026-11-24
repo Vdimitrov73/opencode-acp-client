@@ -311,4 +311,22 @@ describe("session lifecycle against the fake agent", () => {
       true,
     );
   });
+
+  it("treats a -32602 on session/close as idempotent success", async () => {
+    // forget-session makes the fake answer SessionNotFoundError (-32602) for a
+    // live id, exactly what vibe-acp 3.1.2 does for a session it forgot
+    // (agent.py:1006-1012). close() must resolve and clear the local session.
+    const harness = await startHarness("forget-session");
+    await harness.session.newSession(harness.project);
+
+    await expect(harness.session.close()).resolves.toBeUndefined();
+
+    expect(harness.requests()).toContain("session/close");
+    expect(harness.session.active).toBeNull();
+    expect(harness.store.state.activeSessionId).toBeNull();
+    // The agent rejected the close, so it never recorded a session_close event.
+    expect(harness.events().some((event) => event.event === "session_close")).toBe(
+      false,
+    );
+  });
 });

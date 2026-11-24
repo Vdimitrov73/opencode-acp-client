@@ -61,7 +61,12 @@ const PROMPT_SCENARIOS = new Set([
 ]);
 
 // Scenarios that do not select a prompt behaviour but modify other handlers.
-const MODIFIER_SCENARIOS = new Set(["auth-required", "no-caps", "log-requests"]);
+const MODIFIER_SCENARIOS = new Set([
+  "auth-required",
+  "no-caps",
+  "log-requests",
+  "forget-session",
+]);
 
 const ALL_SCENARIOS = new Set([...PROMPT_SCENARIOS, ...MODIFIER_SCENARIOS, "default"]);
 
@@ -629,8 +634,17 @@ handleRequest(methods.agent.session.list, (ctx) => {
 });
 
 handleRequest(methods.agent.session.close, (ctx) => {
-  sessions.delete(ctx.params.sessionId);
-  recordEvent("session_close", { sessionId: ctx.params.sessionId });
+  const { sessionId } = ctx.params;
+  // vibe-acp 3.1.2 raises SessionNotFoundError (-32602) for a session it does
+  // not know (agent.py:1006-1012); an unknown id is an error here too. The
+  // forget-session modifier forces that answer for a live id so the client's
+  // idempotent-close path is testable.
+  if (hasScenario("forget-session") || !sessions.has(sessionId)) {
+    sessions.delete(sessionId);
+    throw new RequestError(-32602, `Session not found: ${sessionId}`, { sessionId });
+  }
+  sessions.delete(sessionId);
+  recordEvent("session_close", { sessionId });
   return {};
 });
 
