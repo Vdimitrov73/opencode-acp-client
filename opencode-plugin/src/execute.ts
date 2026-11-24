@@ -1,48 +1,77 @@
 /**
- * The `delegate_to_mistral_vibe` execute body (architecture.md section 4).
+ * The `delegate_to_mistral_vibe` execute body (architecture.md sections 4, 8).
  *
  * Locked shape: the concurrency slot is acquired IMMEDIATELY BEFORE the try and
  * `createVibeAgent` runs INSIDE it, so a discovery/spawn/initialize failure can
- * never hold the slot. Cleanup happens only in the `finally`:
+ * never hold the slot. Per-invocation cleanup happens ONLY in the `finally`:
  * `dispose()` (bounded, idempotent, reaps the subprocess) then the slot.
  *
- * This module is the W4 scaffold: the permission bridge (allow_once-only, fail
- * closed on unknown kinds), the throttled `{status}` progress emitter, the
- * execution/permission timer split and the structured report all arrive in W5.
- * The stubs below are already fail-closed and already never leak the slot.
+ * Two clocks run here (architecture.md section 8):
+ *
+ * - execution cap (`input.timeoutMs`, default 600 s): a timer that aborts an
+ *   internal AbortController linked to `context.signal`; the facade turns that
+ *   abort into `session/cancel` + `cancelAllPending`;
+ * - permission wait (default 300 s, unref'd, in permission-bridge.ts): while an
+ *   assert is pending the execution timer is PAUSED and resumed afterwards, so
+ *   a user deciding never burns the execution budget.
+ *
+ * The result status comes from the ACP prompt result and the timers, never from
+ * a process exit code.
  */
 
 import { Error as ToolError } from "@opencode/plugin/promise/tool";
 import type { Result, ToolContext } from "@opencode/plugin/promise/tool";
 import {
   createVibeAgent,
-  type PromptResult,
   type VibeAgent,
+  type VibeCoreOptions,
 } from "opencode-acp-client/vibe";
 import { resolveSessionCwd, type SessionLocationSource } from "./cwd.js";
+import {
+  createPermissionBridge,
+  DEFAULT_PERMISSION_TIMEOUT_MS,
+  type AssertInput,
+} from "./permission-bridge.js";
+import { createProgressReporter } from "./progress.js";
+import {
+  createRunLog,
+  formatFailure,
+  formatResult,
+  type DelegateStatus,
+  type FormattedResult,
+  type RunLog,
+} from "./result.js";
 import type { Semaphore } from "./semaphore.js";
+import { nodeTimers, type Timers } from "./timers.js";
 
 /** Lowest accepted `input.timeoutMs` (matches the tool input schema). */
 export const MIN_TIMEOUT_MS = 1_000;
 /** Highest accepted `input.timeoutMs` (matches the tool input schema). */
 export const MAX_TIMEOUT_MS = 3_600_000;
-/** Locked default permission wait; never counted against the execution cap. */
-export const DEFAULT_PERMISSION_TIMEOUT_MS = 300_000;
+/** Locked default execution cap; paused while a permission is pending. */
+export const DEFAULT_EXECUTION_TIMEOUT_MS = 600_000;
 
-export type DelegateStatus = "completed" | "cancelled" | "failed";
+export type { DelegateStatus };
 
 export interface DelegateInput {
   /** Complete task description for Mistral Vibe. */
   readonly task: string;
   /** Optional session-workspace subdirectory; validated by resolveSessionCwd. */
   readonly cwd?: string;
-  /** Optional execution cap in ms; armed by the W5 execution timer. */
+  /** Optional execution cap in ms; overrides the default. */
   readonly timeoutMs?: number;
 }
 
+/** The asserted permission subset of the plugin context (method syntax). */
+export interface ExecutePermissionSource {
+  readonly permission: {
+    assert(input: AssertInput): Promise<void>;
+  };
+}
+
 export interface ExecuteDeps {
-  /** Plugin context, narrowed to the session lookup. */
-  readonly ctx: SessionLocationSource;
+  /** Plugin context, narrowed to the session lookup and permission asserts. */
+  readonly ctx: SessionLocationSource & ExecutePermissionSource;
   readonly semaphore: Semaphore;
   /**
    * Registers the invocation's process manager with the setup-level exit reap
@@ -51,6 +80,14 @@ export interface ExecuteDeps {
   readonly trackProcessManager: (
     manager: VibeAgent["processManager"],
   ) => () => void;
+  /** Injected facade factory (tests drive the real execute path this way). */
+  readonly createAgent?: (options: VibeCoreOptions) => Promise<VibeAgent>;
+  readonly timers?: Timers;
+  readonly now?: () => number;
+  /** Default execution cap when `input.timeoutMs` is absent. */
+  readonly executionTimeoutMs?: number;
+  /** Default permission wait handed to the facade and the bridge. */
+  readonly permissionTimeoutMs?: number;
 }
 
 /**
@@ -61,6 +98,14 @@ export interface ExecuteDeps {
 export function createExecute(
   deps: ExecuteDeps,
 ): (input: unknown, context: ToolContext) => Promise<Result> {
+  const createAgent = deps.createAgent ?? createVibeAgent;
+  const timers = deps.timers ?? nodeTimers;
+  const now = deps.now ?? ((): number => Date.now());
+  const permissionTimeoutMs =
+    deps.permissionTimeoutMs ?? DEFAULT_PERMISSION_TIMEOUT_MS;
+  const defaultExecutionTimeoutMs =
+    deps.executionTimeoutMs ?? DEFAULT_EXECUTION_TIMEOUT_MS;
+
   return async (input, context) => {
     const parsed = parseInput(input);
     const cwd = await resolveSessionCwd(deps.ctx, context, parsed.cwd);
@@ -68,33 +113,187 @@ export function createExecute(
     const release = await deps.semaphore.acquire();
     let agent: VibeAgent | undefined;
     let untrack: (() => void) | undefined;
+    const executionTimeoutMs = parsed.timeoutMs ?? defaultExecutionTimeoutMs;
+    const runLog: RunLog = createRunLog();
+    const progress = createProgressReporter(context, {
+      ...(deps.timers === undefined ? {} : { timers: deps.timers }),
+      now,
+    });
+    // context.signal is the user's stop; the controller adds the execution cap
+    // and is what both runTask and a pending assert observe.
+    const controller = new AbortController();
+    const linkAbort = (): void => {
+      controller.abort();
+    };
+    if (context.signal.aborted) controller.abort();
+    else context.signal.addEventListener("abort", linkAbort, { once: true });
+
+    let pendingPermissions = 0;
+    const executionBudget = createExecutionBudget({
+      timeoutMs: executionTimeoutMs,
+      timers,
+      now,
+      onTimeout: () => {
+        controller.abort();
+      },
+    });
+    const bridge = createPermissionBridge({
+      assert: (assertInput) => deps.ctx.permission.assert(assertInput),
+      context: {
+        sessionID: context.sessionID,
+        agent: context.agent,
+        messageID: context.messageID,
+        id: context.id,
+      },
+      signal: controller.signal,
+      timeoutMs: permissionTimeoutMs,
+      timers,
+      onPending: (request) => {
+        pendingPermissions += 1;
+        if (pendingPermissions === 1) executionBudget.pause();
+        progress.note("permission", `waiting for approval: ${request.toolCall.title}`);
+      },
+      onSettled: () => {
+        pendingPermissions = Math.max(0, pendingPermissions - 1);
+        if (pendingPermissions === 0) executionBudget.resume();
+      },
+    });
+
     try {
-      agent = await createVibeAgent({
+      progress.note("start", `starting Mistral Vibe in ${cwd}`);
+      agent = await createAgent({
         projectDir: cwd,
-        permissionTimeoutMs: DEFAULT_PERMISSION_TIMEOUT_MS,
-        // W5 replaces both stubs. Denying every request is the fail-closed
-        // default: nothing is ever auto-approved, and the ACP answer is
-        // `cancelled` (a deny on the Vibe side).
-        permissionHandler: async () => ({ kind: "deny" }),
-        onEvent: () => undefined,
+        permissionTimeoutMs,
+        permissionHandler: bridge,
+        onEvent: (event) => {
+          runLog.onEvent(event);
+          progress.emitProgress(event);
+        },
         onDisconnect: () => undefined,
       });
       untrack = deps.trackProcessManager(agent.processManager);
-      await agent.createSession();
-      const result = await agent.runTask(parsed.task, { signal: context.signal });
-      const status = resultStatus(result, context.signal.aborted);
-      return { content: formatResult(cwd, result, status), metadata: { status } };
+      const session = await agent.createSession();
+      progress.note("session", `Vibe session ${session.sessionId} ready`);
+      // The cap covers the prompt turn; spawn/initialize/session are already
+      // bounded by the core startup (30 s) and ACP request (120 s) timeouts.
+      executionBudget.start();
+      const result = await agent.runTask(parsed.task, { signal: controller.signal });
+      const formatted = formatResult(result, {
+        cwd,
+        vibeVersion: versionOf(agent),
+        observed: runLog.snapshot(),
+        aborted: context.signal.aborted,
+        timedOutMs: executionBudget.fired ? executionTimeoutMs : null,
+      });
+      progress.finish(formatted.metadata.status);
+      return toToolResult(formatted);
     } catch (error) {
-      // A denied permission, a refused prompt, a connection loss or a timeout
-      // all land here; the report keeps the status and the reason visible while
-      // the finally below still reaps the subprocess.
-      const status: DelegateStatus = context.signal.aborted ? "cancelled" : "failed";
-      return { content: formatFailure(cwd, error), metadata: { status } };
+      // A denied permission, a refused prompt, a connection loss, an abort or a
+      // timeout all land here; the finally below still reaps the subprocess.
+      const formatted = formatFailure(error, {
+        cwd,
+        vibeVersion: agent === undefined ? null : versionOf(agent),
+        observed: runLog.snapshot(),
+        cancelled: context.signal.aborted,
+        timedOutMs: executionBudget.fired ? executionTimeoutMs : null,
+      });
+      progress.finish(formatted.metadata.status);
+      return toToolResult(formatted);
     } finally {
+      executionBudget.clear();
+      context.signal.removeEventListener("abort", linkAbort);
       await disposeAgent(agent);
       untrack?.();
       release();
     }
+  };
+}
+
+function toToolResult(formatted: FormattedResult): Result {
+  return { content: formatted.content, metadata: { ...formatted.metadata } };
+}
+
+function versionOf(agent: VibeAgent): string | null {
+  const info = agent.ledger.agentInfo;
+  const version = `${info.name} ${info.version}`.trim();
+  return version.length === 0 ? null : version;
+}
+
+interface ExecutionBudgetOptions {
+  readonly timeoutMs: number;
+  readonly timers: Timers;
+  readonly now: () => number;
+  readonly onTimeout: () => void;
+}
+
+interface ExecutionBudget {
+  /** Arms the cap for the prompt turn; idempotent, no-op once cleared. */
+  start(): void;
+  /** Stops the countdown; the remaining budget is kept. */
+  pause(): void;
+  /** Restarts the countdown with the remaining budget. */
+  resume(): void;
+  /** Permanent stop (invocation finished). */
+  clear(): void;
+  /** True once the cap actually expired. */
+  readonly fired: boolean;
+}
+
+/**
+ * One execution cap with pause/resume, so permission wait time is excluded.
+ * It is armed only for the prompt turn (`start`), never for spawn/initialize.
+ * `pause`/`resume`/`start` are idempotent; a fired cap never re-arms.
+ */
+function createExecutionBudget(options: ExecutionBudgetOptions): ExecutionBudget {
+  let remaining = Math.max(0, options.timeoutMs);
+  let startedAt = 0;
+  let handle: unknown = null;
+  let started = false;
+  let paused = false;
+  let finished = false;
+  let fired = false;
+
+  const arm = (): void => {
+    startedAt = options.now();
+    handle = options.timers.set(() => {
+      handle = null;
+      if (finished) return;
+      fired = true;
+      finished = true;
+      options.onTimeout();
+    }, remaining);
+  };
+
+  const stopHandle = (): void => {
+    if (handle === null) return;
+    options.timers.clear(handle);
+    handle = null;
+  };
+
+  return {
+    start(): void {
+      if (started || finished) return;
+      started = true;
+      arm();
+    },
+    pause(): void {
+      if (!started || finished || paused) return;
+      paused = true;
+      stopHandle();
+      remaining = Math.max(0, remaining - Math.max(0, options.now() - startedAt));
+    },
+    resume(): void {
+      if (!started || finished || !paused) return;
+      paused = false;
+      arm();
+    },
+    clear(): void {
+      finished = true;
+      stopHandle();
+    },
+    get fired(): boolean {
+      return fired;
+    },
   };
 }
 
@@ -132,27 +331,6 @@ function parseInput(input: unknown): DelegateInput {
     ...(cwd === undefined ? {} : { cwd }),
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
   };
-}
-
-function resultStatus(result: PromptResult, aborted: boolean): DelegateStatus {
-  if (aborted || result.stopReason === "cancelled") return "cancelled";
-  return "completed";
-}
-
-/** Placeholder report; W5 replaces it with the structured result formatter. */
-function formatResult(cwd: string, result: PromptResult, status: DelegateStatus): string {
-  return [
-    `Mistral Vibe status: ${status}`,
-    `cwd: ${cwd}`,
-    `stop reason: ${result.stopReason}`,
-    `duration: ${result.durationMs} ms`,
-  ].join("\n");
-}
-
-/** Placeholder failure report; W5 replaces it with the structured formatter. */
-function formatFailure(cwd: string, error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return [`Mistral Vibe status: failed`, `cwd: ${cwd}`, `reason: ${message}`].join("\n");
 }
 
 /**
