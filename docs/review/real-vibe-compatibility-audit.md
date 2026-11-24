@@ -11,9 +11,11 @@ live harness contact was the non-billable `initialize` handshake via
 (`vibe-acp 3.1.2`, Python ACP SDK `acp/`); no credential or config material
 under `~/.vibe` was read. All output below is ASCII.
 
-Verdict: **compatible-with-gaps** (see Executive summary). All four live phases
-of plan 20261124-live-verification have now run against the real harness, phase
-4 included, on native Windows (2026-11-24). No live phase is pending.
+Verdict: **compatible-with-gaps** (see Executive summary; both defects this
+audit raised are fixed - D1 in d504ff9 and verified live, F3 in d18b70b). All
+four live phases of plan 20261124-live-verification have run against the real
+harness, phase 4 included, on native Windows (2026-11-24). No live phase is
+pending.
 
 ## 1. Executive summary
 
@@ -23,14 +25,16 @@ of plan 20261124-live-verification have now run against the real harness, phase
   Windows that `session/new`, `session/prompt` succeed and a real model
   response streams and completes with the exact requested text (section 2).
   Those live prompt tests were NOT re-run by this audit.
-- All npm gates pass on the committed tree (section 3.1): build, typecheck,
-  lint, unit 242/242 (16 files), integration 37/37 (5 files), audit:mandate
-  clean (92 files).
+- All npm gates pass on the committed tree (section 3.1 and section 12.5; this
+  is the authoritative count): build, typecheck, lint, unit 247/247 (16 files),
+  integration 38/38 (5 files), audit:mandate clean (97 files, 732,105 bytes).
 - Static comparison of the client against vibe 3.1.2's installed source found
   no blocking protocol incompatibility. One low-severity real-behavior
-  discrepancy was found (D1: `session/close` of an agent-forgotten session
-  returns -32602 from vibe, which the client treats as an error, not as
-  idempotent success) plus documented-behavior gaps (D2-D5, section 10).
+  discrepancy was found and is fixed: D1, `session/close` of an
+  agent-forgotten session returns -32602 from vibe, which the client used to
+  treat as an error; it is now idempotent success (commit d504ff9, verified
+  live in phase 1 step 6). Documented-behavior gaps (D2-D5, section 10) remain
+  as notes, not defects.
 - Section 12 records the live verification: 4 of 4 phases executed against the
   real harness (phase 4 on native Windows, 2026-11-24), two of them billable
   turns. Lifecycle, prompt streaming, tool_call diff rendering, permissions and
@@ -54,14 +58,17 @@ and confirmed resolved by the user on native Windows.
 
 ### 3.1 npm gates (serial, from repo root, committed tree)
 
+Run on the final committed tree; section 1 is the authoritative summary and
+section 12.5 the post-fix run.
+
 | Gate | Command | Exit | Result |
 |---|---|---|---|
 | build | `npm run build` | 0 | tsc -p tsconfig.build.json, clean emit |
 | typecheck | `npm run typecheck` | 0 | strict, zero errors |
 | lint | `npm run lint` | 0 | eslint ., zero problems |
-| unit | `npm run unit` | 0 | 16 files, 242 tests passed, 0 failed |
-| integration | `npm run integration` | 0 | 5 files, 37 tests passed, 0 failed |
-| mandate audit | `npm run audit:mandate` | 0 | "mandate audit clean: 92 file(s), 624103 bytes scanned; dependency allowlist, ESM, engines.node >= 20 and package-lock.json verified" |
+| unit | `npm run unit` | 0 | 16 files, 247 tests passed, 0 failed |
+| integration | `npm run integration` | 0 | 5 files, 38 tests passed, 0 failed |
+| mandate audit | `npm run audit:mandate` | 0 | "mandate audit clean: 97 file(s), 732105 bytes scanned; dependency allowlist, ESM, engines.node >= 20 and package-lock.json verified" |
 
 ### 3.2 Non-billable live handshake against real vibe-acp 3.1.2
 
@@ -107,7 +114,7 @@ NI = not implemented.
 | session/cancel | FA (+RV for prompt cancel indirectly) | Client sends the notification and settles the pending prompt locally as "cancelled" after 5 s even if the agent never answers, and answers all pending permissions `cancelled` via cancel hooks (`manager.ts:256-279`, `app.ts:455-459`). vibe resolves a cancelled turn with stopReason "cancelled" (agent.py:860-869) and `cancel()` on an unknown session raises -32602 (agent.py:997-1003, 1833-1836). Fake-agent cancel scenario: tests/integration/e2e.test.ts:521-544. Not separately live-tested against real vibe; low risk because the local 5 s settle makes the client never hang. |
 | session/load | FA / IT | Gated on advertised `loadSession` (`manager.ts:308`), which real vibe 3.1.2 advertises (agent.py:519, confirmed by --check). Replayed updates are routed to `loadingSessionId` before the response (`manager.ts:322,469-479`), matching vibe's replay-then-respond (agent.py:587-596). Unknown id -> -32602 SessionError (`manager.ts:505-509`; vibe raises SessionNotFoundError = -32602, exceptions.py:85-91, agent.py:634-637). Not live-tested vs real vibe (needs an authenticated session; no model call is involved, so it is a candidate NON-billable live test, section 9). |
 | session/list | FA / IT | Gated on `sessionCapabilities.list` (`manager.ts:282-301`); real vibe advertises it and ignores `cursor` (agent.py:1049-1068, `del cursor` at 1052); client follows `nextCursor` opaquely and vibe never returns one. Not live-tested vs real vibe; non-billable live test candidate. |
-| session/close | FA / IT | Gated on `sessionCapabilities.close` (`manager.ts:353-382`); real vibe advertises it. See defect D1: vibe signals unknown session with -32602, client treats only -32002 as idempotent success. Shutdown path catches the error (warn log only, `manager.ts:404-415`). |
+| session/close | FA / IT | Gated on `sessionCapabilities.close` (`manager.ts:353-382`); real vibe advertises it. D1 resolved (d504ff9): vibe signals an unknown session with -32602, and `isSessionNotFound` now accepts both -32002 and -32602 (`manager.ts:584-589`), so re-close is idempotent success; verified live in phase 1 step 6. |
 | session/resume, session/fork, _/session/delete, set_session_mode, set_config_option | NI | Deliberately not implemented (docs/acp-compatibility.md:36-41). vibe 3.1.2 serves resume/fork/delete/setMode/setConfigOption under `use_unstable_protocol=True` (agent.py:1852, 1071-1174, 1228-1236); the client never calls them, and unknown agent->client requests get -32601 (`client.ts:470-476`). `session.resume`/`session.delete` are recorded in the feature ledger but unused (`client.ts:707,709`) - acceptable, documented. |
 
 State transitions and cleanup: single active session enforced (`manager.ts:148-155`);
@@ -155,7 +162,7 @@ Usage upsert fix (commit 6d7f66c): `usage_update` and a notice titled
 (`reducer.ts:55-56,834-860,869-883`), and `ViewState.usage` is set
 (`reducer.ts:854`), so vibe's repeated per-turn usage reports render as one
 line by design. Test coverage: tests/unit/debug-20261124-state.test.ts
-(5 usage tests + unknown-variant test, all passing in the 242). Residual
+(5 usage tests + unknown-variant test, all passing in the 247-test unit suite). Residual
 risk (low): the "Context usage" notice path is defensive - vibe 3.1.2 emits no
 `notice` updates at all (see above), so only `usage_update` dedup is
 exercised in practice; a hypothetical future notice with that exact title but
@@ -309,7 +316,7 @@ session/prompt + streaming text/usage | yes (WSL+Win; text + context usage obser
 session/cancel | partially (user prompt flows) | yes (e2e cancel) | cancel vs real mid-tool | -
 session/load | no | yes (fake replay) | gated on loadSession, matches vibe agent.py:570-596 | -
 session/list | no | yes | cursor ignored by vibe (agent.py:1052) | -
-session/close | no | yes | D1: -32602 vs -32002 drift | -
+session/close | no | yes | D1 resolved (d504ff9): -32602 and -32002 both treated as idempotent success | -
 session/resume, fork, _/session/delete, set_session_mode, set_config_option | no | no | - | yes (deliberate)
 fs/read_text_file, write_text_file | no | yes (fs, fs-escape e2e + unit) | jail matches vibe absolute-path behavior | -
 terminal create/output/wait/kill/release | no | yes (terminal e2e + orphan sweep) | outputByteLimit honored; vibe always sends one | -
@@ -327,9 +334,10 @@ tolerated by the client):
    -32602 SessionNotFoundError (exceptions.py:85-91, agent.py:1833-1836).
    Client maps BOTH to SessionError (manager.ts:505). OK.
 2. Unknown session on load: fake -32602 (fake-agent.mjs:596); vibe -32602
-   (agent.py:634-637). Match. On close: vibe -32602 (agent.py:1011) but the
-   client's idempotent-success check only accepts -32002 (manager.ts:572-574)
-   -> defect D1.
+   (agent.py:634-637). Match. On close: vibe -32602 (agent.py:1011) while the
+   client's idempotent-success check accepted only -32002 (pre-fix
+   `isSessionNotFound`) -> was defect D1, fixed in d504ff9: `isSessionNotFound`
+   accepts -32602 too (manager.ts:584-589), verified live in phase 1 step 6.
 3. Unsupported load/list: fake answers -32601 (fake-agent.mjs:592,616); real
    vibe always advertises and implements them, so the client's capability
    gate is what matters. OK.
@@ -356,7 +364,7 @@ tolerated by the client):
 
 - No network server: zero matches for `node:http|https|net|tls`, `createServer`,
   `.listen(` in src/ (enforced by scripts/audit-mandate.mjs:59-66 and eslint);
-  audit:mandate clean (92 files).
+  audit:mandate clean (97 files).
 - No shell-string execution: zero `exec(`/`execSync`/`execFile` child_process
   calls in src/ (only regex `.exec(` in src/process/stderr.ts:32,37); every
   spawn is `spawn(exe, argvArray, { shell: false })` (process/manager.ts:123-133,
@@ -387,6 +395,13 @@ tolerated by the client):
   unknown update (dist/core/jsonrpc.js:764-771) - stdout stays pure JSON-RPC.
 - Agent text is treated as untrusted for rendering (sanitize.ts) and never as
   shell syntax.
+- Boundary of the path jail: it constrains only operations routed through ACP
+  reverse requests. In vibe 3.1.2 local mode the agent executes its own builtin
+  tools inside the Vibe process (finding F2), so the jail does not constrain
+  those actions; the control point is vibe's own permission system, which this
+  client surfaces interactively. Full statement:
+  `SECURITY.md` section "Security boundary: agent-side tool execution (Vibe
+  local mode)".
 
 ## 8. Remaining risks
 
@@ -394,8 +409,9 @@ tolerated by the client):
    the real harness; only fake-agent + vibe source reading. The highest-value
    live gap is a real tool_call with edit + path-scoped permission options +
    a terminal command in one turn.
-2. D1 close-error drift (section 10): cosmetic in shutdown, wrong contract on
-   direct close of an agent-forgotten session.
+2. D1 close-error drift (section 10): RESOLVED in d504ff9 and verified live in
+   phase 1 step 6; retained here only as history. No open client defect remains
+   from the static comparison.
 3. D2: `_/session/retrying` and `_/config/changed` are logged but not audited
    in the store; a future vibe retry storm would be invisible in the UI.
 4. win32-only paths remain partly simulated: phase 4 verified stdin-EOF orphan
@@ -419,7 +435,8 @@ Non-billable (no model call; initialize/session bookkeeping only):
    host) - handshake, capability ledger, no orphan.
 2. Scripted client driving AcpClient directly (no prompt): session/new ->
    session/list -> session/load <id from list> -> session/close <id> ->
-   close again (expect -32602 the second time, validates D1) -> session/cancel
+   close again (expect -32602 the second time; D1 fix, executed as phase 1
+   step 6, commit d504ff9) -> session/cancel
    on the closed id (expect -32602). Asserts available_commands_update /
    config_option_update / usage_update arrive on session/new (agent.py:561,
    656,1820-1822,1824-1831).
@@ -442,24 +459,30 @@ Billable (require a model turn; run with explicit authorization):
 8. Under a forced rate limit, observe `_/session/retrying` and confirm it is
    logged, not fatal (D2).
 
-## 10. Defects and fixes (for the orchestrator to delegate; NOT fixed here)
+## 10. Defects and fixes
 
-- D1 (low, real-vs-client contract drift): `SessionManager.close()` treats only
-  -32002 as "agent already forgot the session" (`src/session/manager.ts:572-574`),
-  but vibe 3.1.2 raises SessionNotFoundError = **-32602** for close of an unknown
+Resolution status (as of 2026-11-24):
+
+- D1: RESOLVED (commit d504ff9); verified live in phase 1 step 6.
+- F3: RESOLVED (commit d18b70b); covered by unit and session regression tests,
+  live re-run pending a billable run (section 12.6).
+- F1, F2: live findings about vibe 3.1.2 behavior; documented, not defects.
+- D2-D5: informational notes, no code defect.
+
+- D1 (low, real-vs-client contract drift) - RESOLVED in d504ff9, verified live
+  in phase 1 step 6: `SessionManager.close()` used to treat only -32002 as
+  "agent already forgot the session" (pre-fix `isSessionNotFound`), but
+  vibe 3.1.2 raises SessionNotFoundError = **-32602** for close of an unknown
   session (`vibe/acp/agent.py:1006-1012`, `vibe/acp/exceptions.py:85-91`). Root
-  cause: the idempotency check was written for the spec's -32002 while vibe
-  uses -32602 for both load and close (already documented for load in
-  docs/acp-compatibility.md:94, not for close). Affected component:
-  src/session/manager.ts (`isSessionNotFound`). Impact: direct close() of an
-  agent-forgotten session rejects with SessionError instead of succeeding
-  idempotently; the shutdown path only logs a warning (`manager.ts:404-415`),
-  so no user-visible failure today. Proposed regression test:
-  tests/unit/session.test.ts + integration - fake agent answers -32602 on
-  session/close of an unknown id; assert `close()` resolves and the session is
-  cleared; assert session/load with -32602 still rejects (must NOT be treated
-  as success). Gates to run: npm run unit, npm run integration, npm run
-  typecheck, npm run lint.
+  cause: the idempotency check was written for the spec's -32002 while vibe uses
+  -32602 for both load and close (already documented for load in
+  docs/acp-compatibility.md:94, not for close). Fix: `isSessionNotFound` now
+  accepts -32002 or -32602 (`manager.ts:584-589`), so `close()` resolves and
+  clears the session while load of an unknown id still rejects with
+  SessionError. Coverage: fake agent answers -32602 on session/close of an
+  unknown id (tests/integration/session.test.ts, tests/unit/session.test.ts).
+  Live evidence: `live-phase1.json` closeAgain block - raw close -32602,
+  `SessionManager.close` resolved, active session cleared.
 - D2 (info): `_`-prefixed extension notifications (`_/session/retrying`,
   `_/config/changed`) reach only the wildcard logger
   (`src/acp/client.ts:458-468`); `store.applyNotification` has no production
@@ -514,8 +537,9 @@ once on native Windows on 2026-11-24 after the runner fix in bc9e7ab; the
 committed `live-phase4.json` is that run. The harness spawns
 `vibe-acp` with the production env allowlist and relies on the harness's own
 login, so no credential is read. Verdict for the exercised paths: compatible.
-Two live defects were found and fixed (D1 close idempotency, F3 post-cancel
-tail); section 12.6 lists what remains unverified.
+Two live defects were found and fixed (D1 close idempotency, d504ff9, verified
+live in phase 1; F3 post-cancel tail, d18b70b); section 12.6 lists what remains
+unverified.
 
 ### 12.1 Per-phase results
 
@@ -625,6 +649,9 @@ win32 `taskkill /T /F` tree-kill path (section 12.6).
   vibe's own permission prompt firing first, which it did (one permission
   request, answered `allow_once`). Phase 4 reconfirmed F2 on win32:
   `acpTerminalObserved=false`, the long-running command was vibe's own child.
+  Consequence: the client's path jail does not constrain vibe's builtin tool
+  execution; the operative control is vibe's permission prompt (`SECURITY.md`,
+  section "Security boundary: agent-side tool execution (Vibe local mode)").
 - F3 (client defect, fixed): post-cancel trailing `session/update`
   notifications reopened a streaming tail, so the view model never returned to
   idle (phase 3 step 5). Fixed in d18b70b with the turn-closed gate; covered by

@@ -10,7 +10,9 @@ Vibe harness (`vibe-acp`). It is not an agent, a sandbox or a credential store.
 - The agent is not sandboxed by this client. It runs with the user's
   privileges, can read what the user can read, and can spawn processes inside
   the project. The client constrains the requests the agent routes through it
-  (files and terminals), not the agent process itself.
+  (files and terminals), not the agent process itself; in Vibe local mode the
+  agent's builtin tools do not route through the client at all (see "Security
+  boundary: agent-side tool execution (Vibe local mode)").
 - All agent-authored content (text, paths, commands, output, Markdown) is
   untrusted. It is rendered as text with sanitization, never as HTML and never
   passed to a shell.
@@ -70,6 +72,40 @@ root set:
 - `terminal/kill` sends SIGTERM, then SIGKILL after a 500 ms grace; `release`
   kills a running terminal, invalidates its id and is idempotent. All terminals
   are released on session close, shutdown and connection loss.
+
+## Security boundary: agent-side tool execution (Vibe local mode)
+
+The path jail and the terminal handlers above constrain only what the agent
+routes through this client. They do not constrain the agent's own tools.
+
+- `vibe-acp` is a separate process. In its local mode (verified against vibe
+  3.1.2, 2026-11-24) it executes its own builtin tools - `file_system.read_file`,
+  `file_system.edit`, `file_system.bash` and the rest - inside the Vibe process,
+  with direct filesystem and process access as the user who started it.
+- `src/acp/path-guard.ts` and `src/acp/terminal.ts` apply only to ACP reverse
+  requests: `fs/read_text_file`, `fs/write_text_file` and `terminal/*`. In vibe
+  3.1.2 local mode the harness does not send those requests for its builtin
+  tools. Live evidence: in `docs/review/live-phase2.json` the model edited
+  `hello.txt` and ran a command while `fsWrites=[]` and `terminalCreates=0`;
+  vibe's session log for that turn names `file_system.read_file`,
+  `file_system.edit` and `file_system.bash`. On win32 the same run recorded
+  `acpTerminalObserved=false` (`docs/review/live-phase4.json`).
+- Therefore the client's path jail does not constrain Vibe's own tool
+  execution. The control point for agent-side operations is Vibe's own
+  permission system (`session/request_permission`), which this client surfaces
+  interactively: the default policy is ask, dangerous operations (tool kinds
+  `execute`, `edit`, `write`, `delete`, `move`, or any session-wide or permanent
+  grant) are never auto-approved, an unanswered request is denied after 5
+  minutes, and a `cancelled` answer is a deny on the Vibe side. The client never
+  grants a permission silently and has no auto-approval mode.
+- The client cannot sandbox the agent process. That limitation is also recorded
+  in the audit's remaining risks. Host-level protection - OS account and
+  filesystem permissions, Vibe's own configuration and allow/deny settings, and
+  running in a container or VM if needed - is the user's responsibility, not
+  this client's.
+- Details: `docs/review/real-vibe-compatibility-audit.md` finding F2 and the
+  security observations in section 7; evidence
+  `docs/review/live-phase2.json` and `docs/review/live-phase4.json`.
 
 ## Credential isolation
 
@@ -134,7 +170,9 @@ log.
 
 - The agent is not sandboxed. It runs as the user and can perform actions
   outside the client's fs/terminal handlers using its own code and permissions.
-  The path jail only constrains requests routed through ACP.
+  The path jail only constrains requests routed through ACP; in Vibe local mode
+  the agent's builtin tools bypass it entirely (see "Security boundary:
+  agent-side tool execution (Vibe local mode)").
 - Hard links inside the project cannot be distinguished from regular files by
   path, so they are not blocked. The jail is path-based.
 - Permission approvals are a UI-level control. They depend on the harness
