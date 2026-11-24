@@ -153,12 +153,13 @@ only that documented interface.
 | (9) TUI   src/tui + src/cli/app-root.tsx   (Ink 6 + React 19)              |
 |                                                                            |
 |  shell/  header: app | agent name+version | connection | project dir       |
-|          multiline InputBox (Enter newline, Ctrl+Enter/Ctrl+S send,        |
-|            Esc cancel, Ctrl+C clear, Ctrl+Q quit)                          |
+|          multiline InputBox (Enter newline, Ctrl+S send everywhere,        |
+|            Ctrl+Enter send on Kitty terminals, Esc cancel, Ctrl+C clear,   |
+|            Ctrl+Q quit)                                                    |
 |          StatusBar: activity, session, shortcuts; resize handling          |
 |  conversation/  <Static> finalized messages, live tail for streaming       |
 |  shell/PermissionPrompt  inline prompt; resolves (7) without blocking      |
-|  shell/plain.ts  non-TTY fallback: one status line per state change        |
+|  shell/plain.ts  non-TTY / non-ANSI fallback: one status line per change   |
 |                                                                            |
 |  intents out: onSubmit(text) | onCancelTurn() | onQuit()                   |
 +----------------------------------------------------------------------------+
@@ -190,8 +191,12 @@ promise; there is no second channel.
    last registration wins over the client's fail-closed default
    (`src/app.ts:399`).
 6. (4) creates a session with `cwd = projectDir` (absolute).
-7. (9) renders the header from the capability ledger and connection state.
-   If stdout/stdin are not TTYs, `shell/plain.ts` prints status lines instead.
+7. (9) selects the renderer, then renders the header from the capability
+   ledger and connection state. Ink starts only when `selectRenderMode`
+   returns `ink`: both streams are TTYs and the console honours ANSI
+   erase/cursor redraws (or `tuiMode` forces `ink`). Every other outcome uses
+   `shell/plain.ts` status lines (`src/app.ts:58-67`, `src/app.ts:259-279`,
+   `src/tui/shell/plain.ts:48-58`).
 
 ### 4.2 Startup (`--check`, non-billable)
 
@@ -341,7 +346,7 @@ opencode-acp-client/
         InputBox.tsx           multiline editor and history
         StatusBar.tsx
         PermissionPrompt.tsx
-        plain.ts               non-TTY line output
+        plain.ts               non-TTY / non-ANSI line output
         index.ts
       conversation/
         Conversation.tsx       <Static> history + live tail
@@ -606,6 +611,7 @@ export interface ClientConfig {
   startupTimeoutMs: number;    // default 30_000
   requestTimeoutMs: number;    // default 120_000
   projectDir?: string;         // optional per-user default
+  tuiMode?: "auto" | "ink" | "plain";  // optional renderer preference
 }
 
 export class ConfigManager {
@@ -623,9 +629,11 @@ Contract notes: the schema is strict; unknown keys are a `ConfigError` (exit 2).
 `config.json` is written atomically with mode 0600 after validation. Paths are a
 pure function of env/platform; `resolveConfigPaths` throws if the result would
 be inside `<home>/.vibe`. No `.env` or keyring access exists. Today
-`exePath`, `extraArgs`, `permissionPolicy`, `logLevel` and the two timeouts
-affect runtime behavior; `theme` and the optional `projectDir` are accepted by
-the schema but not applied by the CLI (the positional argument or cwd wins).
+`exePath`, `extraArgs`, `permissionPolicy`, `logLevel`, `tuiMode` and the two
+timeouts affect runtime behavior; `theme` and the optional `projectDir` are
+accepted by the schema but not applied by the CLI (the positional argument or
+cwd wins). `tuiMode` (default `auto`) is stripped before the strict core schema
+and re-attached by `toAppConfig`, because the core config does not know it.
 
 ### 7.9 Logger (component 11)
 
@@ -674,10 +682,16 @@ export interface ShellAppProps {
 The Ink root (`src/cli/app-root.tsx`) reads the store with
 `useSyncExternalStore` and passes the conversation node down. Components never
 call the ACP client; all writes go through the composition root's intents.
-Ink is imported lazily, only when both stdin and stdout are TTYs; otherwise
-`plain.ts` writes status lines. `/quit` is handled by the shell; Enter inserts a
-newline, Ctrl+Enter (Kitty) or Ctrl+S sends, Esc cancels a running turn or
-clears the draft, Ctrl+C clears, Ctrl+Q quits, Up/Down navigate history.
+Ink is imported lazily and only when `selectRenderMode` returns `ink`: stdin
+and stdout must both be TTYs and the console must honour ANSI erase/cursor
+redraws. `detectAnsiSupport` treats every non-win32 terminal as capable; on
+win32 it needs a positive marker (`WT_SESSION`, `ANSICON`, `ConEmuANSI=ON`, or
+a non-`dumb` `TERM`). A forced `tuiMode: "ink"` starts Ink regardless and logs
+a warning; every other outcome goes to `plain.ts` status lines. `/quit` is
+handled by the shell; Enter inserts a newline, Ctrl+S sends on every platform,
+Ctrl+Enter sends where the terminal reports the Kitty CSI-u sequence, Esc
+cancels a running turn or clears the draft, Ctrl+C clears, Ctrl+Q quits,
+Up/Down navigate history.
 
 ### 7.11 CLI entry (component 1)
 

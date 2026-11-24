@@ -154,7 +154,8 @@ explicitly authorized. Never send a model prompt in tests or automation.
   keyboard timing) and `npm run integration` had one `initialize` timeout in
   `tests/integration/acp.test.ts` under load. Re-run a failing file alone
   before investigating; a reproducible failure is a real bug.
-- `dist/cli/main.js` has no `#!` shebang, so `npm link` / `npm i -g .` produce a
-  non-executable POSIX symlink. Use `node dist/cli/main.js` or
-  `node bin/opencode-acp-client.js` until the bin entry is fixed.
+- `dist/cli/main.js` keeps the `#!/usr/bin/env node` line from
+  `src/cli/main.ts` (restored in `1faafea`), so `npm link` / `npm i -g .` work
+  on POSIX after `npm run build`. Without a global install use
+  `node dist/cli/main.js` or `node bin/opencode-acp-client.js`.
 - No live model prompt has been run against the real harness.

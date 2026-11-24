@@ -170,3 +170,59 @@ captured win32 transcript are the B1 mechanism (erase sequences not honored
   support and, when absent, making Ctrl+S the documented send key.
 - Do not treat a bare "\r" as send unconditionally (it is also Enter); the
   win32 fix needs a platform/kitty capability signal.
+
+## Resolution
+
+Fixed in two commits; the plan report above is left as written.
+
+F1 - symptom A (duplicate "Context usage" lines, all platforms), commit
+`6d7f66c` "fix(state): keep one ephemeral usage status instead of appending
+notices":
+
+- `src/state/reducer.ts`: `usage_update` and a notice titled `Context usage`
+  upsert the single replaceable `usage:current` segment and set
+  `ViewState.usage`; other notices stay append-only.
+- `src/core/state.ts`: `UsageStatus` (turn totals or context occupancy).
+- `src/session/manager.ts`: the prompt-response `usage` is passed into
+  `finishTurn`, so final token totals are recorded.
+- Evidence: the three formerly failing `tests/unit/debug-20261124-state.test.ts`
+  cases pass; that file keeps the original single-usage contrast test, and
+  `tests/unit/debug-20261124-session.test.ts` adds a session-level case proving
+  the prompt-response usage reaches `finishTurn`.
+
+F2 - symptom B (win32 repeated frames and mangled input), commit `06a4634`
+"fix(tui): platform-aware send key and VT-less console fallback (F2)":
+
+- B1 (erase sequences ignored): `detectAnsiSupport` in
+  `src/tui/shell/plain.ts:48-58` and `selectRenderMode` in `src/app.ts:58-67`
+  start ink only on a console that honours ANSI redraws; otherwise the plain
+  line renderer runs. Forcing `tuiMode: "ink"` logs a warning and proceeds.
+- B2 (Ctrl+Enter unreachable on legacy conhost): `src/tui/shell/InputBox.tsx`
+  keeps Ctrl+S as the send key on every platform and Ctrl+Enter for terminals
+  that report the Kitty CSI-u sequence; Enter is newline-only. Placeholder and
+  status-bar hints follow `sendKeyName` (`src/tui/types.ts:106-123`).
+- B3 (dead `ViewState.permissions` term): removed from `src/tui/shell/App.tsx`;
+  pending permissions come from the manager subscription.
+- Config: optional `tuiMode: auto | ink | plain` in `src/config/schema.ts`,
+  re-attached by `toAppConfig` after the strict core schema.
+- Docs: README keybindings, `docs/troubleshooting.md` Windows notes,
+  `docs/architecture.md` renderer/config sections, `docs/development.md`
+  shebang caveat (`1faafea` restored the shebang).
+
+Gate results after both fixes (serial, in this container, linux):
+
+| Gate | Result |
+| --- | --- |
+| `npm run build` | exit 0 |
+| `npm run typecheck` | exit 0 |
+| `npm run lint` | exit 0 |
+| `npm run unit` | 16 files, 242 tests passed |
+| `npm run integration` | 5 files, 37 tests passed |
+| `npm run audit:mandate` | exit 0 |
+| `node dist/cli/main.js --check` | exit 0; protocol 1, agent 3.1.2, ok |
+
+Remaining limitation: no physical win32 host was available in this environment.
+The win32 paths are verified only by unit tests that simulate the platform
+(`process.platform` / env signals for `detectAnsiSupport` and `sendKeyName`, and
+stripped-CSI byte assertions for the VT-less console frame test). A run on a
+real `conhost.exe` and on Windows Terminal is still outstanding.
