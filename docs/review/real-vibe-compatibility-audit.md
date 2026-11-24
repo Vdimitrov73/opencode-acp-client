@@ -11,7 +11,9 @@ live harness contact was the non-billable `initialize` handshake via
 (`vibe-acp 3.1.2`, Python ACP SDK `acp/`); no credential or config material
 under `~/.vibe` was read. All output below is ASCII.
 
-Verdict: **compatible-with-gaps** (see Executive summary).
+Verdict: **compatible-with-gaps** (see Executive summary). All four live phases
+of plan 20261124-live-verification have now run against the real harness, phase
+4 included, on native Windows (2026-11-24). No live phase is pending.
 
 ## 1. Executive summary
 
@@ -29,12 +31,14 @@ Verdict: **compatible-with-gaps** (see Executive summary).
   discrepancy was found (D1: `session/close` of an agent-forgotten session
   returns -32602 from vibe, which the client treats as an error, not as
   idempotent success) plus documented-behavior gaps (D2-D5, section 10).
-- The fs/terminal/permission reverse-request surface and the load/list/close
-  lifecycle are verified only against the fake agent plus source reading of
-  vibe 3.1.2; they have NOT been exercised against the real harness (would
-  need a live session). Classification matrix in section 6. Section 12 records
-  the later live-verification runs, which exercised the lifecycle and two
-  billable turns against the real harness.
+- Section 12 records the live verification: 4 of 4 phases executed against the
+  real harness (phase 4 on native Windows, 2026-11-24), two of them billable
+  turns. Lifecycle, prompt streaming, tool_call diff rendering, permissions and
+  win32 orphan prevention are Verified against real Vibe. No phase is pending.
+- The ACP fs/terminal reverse-request surface remains unexercised by the real
+  harness: vibe 3.1.2 local mode never sends `fs/*` or `terminal/*` (finding
+  F2), so those handlers rest on the fake agent plus source reading.
+  Classification matrix in section 6, live matrix in section 12.4.
 
 ## 2. Confirmed WSL + Windows results (user-tested; not re-run)
 
@@ -289,6 +293,12 @@ exercised on a real Windows host by this audit:
   tests/unit/acp-path-guard.test.ts, process.test.ts.
 - releaseAll / killAllSync on win32 during shutdown: not host-verified.
 
+Phase 4 (section 12.1) later ran live on native Windows (2026-11-24, Node
+v24.15.0, vibe-acp 3.1.2). It covers stdin-EOF orphan teardown - vibe-acp exits
+when its stdin pipe dies - and OS cleanup of vibe's own children, not our
+`taskkill /T /F` tree-kill path: the client was killed with `/F` and no `/T`,
+so none of the client's guards ran.
+
 ## 6. Fake-agent vs real Vibe matrix
 
 Feature | verified vs real Vibe (user) | fake-agent only | implemented, inadequately tested vs real | not implemented
@@ -388,10 +398,11 @@ tolerated by the client):
    direct close of an agent-forgotten session.
 3. D2: `_/session/retrying` and `_/config/changed` are logged but not audited
    in the store; a future vibe retry storm would be invisible in the UI.
-4. win32-only paths (taskkill tree kill, stdin-EOF orphan teardown, conhost
-   plain-renderer path, releaseAll on win32) are simulated-only; user verified
-   the prompt path and the rendering fix on real Windows but not the kill
-   paths.
+4. win32-only paths remain partly simulated: phase 4 verified stdin-EOF orphan
+   teardown and OS child cleanup on a real Windows host (section 12.1), but the
+   `taskkill /T /F` tree kill, the conhost plain-renderer path and
+   releaseAll/killAllSync on win32 are still unit-simulated only, because phase
+   4 killed the client without `/T` and without its exit guards.
 5. session/load replay burst vs real vibe is untested live; routing is
    designed for it (loadingSessionId) and fake-tested.
 6. vibe runs `use_unstable_protocol=True`; any future unstable variant is
@@ -425,6 +436,9 @@ Billable (require a model turn; run with explicit authorization):
    conversation, no duplicated segments.
 7. On Windows host: start a long-running terminal, SIGKILL the client,
    assert the terminal child dies (taskkill /T /F path) - win32 orphan test.
+   DONE as phase 4 (section 12.1), with one deviation: the client was killed
+   with `taskkill /F` without `/T`, so the assertion covers vibe's stdin-EOF
+   exit and OS cleanup, not our tree-kill path.
 8. Under a forced rate limit, observe `_/session/retrying` and confirm it is
    logged, not fatal (D2).
 
@@ -487,7 +501,7 @@ SessionNotFoundError -32602 85-91, UnauthenticatedError -32000 58-66);
 tool schema); `acp/client/connection.py:272-274` (`_` wire prefix),
 `acp/router.py:166-179`; `acp/core.py:44` use_unstable_protocol.
 
-## 12. Phase 2 live verification results (2026-11-24, vibe-acp 3.1.2, Debian WSL; native Windows prompt path verified by user earlier)
+## 12. Phase 2 live verification results (2026-11-24, vibe-acp 3.1.2, Debian WSL; phase 4 also on native Windows; Windows prompt path verified by user earlier)
 
 The heading keeps the plan's name (plan 20261124-live-verification, the "Phase 2"
 work stream of this audit); the section reports all four harness phases. Runner:
@@ -495,7 +509,9 @@ work stream of this audit); the section reports all four harness phases. Runner:
 the production modules (`ProcessManager`, `AcpClient`, `SessionManager`,
 `StateStore`, `PermissionManager`) against the real harness. Evidence:
 `docs/review/live-phase1.json` to `live-phase4.json`. Phases 2 and 3 were
-authorized for exactly one prompt each and were not re-run. The harness spawns
+authorized for exactly one prompt each and were not re-run. Phase 4 was re-run
+once on native Windows on 2026-11-24 after the runner fix in bc9e7ab; the
+committed `live-phase4.json` is that run. The harness spawns
 `vibe-acp` with the production env allowlist and relies on the harness's own
 login, so no credential is read. Verdict for the exercised paths: compatible.
 Two live defects were found and fixed (D1 close idempotency, F3 post-cancel
@@ -508,7 +524,7 @@ tail); section 12.6 lists what remains unverified.
 | 1 lifecycle | no | PASS, every asserted step | Verified against real Vibe | live-phase1.json |
 | 2 edit + command, one prompt | yes, authorized | PASS after step 4 rescored informational (F2) | Verified against real Vibe; ACP fs/terminal reverse path not exercised | live-phase2.json |
 | 3 cancel mid-tool, one prompt | yes, authorized | FAILED then FIXED (F3); all other steps pass | Failed-then-fixed | live-phase3.json, commit d18b70b |
-| 4 Windows process cleanup | yes by design | SKIP on this host ("phase 4 requires win32") | Not applicable here; pending Windows host | live-phase4.json |
+| 4 Windows process cleanup | yes by design | PASS on win32 (2026-11-24) | Verified against real Vibe (win32); our `taskkill /T /F` path not exercised | live-phase4.json |
 
 Phase 1 (non-billable, live PASS; two prompts are guarded off in this phase):
 discovery found `/home/vlad/.local/bin/vibe-acp` via `known-location`;
@@ -566,14 +582,28 @@ double-finish). The live re-run was not repeated (quota). Shutdown left no
 terminal pid had been captured because vibe executed locally, so child death
 rests on the post-shutdown process sweep, not on a tracked pid.
 
-Phase 4 (native Windows process cleanup): NOT executed here - no win32 host in
-this environment; `live-phase4.json` records `skipped: true, reason: "phase 4
-requires win32"`, exit 0. Prepared and committed: `tests/live/live-verify.mjs
---phase 4` plus `tests/live/phase4-runner.mjs` (a child runner starts a session
-and a long-running terminal, writes `{clientPid, vibePid, terminalPid}`, then
-parks; the parent kills the client with `taskkill /F` on the parent pid only,
-without `/T`, waits 10 s and records each pid as alive or dead via `tasklist`).
-Run on the Windows host: `node tests/live/live-verify.mjs --phase 4`.
+Phase 4 (billable by design; re-run live on native Windows 2026-11-24, PASS):
+the client was killed abruptly with `taskkill /PID <client> /F` and no `/T`, so
+none of the client's own exit guards ran; the run records what vibe's stdin-EOF
+exit and Windows clean up. Host: Node v24.15.0, vibe-acp 3.1.2; client pid
+30712, vibe pid 21756. Step 1 PASS: pid file at `stage=parked`,
+`terminalObserved=true`, `acpTerminalObserved=false`, `terminalPid=12532`, two
+children - 12532 `conhost.exe` and 788 `python.exe` (the vibe-acp wrapper).
+Step 2 PASS: vibe-acp alive before the kill (`true`), gone after it (`false`) -
+it detects stdin EOF and exits. Step 3 INFO: 2/2 vibe child processes alive
+before, 0 after (both dead; the terminal pid is the conhost child). Step 4 PASS:
+`killed=none`, `survivors=[]` - the harness reaped nothing because nothing
+survived. Phase PASS: `outcome.clientExited/vibeExited/terminalExited=true`,
+`childrenSurvived=[]`. `acpTerminalObserved=false` reconfirms F2 on win32: vibe
+local mode sends no ACP `terminal/*`, the long-running command is its own child
+process, so the client never had a terminal to release. The first win32 attempt
+failed step 1 because the runner waited for a `terminal/create` that vibe never
+sends (F2); commit bc9e7ab detects the `execute` tool call instead, writes the
+pids before the prompt, treats `terminalPid`/`children` as informational and
+reaps the runner unconditionally. That failed run is not the committed
+evidence. Because the client was killed without `/T` and without running its
+guards, this phase exercises vibe-side stdin-EOF exit and OS cleanup, not our
+win32 `taskkill /T /F` tree-kill path (section 12.6).
 
 ### 12.2 Findings
 
@@ -593,7 +623,8 @@ Run on the Windows host: `node tests/live/live-verify.mjs --phase 4`.
   (`terminalCreates=0`, `fsWrites=[]`). Our handlers stay protocol-correct and
   fake-agent-verified; for real vibe, path containment of a tool write rests on
   vibe's own permission prompt firing first, which it did (one permission
-  request, answered `allow_once`).
+  request, answered `allow_once`). Phase 4 reconfirmed F2 on win32:
+  `acpTerminalObserved=false`, the long-running command was vibe's own child.
 - F3 (client defect, fixed): post-cancel trailing `session/update`
   notifications reopened a streaming tail, so the view model never returned to
   idle (phase 3 step 5). Fixed in d18b70b with the turn-closed gate; covered by
@@ -612,7 +643,7 @@ Run on the Windows host: `node tests/live/live-verify.mjs --phase 4`.
 - Not applicable: cannot be exercised on this host or feature deliberately not
   implemented.
 - Pending: the harness step exists and is committed, but it needs a host or a
-  paid run not available here.
+  paid run not available here. No phase is pending as of 2026-11-24.
 
 ### 12.4 Updated feature matrix
 
@@ -640,7 +671,8 @@ Extends the section 6 matrix with the live results.
 | `-31001..-31008` harness errors | Fake-agent only | not triggered live |
 | unknown update tag / unknown notification (`_`-methods) | Fake-agent only | no `_`-method arrived during phases 1-3 |
 | store turn-closed gate after cancel | Failed-then-fixed | phase 3 step 5, d18b70b, unit + session regressions |
-| win32 tree kill / client-crash cleanup | Pending (Windows host) | phase 4 prepared but not run here; otherwise simulated only |
+| process cleanup / orphan prevention on win32 | Verified against real Vibe | phase 4 win32 2026-11-24: client killed `taskkill /F` without `/T`; vibe exited on stdin EOF, 2/2 children dead, `survivors=[]` |
+| win32 `taskkill /T /F` tree kill in `src/process` | Unit-simulated | phase 4 did not exercise our guard path: the client was killed without `/T` and ran no exit hooks (section 5) |
 | session/resume, session/fork, session/delete, setSessionMode, setConfigOption | Not implemented (deliberate) | docs/acp-compatibility.md:36-41 |
 
 ### 12.5 Gates after the fixes (2026-11-24, this tree)
@@ -652,12 +684,20 @@ Extends the section 6 matrix with the live results.
 | lint | `npm run lint` | 0 | eslint, zero problems |
 | unit | `npm run unit` | 0 | 16 files, 247 tests passed |
 | integration | `npm run integration` | 0 | 5 files, 38 tests passed |
-| mandate audit | `npm run audit:mandate` | 0 | clean, 97 files, 717,277 bytes |
+| mandate audit | `npm run audit:mandate` | 0 | clean, 97 files, 732,105 bytes |
+
+Re-run 2026-11-24 after the phase-4 documentation update (docs-only change):
+build, typecheck, lint, unit 247/247, integration 38/38 and audit:mandate all
+exit 0; the byte count above is from that run.
 
 ### 12.6 Remaining limitations
 
-1. Phase 4 has not run on Windows; until it does, the win32 client-crash and
-   tree-kill behaviour is unverified on a real host.
+1. Phase 4 is done (2026-11-24, win32): the client was killed abruptly without
+   `/T` and vibe exited on stdin EOF with zero surviving children. The win32
+   kill paths in `src/process` - `taskkill /T /F` tree kill, `killAllSync`,
+   `releaseAll` - are still unit-simulated, because phase 4 killed the client
+   before any of its guards could run; it verifies vibe-side stdin-EOF exit and
+   OS cleanup, not our tree-kill path.
 2. The ACP fs/terminal reverse path has not been observed with real vibe in
    local mode (F2). Client-side path-jail safety for real vibe therefore relies
    on vibe's own permission prompt, which did fire, not on our handlers being
@@ -665,13 +705,12 @@ Extends the section 6 matrix with the live results.
 3. `config_option_update` and the `_`-prefixed extension notifications have not
    been seen from the real harness; they remain fake-agent and source-reading
    only.
-4. win32 kill paths are simulated in unit tests only (section 5).
-5. `live-phase2.json` and `live-phase3.json` are pre-rescore/pre-fix artefacts.
+4. `live-phase2.json` and `live-phase3.json` are pre-rescore/pre-fix artefacts.
    The D1 fix is confirmed live by phase 1; the F3 fix is confirmed by unit and
    integration regressions but not by a fresh billable run (quota).
-6. Phase 3 could not track a terminal pid (vibe executed locally), so "the
+5. Phase 3 could not track a terminal pid (vibe executed locally), so "the
    long-running child died" is inferred from the post-shutdown process sweep,
    not from a pid it captured.
-7. This is not a universal compatibility claim: it covers ACP v1 against
-   `vibe-acp` 3.1.2 on Debian WSL, with the prompt path also seen on native
-   Windows by the user.
+6. This is not a universal compatibility claim: it covers ACP v1 against
+   `vibe-acp` 3.1.2 on Debian WSL and native Windows (phase 4, 2026-11-24), with
+   the prompt path seen on both by the user.
