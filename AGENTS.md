@@ -72,9 +72,9 @@ npm run audit:mandate
 ```
 
 `npm test` runs unit then integration. `npm run diagnostics` runs `--check`
-against the real harness. Note: `dist/cli/main.js` has no shebang, so
-`npm link` / `npm i -g .` are broken on POSIX; use
-`node dist/cli/main.js` or `node bin/opencode-acp-client.js`.
+against the real harness. `dist/cli/main.js` keeps its `#!/usr/bin/env node`
+shebang, so `npm link` / `npm i -g .` work on POSIX; `node dist/cli/main.js`
+and `node bin/opencode-acp-client.js` work everywhere.
 
 ## Git
 
@@ -91,6 +91,8 @@ against the real harness. Note: `dist/cli/main.js` has no shebang, so
 - `session/resume`, `session/fork`, `session/delete`, `set_session_mode` and
   `set_config_option` are not implemented.
 - Protocol v1 only.
-- The bin entry lacks a shebang (POSIX install limitation).
-- Windows/macOS code paths are unit-tested but were not exercised on those
-  hosts in this repository.
+- Windows/macOS code paths are unit-tested (including the win32 send-key and
+  VT-capability paths with simulated `process.platform`/env) but were not
+  exercised on those hosts in this repository; the legacy-conhost behavior is
+  reproduced from the ink/flush analysis in
+  `docs/debug/20261124-windows-tui.md`, not from a captured Windows session.

@@ -8,14 +8,27 @@ import type { ReactElement } from "react";
 import {
   describeConnection,
   sessionLabel,
+  supportsKittyKeys,
   truncateMiddle,
   type StatusBarProps,
+  type TerminalEnv,
 } from "../types.js";
 
 const DEFAULT_WIDTH = 80;
 
-export const SHORTCUT_HINTS =
-  "Ctrl+Enter send | Ctrl+S send | Esc cancel | Ctrl+C clear | Ctrl+Q quit";
+const BASE_HINTS = "Esc cancel | Ctrl+C clear | Ctrl+Q quit";
+
+export const SHORTCUT_HINTS = `Ctrl+Enter send | Ctrl+S send | ${BASE_HINTS}`;
+
+/** win32 legacy console: Ctrl+Enter is indistinguishable from Enter. */
+export const WIN32_SHORTCUT_HINTS = `Ctrl+S send | ${BASE_HINTS}`;
+
+/** Shortcut hint matching the send key this terminal can actually report. */
+export function shortcutHints(signals: TerminalEnv = {}): string {
+  const platform = signals.platform ?? process.platform;
+  if (platform === "win32" && !supportsKittyKeys(signals)) return WIN32_SHORTCUT_HINTS;
+  return SHORTCUT_HINTS;
+}
 
 const ACTIVITY_COLORS = {
   idle: "green",
@@ -49,7 +62,7 @@ export function StatusBar(props: StatusBarProps): ReactElement {
         {` | ${connection.label} | cwd: ${cwd} | session: ${session}`}
       </Text>
       <Text dimColor wrap="truncate">
-        {SHORTCUT_HINTS}
+        {shortcutHints(props.terminal)}
       </Text>
     </Box>
   );

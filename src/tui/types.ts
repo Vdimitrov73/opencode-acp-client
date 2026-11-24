@@ -80,6 +80,49 @@ export function sessionLabel(view: ViewState, prompting: boolean): string {
   return shortId(view.activeSessionId) ?? "no session";
 }
 
+/**
+ * Terminal capability signals. Injected so platform decisions stay pure and
+ * testable; production callers omit them and the live process is read.
+ */
+export interface TerminalEnv {
+  /** Defaults to `process.platform`. */
+  readonly platform?: NodeJS.Platform;
+  /** Defaults to `process.env`. */
+  readonly env?: Readonly<Record<string, string | undefined>>;
+}
+
+/**
+ * True only with positive evidence that the terminal reports Ctrl+Enter
+ * distinctly (Kitty keyboard protocol CSI-u). A Windows console does not
+ * enable that protocol by itself, so absence of markers means "no".
+ */
+export function supportsKittyKeys(signals: TerminalEnv = {}): boolean {
+  const env = signals.env ?? process.env;
+  if ((env.KITTY_WINDOW_ID ?? "").length > 0) return true;
+  const term = (env.TERM ?? "").toLowerCase();
+  return term.includes("kitty") || term.includes("wezterm") || term.includes("ghostty");
+}
+
+export type SendKeyName = "Ctrl+Enter" | "Ctrl+S";
+
+/**
+ * The send key advertised to the user.
+ *
+ * A legacy Windows console folds Ctrl+Enter into a bare "\r" (ink
+ * parse-keypress: name 'return', ctrl false), which must stay a newline, so
+ * win32 advertises Ctrl+S unless the terminal proves Kitty support.
+ */
+export function sendKeyName(signals: TerminalEnv = {}): SendKeyName {
+  const platform = signals.platform ?? process.platform;
+  if (platform !== "win32" || supportsKittyKeys(signals)) return "Ctrl+Enter";
+  return "Ctrl+S";
+}
+
+/** Editor placeholder naming the send key that works on this terminal. */
+export function inputPlaceholder(signals: TerminalEnv = {}): string {
+  return `Type a message. Enter for newline, ${sendKeyName(signals)} to send.`;
+}
+
 /** Middle truncation keeps both the drive/root and the project leaf visible. */
 export function truncateMiddle(text: string, maxWidth: number): string {
   if (maxWidth <= 0) return "";
@@ -123,12 +166,16 @@ export interface InputBoxProps {
   readonly active?: boolean;
   readonly placeholder?: string;
   readonly historyLimit?: number;
+  /** Terminal capabilities used to pick the default placeholder. */
+  readonly terminal?: TerminalEnv;
 }
 
 export interface StatusBarProps {
   readonly view: ViewState;
   readonly activity: TuiActivity;
   readonly width?: number;
+  /** Terminal capabilities used to pick the shortcut hint. */
+  readonly terminal?: TerminalEnv;
 }
 
 export interface PermissionPromptProps {
@@ -148,6 +195,8 @@ export interface ShellAppProps {
   readonly onCancelTurn: () => void;
   readonly onQuit: () => void;
   readonly onResize?: (columns: number, rows: number) => void;
+  /** Terminal capabilities; defaults to the live platform/environment. */
+  readonly terminal?: TerminalEnv;
 }
 
 /**

@@ -3,27 +3,26 @@
  * questions 3-6 (win32 input mangling, redraw, status repeats, resize).
  *
  * Harness: same pattern as tests/unit/tui-shell.test.tsx (fake TTY stdout +
- * PassThrough stdin in ink raw mode). Two render modes are used:
- *  - debug:true writes one full frame per commit (component behavior tests);
- *  - debug:false + incrementalRendering:true (the production options from
- *    src/tui/types.ts TUI_RENDER_OPTIONS, src/app.ts:276-281) to observe the
- *    raw byte stream a win32 conhost without VT processing would receive.
+ * PassThrough stdin in ink raw mode). Component tests render in ink's `debug`
+ * mode (one full frame per commit) so a single frame can be inspected.
  *
  * Evidence notes:
- *  - src/tui/shell/App.tsx:87-93 sets InputBox active={!hasPermission} and
- *    src/tui/shell/PermissionPrompt.tsx:57 activates its useInput only while
- *    a request is pending, so the two hooks are not both live (test C3).
- *  - ink 6.8 delivers stdin through a single 'readable' listener
- *    (node_modules/ink/build/components/App.js:105-108) and parses keys with
- *    parse-keypress; on legacy win32 conhost Ctrl+Enter arrives as a bare
- *    "\r" (parse-keypress.js:412-416 sets name 'return', ctrl=false), so the
- *    send branch at src/tui/shell/InputBox.tsx:72 is unreachable there and
- *    the "\r" falls into the newline branch at InputBox.tsx:89-94 (test C1).
+ *  - Legacy win32 conhost delivers Ctrl+Enter as a bare "\r"; ink's
+ *    parse-keypress maps that to name 'return' with ctrl=false
+ *    (node_modules/ink/build/parse-keypress.js:412-416). A bare "\r" is
+ *    therefore ALWAYS a newline, never a submit - on every platform.
+ *  - Decision (this fix): on win32 the documented send key is Ctrl+S (0x13).
+ *    Raw mode disables XOFF, so the byte reaches useInput as key.ctrl with
+ *    input "s"; Ctrl+Enter keeps working where the terminal reports it as the
+ *    Kitty CSI-u sequence ESC[13;5u (ctrl+return).
  *  - ink's redraw writes ANSI eraseLines/cursorUp (node_modules/ink/build/
  *    log-update.js) which a conhost without ENABLE_VIRTUAL_TERMINAL_PROCESSING
- *    does not honor, so frames accumulate (test C5). No code in src/tui or
- *    src/app.ts detects win32 or checks ANSI/VT support; the only gate is
- *    isTTY (src/app.ts:228, src/tui/shell/plain.ts:21-23).
+ *    does not honor, so frames accumulate. The fix is capability detection in
+ *    src/tui/shell/plain.ts (detectAnsiSupport) fed to src/app.ts
+ *    (selectRenderMode), which falls back to the plain line renderer.
+ *  - src/tui/shell/App.tsx no longer reads ViewState.permissions (the reducer
+ *    never populates it); the pending-permission state comes from the
+ *    PermissionManager subscription only.
  */
 
 import { PassThrough, Writable } from "node:stream";
@@ -31,10 +30,23 @@ import * as acp from "@agentclientprotocol/sdk";
 import { Text, render, type Instance } from "ink";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ConfigError } from "../../src/core/errors.js";
 import type { ViewState } from "../../src/core/state.js";
 import { PermissionManager } from "../../src/permissions/index.js";
+import { parseClientConfig, toAppConfig } from "../../src/config/index.js";
+import { selectRenderMode } from "../../src/app.js";
 import { ShellApp } from "../../src/tui/shell/App.js";
-import type { ShellAppProps } from "../../src/tui/types.js";
+import { detectAnsiSupport } from "../../src/tui/shell/plain.js";
+import {
+  SHORTCUT_HINTS,
+  shortcutHints,
+} from "../../src/tui/shell/StatusBar.js";
+import {
+  inputPlaceholder,
+  sendKeyName,
+  supportsKittyKeys,
+  type ShellAppProps,
+} from "../../src/tui/types.js";
 
 const ANSI_CSI = /\u001B\[[0-9;?]*[A-Za-z]/g;
 const ANSI_OSC = /\u001B\][^\u0007]*(?:\u0007|\u001B\\)/g;
@@ -144,6 +156,25 @@ async function sendKeys(target: { stdin: FakeStdin }, keys: string): Promise<voi
   target.stdin.write(keys);
 }
 
+/** Runs `run` with process.platform win32 and no Kitty markers in the env. */
+async function withWin32<T>(run: () => Promise<T>): Promise<T> {
+  const descriptor = Object.getOwnPropertyDescriptor(process, "platform");
+  const savedTerm = process.env.TERM;
+  const savedKitty = process.env.KITTY_WINDOW_ID;
+  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+  delete process.env.TERM;
+  delete process.env.KITTY_WINDOW_ID;
+  try {
+    return await run();
+  } finally {
+    if (descriptor !== undefined) {
+      Object.defineProperty(process, "platform", descriptor);
+    }
+    if (savedTerm !== undefined) process.env.TERM = savedTerm;
+    if (savedKitty !== undefined) process.env.KITTY_WINDOW_ID = savedKitty;
+  }
+}
+
 afterEach(() => {
   for (const instance of mounted.splice(0)) {
     instance.unmount();
@@ -217,24 +248,31 @@ function permissionRequest(title: string): acp.RequestPermissionRequest {
 }
 
 describe("debug 20261124 question 3: win32 key delivery through InputBox", () => {
-  it("win32 conhost Ctrl+Enter (bare \\r, no ctrl flag) must send exactly once and insert no newline", async () => {
-    // Legacy win32 conhost delivers Ctrl+Enter as a plain carriage return:
-    // ink parse-keypress.js:412-416 maps "\r" to name 'return' with
-    // ctrl=false, so InputBox.tsx:72 (key.ctrl && key.return) never matches
-    // and the key falls through to the newline branch at InputBox.tsx:89.
-    const { props, onSubmit } = harness();
-    const app = mount(<ShellApp {...props} />);
-    await ready(app);
+  it("win32 conhost: bare Enter inserts one newline and Ctrl+S sends exactly once", async () => {
+    // Failure mode caught: treating the win32 conhost Ctrl+Enter byte ("\r")
+    // as a submit would send on every Enter and swallow the newline; treating
+    // it as send also loses the draft. Expected: "\r" is only a newline and
+    // Ctrl+S (0x13) is the send key on win32.
+    await withWin32(async () => {
+      const { props, onSubmit } = harness();
+      const app = mount(<ShellApp {...props} />);
+      await ready(app);
 
-    await sendKeys(app, "hello");
-    await waitFor(() => app.frame().includes("hello"), "the draft to render");
-    // This is the byte sequence conhost produces for Ctrl+Enter on win32.
-    await sendKeys(app, "\r");
-    await waitFor(() => onSubmit.mock.calls.length === 1, "the win32 Ctrl+Enter submit");
+      await sendKeys(app, "hello");
+      await waitFor(() => app.frame().includes("hello"), "the first draft line");
+      await sendKeys(app, "\r");
+      await flush(100);
+      expect(onSubmit).not.toHaveBeenCalled();
 
-    expect(onSubmit).toHaveBeenCalledTimes(1);
-    expect(onSubmit).toHaveBeenCalledWith("hello");
-    expect(onSubmit.mock.calls[0]?.[0]).not.toContain("\n");
+      await sendKeys(app, "world");
+      await waitFor(() => app.frame().includes("world"), "the second draft line");
+      await sendKeys(app, "\u0013");
+      await waitFor(() => onSubmit.mock.calls.length === 1, "the Ctrl+S submit");
+
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+      // Exactly one newline: a duplicated Enter would submit "hello\n\nworld".
+      expect(onSubmit).toHaveBeenCalledWith("hello\nworld");
+    });
   });
 
   it("kitty Ctrl+Enter (CSI 13;5u) sends exactly once and inserts no newline", async () => {
@@ -252,27 +290,20 @@ describe("debug 20261124 question 3: win32 key delivery through InputBox", () =>
   });
 
   it("on a simulated win32 platform each key event is delivered exactly once", async () => {
-    const descriptor = Object.getOwnPropertyDescriptor(process, "platform");
-    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
-    try {
+    await withWin32(async () => {
       const { props, onSubmit } = harness();
       const app = mount(<ShellApp {...props} />);
       await ready(app);
 
       await sendKeys(app, "ab");
       await waitFor(() => app.frame().includes("ab"), "the draft to render");
-      // Ctrl+S (0x13) is the send fallback; a double-delivered key would
-      // submit "aabb" instead of "ab".
+      // A double-delivered key would submit "aabb" instead of "ab".
       await sendKeys(app, "\u0013");
       await waitFor(() => onSubmit.mock.calls.length === 1, "the Ctrl+S submit");
 
       expect(onSubmit).toHaveBeenCalledTimes(1);
       expect(onSubmit).toHaveBeenCalledWith("ab");
-    } finally {
-      if (descriptor !== undefined) {
-        Object.defineProperty(process, "platform", descriptor);
-      }
-    }
+    });
   });
 
   it("while a permission is pending the editor stays inactive (no double-handled keys)", async () => {
@@ -295,37 +326,89 @@ describe("debug 20261124 question 3: win32 key delivery through InputBox", () =>
   });
 });
 
-describe("debug 20261124 question 4: win32 redraw without VT processing", () => {
-  it("on a VT-less console a header change must not append a second full header frame", async () => {
-    // Production render path: debug:false + incrementalRendering:true (what
-    // src/app.ts:276-281 passes to ink). ink's log-update then redraws with
-    // ANSI eraseLines/cursorUp (node_modules/ink/build/log-update.js), which
-    // a win32 conhost without ENABLE_VIRTUAL_TERMINAL_PROCESSING ignores.
-    // Simulate that console by stripping CSI/OSC sequences from the bytes.
-    const { props } = harness();
-    const app = mount(<ShellApp {...props} />, { debug: false });
-    await waitFor(() => app.stdout.chunks.length > 0, "the first production frame");
+describe("debug 20261124 question 3b: platform-aware send key hints", () => {
+  it("advertises Ctrl+S on legacy win32 and Ctrl+Enter where it is distinguishable", () => {
+    expect(sendKeyName({ platform: "win32", env: {} })).toBe("Ctrl+S");
+    expect(sendKeyName({ platform: "linux", env: {} })).toBe("Ctrl+Enter");
+    expect(sendKeyName({ platform: "win32", env: { KITTY_WINDOW_ID: "1" } })).toBe("Ctrl+Enter");
 
-    // Header content changes (connected -> connecting), forcing a redraw of
-    // the header line.
-    app.instance.rerender(
-      <ShellApp
-        {...props}
-        view={makeView({ connection: { status: "starting", detail: null } })}
-      />,
-    );
-    await waitFor(
-      () => stripAnsi(app.stdout.chunks.join("")).includes("connecting"),
-      "the changed header to be written",
-    );
-    await flush(50);
+    expect(supportsKittyKeys({ env: { TERM: "xterm-kitty" } })).toBe(true);
+    expect(supportsKittyKeys({ env: { TERM: "dumb" } })).toBe(false);
 
-    const visible = stripAnsi(app.stdout.chunks.join(""));
-    const headerCount = visible.split("opencode-acp-client").length - 1;
-    // Intended: on a terminal that cannot process the erase sequences, the
-    // client must not rely on cursor-relative redraws (plain-line fallback or
-    // alternate screen), so the header appears once in the visible output.
-    expect(headerCount).toBe(1);
+    expect(inputPlaceholder({ platform: "win32", env: {} })).toContain("Ctrl+S to send");
+    expect(inputPlaceholder({ platform: "win32", env: {} })).not.toContain("Ctrl+Enter");
+    expect(inputPlaceholder({ platform: "linux", env: {} })).toContain("Ctrl+Enter to send");
+
+    expect(shortcutHints({ platform: "win32", env: {} })).not.toContain("Ctrl+Enter");
+    expect(shortcutHints({ platform: "win32", env: {} })).toContain("Ctrl+S send");
+    expect(shortcutHints({ platform: "linux", env: {} })).toBe(SHORTCUT_HINTS);
+  });
+
+  it("renders the Ctrl+S placeholder in the editor on a simulated win32 platform", async () => {
+    await withWin32(async () => {
+      const { props } = harness();
+      const app = mount(<ShellApp {...props} />);
+      await ready(app);
+
+      expect(app.frame()).toContain("Ctrl+S to send");
+      expect(app.frame()).not.toContain("Ctrl+Enter");
+    });
+  });
+});
+
+describe("debug 20261124 question 4: VT capability detection and mode selection", () => {
+  it("detects ANSI support from platform markers and fails closed", () => {
+    // Non-TTY can never interpret escape sequences.
+    expect(detectAnsiSupport({ isTTY: false, platform: "linux", env: { TERM: "xterm" } })).toBe(
+      false,
+    );
+    expect(detectAnsiSupport({ isTTY: true, platform: "linux", env: {} })).toBe(true);
+
+    // win32 legacy conhost: no marker -> plain mode.
+    expect(detectAnsiSupport({ isTTY: true, platform: "win32", env: {} })).toBe(false);
+    expect(detectAnsiSupport({ isTTY: true, platform: "win32", env: { WT_SESSION: "session" } })).toBe(
+      true,
+    );
+    expect(detectAnsiSupport({ isTTY: true, platform: "win32", env: { ANSICON: "1" } })).toBe(true);
+    expect(
+      detectAnsiSupport({ isTTY: true, platform: "win32", env: { ConEmuANSI: "ON" } }),
+    ).toBe(true);
+    expect(
+      detectAnsiSupport({ isTTY: true, platform: "win32", env: { ConEmuANSI: "OFF" } }),
+    ).toBe(false);
+    expect(
+      detectAnsiSupport({ isTTY: true, platform: "win32", env: { TERM: "xterm-256color" } }),
+    ).toBe(true);
+    expect(detectAnsiSupport({ isTTY: true, platform: "win32", env: { TERM: "dumb" } })).toBe(false);
+  });
+
+  it("selects plain mode for auto on a VT-less console and ink on a VT console", () => {
+    const tty = { stdoutTTY: true, stdinTTY: true };
+    expect(selectRenderMode("auto", { ...tty, ansiSupported: false })).toBe("plain");
+    expect(selectRenderMode("auto", { ...tty, ansiSupported: true })).toBe("ink");
+    expect(selectRenderMode("auto", { stdoutTTY: false, stdinTTY: true, ansiSupported: true })).toBe(
+      "plain",
+    );
+    expect(selectRenderMode("none", { ...tty, ansiSupported: true })).toBe("none");
+    // A forced mode is honoured even when the console cannot redraw; the app
+    // logs a warning instead of silently overriding the user.
+    expect(selectRenderMode("ink", { ...tty, ansiSupported: false })).toBe("ink");
+    expect(selectRenderMode("plain", { ...tty, ansiSupported: true })).toBe("plain");
+  });
+
+  it("keeps tuiMode in the runtime config, defaults to auto and rejects invalid values", () => {
+    // Failure mode caught: toAppConfig re-parses with the strict core schema,
+    // which would drop or reject the renderer preference on the CLI path.
+    expect(parseClientConfig({}).tuiMode).toBeUndefined();
+    expect(toAppConfig(parseClientConfig({ tuiMode: "ink" })).tuiMode).toBe("ink");
+    expect(toAppConfig(parseClientConfig({ tuiMode: "plain" })).tuiMode).toBe("plain");
+
+    const vtless = { stdoutTTY: true, stdinTTY: true, ansiSupported: false };
+    const configured = parseClientConfig({ tuiMode: "auto" });
+    expect(selectRenderMode(configured.tuiMode ?? "auto", vtless)).toBe("plain");
+
+    expect(() => parseClientConfig({ tuiMode: "bogus" })).toThrow(ConfigError);
+    expect(() => parseClientConfig({ tuiMode: "ink", surprise: true })).toThrow(ConfigError);
   });
 });
 

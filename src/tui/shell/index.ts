@@ -10,11 +10,18 @@ export { ShellApp } from "./App.js";
 export { Header } from "./Header.js";
 export { InputBox } from "./InputBox.js";
 export { PermissionPrompt } from "./PermissionPrompt.js";
-export { SHORTCUT_HINTS, StatusBar } from "./StatusBar.js";
 export {
+  SHORTCUT_HINTS,
+  StatusBar,
+  WIN32_SHORTCUT_HINTS,
+  shortcutHints,
+} from "./StatusBar.js";
+export {
+  detectAnsiSupport,
   isTTY,
   plainStatusLines,
   writePlainState,
+  type AnsiSupportSignals,
   type PlainLineWriter,
   type PlainStateOptions,
 } from "./plain.js";

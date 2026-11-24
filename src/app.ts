@@ -17,6 +17,7 @@ import { createElement } from "react";
 import { AcpClient, CLIENT_NAME } from "./acp/index.js";
 import type { ActivitySource, AppRootProps } from "./cli/app-root.js";
 import type { AppConfig } from "./core/config.js";
+import type { TuiMode } from "./config/schema.js";
 import { isAppError } from "./core/errors.js";
 import type { Logger } from "./core/logging.js";
 import type { ProcessHandle } from "./core/process.js";
@@ -26,15 +27,50 @@ import { PermissionManager } from "./permissions/index.js";
 import { ProcessManager } from "./process/index.js";
 import { SessionManager, type PromptResult } from "./session/index.js";
 import { createStateStore, type StateStore } from "./state/index.js";
-import { isTTY, plainStatusLines, writePlainState } from "./tui/shell/plain.js";
+import {
+  detectAnsiSupport,
+  isTTY,
+  plainStatusLines,
+  writePlainState,
+} from "./tui/shell/plain.js";
 import { APP_NAME, TUI_RENDER_OPTIONS } from "./tui/types.js";
 
 export type RenderMode = "auto" | "ink" | "plain" | "none";
 
+/** Renderer actually started after capability detection. */
+export type EffectiveRenderMode = "ink" | "plain" | "none";
+
+export interface RenderCapabilities {
+  readonly stdoutTTY: boolean;
+  readonly stdinTTY: boolean;
+  /** Result of `detectAnsiSupport` for stdout. */
+  readonly ansiSupported: boolean;
+}
+
+/**
+ * Pure renderer choice.
+ *
+ * `auto` needs both streams to be terminals and a console that honours ANSI
+ * erase/cursor sequences; otherwise ink's redraw degrades into appended full
+ * frames (docs/debug/20261124-windows-tui.md B1), so plain lines win. Forced
+ * modes are honoured as-is: the user may know better than the detection.
+ */
+export function selectRenderMode(
+  requested: RenderMode,
+  capabilities: RenderCapabilities,
+): EffectiveRenderMode {
+  if (requested === "none") return "none";
+  if (requested === "plain") return "plain";
+  if (requested === "ink") return "ink";
+  if (!capabilities.stdoutTTY || !capabilities.stdinTTY) return "plain";
+  return capabilities.ansiSupported ? "ink" : "plain";
+}
+
 export interface ComposeAppDeps {
   /** Absolute project directory (already realpath-resolved by the CLI). */
   readonly projectDir: string;
-  readonly config: AppConfig;
+  /** Runtime config; `tuiMode` carries the renderer preference from config. */
+  readonly config: AppConfig & { readonly tuiMode?: TuiMode };
   readonly version: string;
   /** Config/flag/env executable; omitted means discover the default. */
   readonly executablePath?: string;
@@ -221,15 +257,25 @@ export function composeApp(deps: ComposeAppDeps): ComposedApp {
   };
 
   function startRenderer(): void {
-    const mode = deps.render ?? "auto";
-    if (mode === "none") return;
     const stdout = deps.stdout ?? process.stdout;
     const stdin = deps.stdin ?? process.stdin;
-    if (mode === "plain" || (mode === "auto" && !(isTTY(stdout) && isTTY(stdin)))) {
-      startPlain(stdout);
+    const ansiSupported = detectAnsiSupport({ isTTY: isTTY(stdout) });
+    const mode = selectRenderMode(deps.render ?? deps.config.tuiMode ?? "auto", {
+      stdoutTTY: isTTY(stdout),
+      stdinTTY: isTTY(stdin),
+      ansiSupported,
+    });
+    if (mode === "none") return;
+    if (mode === "ink") {
+      if (!ansiSupported) {
+        logger.warn("ink renderer forced on a console without ANSI support; frames may repeat", {
+          platform: process.platform,
+        });
+      }
+      void startInk(stdout, stdin);
       return;
     }
-    void startInk(stdout, stdin);
+    startPlain(stdout);
   }
 
   function startPlain(stdout: NodeJS.WriteStream): void {

@@ -60,7 +60,9 @@ export function ShellApp(props: ShellAppProps): ReactElement {
 
   const prompting = props.prompting ?? false;
   const activity = deriveActivity(props.view, prompting);
-  const hasPermission = pendingCount > 0 || props.view.permissions.length > 0;
+  // Pending permissions come from the manager subscription: the reducer never
+  // populates ViewState.permissions (docs/debug/20261124-windows-tui.md B3).
+  const hasPermission = pendingCount > 0;
 
   const handleSubmit = (text: string): void => {
     // `/quit` is a shell command, not a prompt.
@@ -90,8 +92,14 @@ export function ShellApp(props: ShellAppProps): ReactElement {
         onQuit={props.onQuit}
         busy={prompting}
         active={!hasPermission}
+        terminal={props.terminal}
       />
-      <StatusBar view={props.view} activity={activity} width={width} />
+      <StatusBar
+        view={props.view}
+        activity={activity}
+        width={width}
+        terminal={props.terminal}
+      />
     </Box>
   );
 }

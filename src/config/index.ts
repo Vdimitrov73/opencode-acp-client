@@ -9,6 +9,7 @@ export {
 } from "./paths.js";
 export {
   CLIENT_CONFIG_KEYS,
+  TUI_MODES,
   clientConfigSchema,
   defaultClientConfig,
   parseClientConfig,
@@ -16,6 +17,8 @@ export {
   type ClientConfig,
   type ClientConfigKey,
   type ConfigOrigin,
+  type RuntimeConfig,
+  type TuiMode,
 } from "./schema.js";
 export {
   ConfigManager,

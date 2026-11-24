@@ -133,13 +133,25 @@ Exit codes: `0` success / diagnostic ok; `1` runtime or diagnostic failure
 
 Interactive keys:
 
-- Enter: newline; Ctrl+Enter (Kitty protocol) or Ctrl+S: send
-- Esc: cancel the running turn (or clear the draft when idle)
-- Ctrl+C: clear the draft; Ctrl+Q or `/quit`: quit
-- Up/Down: prompt history
+| Key | Action |
+| --- | --- |
+| Enter | Insert a newline (never sends) |
+| Ctrl+Enter | Send, where the terminal reports it distinctly (Kitty protocol, e.g. kitty/WezTerm/Ghostty, `TERM=...-kitty`) |
+| Ctrl+S | Send on every platform; the documented send key on Windows |
+| Esc | Cancel the running turn (or clear the draft when idle) |
+| Ctrl+C | Clear the draft |
+| Ctrl+Q or `/quit` | Quit |
+| Up/Down | Prompt history |
 
-When stdout/stdin are not a TTY (pipes, CI), the app prints one status line per
-state change instead of rendering Ink. See `docs/troubleshooting.md`.
+A legacy Windows console (conhost) folds Ctrl+Enter into a bare Enter, so on
+Windows the send key is Ctrl+S; Windows Terminal is recommended and is detected
+as ANSI-capable. When the console cannot process ANSI redraws, the app starts
+the plain line renderer instead of Ink (force either mode with `tuiMode` in
+`config.json`: `auto` (default), `ink` or `plain`).
+
+When stdout/stdin are not a TTY (pipes, CI) or the console has no ANSI
+support, the app prints one status line per state change instead of rendering
+Ink. See `docs/troubleshooting.md`.
 
 ## How it works
 

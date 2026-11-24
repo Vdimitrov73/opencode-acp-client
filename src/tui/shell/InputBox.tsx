@@ -5,17 +5,18 @@
  * Key map: Enter inserts a newline, Ctrl+Enter (Kitty) or Ctrl+S sends,
  * Esc cancels the in-flight turn (or clears the draft when idle),
  * Ctrl+C clears the draft, Ctrl+Q quits, Up/Down navigate in-memory history.
+ * A bare Enter is never a submit: on a legacy win32 console Ctrl+Enter arrives
+ * as a bare "\r", so win32 advertises and relies on Ctrl+S instead
+ * (docs/debug/20261124-windows-tui.md B2).
  * The editor stays enabled while a turn is in flight; a submit attempt is
  * rejected with an inline notice instead of being queued twice.
  */
 
 import { Box, Text, useInput } from "ink";
 import { useRef, useState, type ReactElement } from "react";
-import type { InputBoxProps } from "../types.js";
+import { inputPlaceholder, type InputBoxProps } from "../types.js";
 
 const DEFAULT_HISTORY_LIMIT = 100;
-const DEFAULT_PLACEHOLDER =
-  "Type a message. Enter for newline, Ctrl+Enter to send.";
 
 export function InputBox(props: InputBoxProps): ReactElement {
   const historyLimit = props.historyLimit ?? DEFAULT_HISTORY_LIMIT;
@@ -67,8 +68,9 @@ export function InputBox(props: InputBoxProps): ReactElement {
         else setValue("");
         return;
       }
-      // Ctrl+Enter arrives as a Kitty CSI-u sequence; Ctrl+S is the fallback
-      // for terminals that cannot report Ctrl+Enter at all.
+      // Ctrl+Enter arrives as a Kitty CSI-u sequence; Ctrl+S is the send key
+      // on terminals that cannot report Ctrl+Enter at all (legacy win32
+      // conhost). A bare "\r" therefore stays a newline below.
       if (key.ctrl && (key.return || input === "s")) {
         if (props.busy) {
           setNotice("A prompt is in progress. Esc cancels it.");
@@ -115,7 +117,7 @@ export function InputBox(props: InputBoxProps): ReactElement {
     { isActive: props.active !== false },
   );
 
-  const placeholder = props.placeholder ?? DEFAULT_PLACEHOLDER;
+  const placeholder = props.placeholder ?? inputPlaceholder(props.terminal);
   const showDraft = value.length > 0;
 
   return (
