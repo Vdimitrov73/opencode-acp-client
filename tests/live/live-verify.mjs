@@ -21,7 +21,7 @@
 // Phases 2-3 send exactly one prompt; use only with explicit authorization.
 
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { registerTsLoader } from "./lib/loader.mjs";
 
@@ -35,6 +35,7 @@ const {
   connectLive,
   describeError,
   isPidAlive,
+  listChildProcessesWin32,
   makeStepRecorder,
   makeTempProject,
   pathInsideRoot,
@@ -948,6 +949,74 @@ async function isPidAliveWin32(pid) {
   return result.stdout.includes(`"${String(pid)}"`);
 }
 
+/**
+ * Step 3 is informational: vibe local mode runs the command itself (live
+ * finding F2), so a child of vibe-acp *is* "the terminal" and ACP terminal/*
+ * is not expected to appear at all.
+ */
+function describeChildOutcome(pids, aliveBefore, aliveAfter) {
+  const aliveBeforeChildren = aliveBefore.children.filter((child) => child.alive);
+  const aliveAfterChildren = aliveAfter.children.filter((child) => child.alive);
+  const terminal = `terminalPid=${String(pids.terminalPid ?? null)} ` +
+    `alive before=${aliveBefore.terminal} after=${aliveAfter.terminal}`;
+  if (aliveBefore.children.length === 0) {
+    return `no vibe child process before the kill (ACP terminal/create is not expected ` +
+      `from vibe local mode, finding F2); ${terminal}`;
+  }
+  return (
+    `${aliveBeforeChildren.length}/${aliveBefore.children.length} vibe child process(es) alive ` +
+    `before, ${aliveAfterChildren.length} after ` +
+    `[${aliveAfter.children
+      .map((child) => `${child.pid}:${String(child.name)}:${child.alive ? "alive" : "dead"}`)
+      .join(" ")}]; ${terminal}`
+  );
+}
+
+/**
+ * Phase 4 cleanup: kill the parked runner with /T /F unconditionally, then any
+ * reported vibe/terminal/child pid that is still alive. Without this, a null pid
+ * file, a 180s timeout or a thrown error leaves a parked runner and its
+ * vibe-acp running on the host.
+ */
+async function reapRunner(runnerPid, pids, children) {
+  const report = { runnerPid, killed: [], survivors: [] };
+  const targets = [];
+  if (Number.isInteger(runnerPid) && runnerPid > 0) {
+    targets.push({ role: "runner", pid: runnerPid });
+  }
+  if (pids !== null && typeof pids === "object") {
+    for (const role of ["client", "vibe", "terminal"]) {
+      const key = `${role}Pid`;
+      const pid = pids[key];
+      if (Number.isInteger(pid) && pid > 0) targets.push({ role, pid });
+    }
+  }
+  for (const child of children) {
+    if (Number.isInteger(child?.pid) && child.pid > 0) {
+      targets.push({ role: "child", pid: child.pid });
+    }
+  }
+
+  const seen = new Set();
+  const unique = targets.filter((target) => {
+    if (seen.has(target.pid)) return false;
+    seen.add(target.pid);
+    return true;
+  });
+
+  for (const target of unique) {
+    if (!(await isPidAliveWin32(target.pid))) continue;
+    // /T covers the tree; the per-pid pass below covers a reparented survivor.
+    const kill = await runCommand("taskkill", ["/PID", String(target.pid), "/T", "/F"]);
+    report.killed.push({ ...target, code: kill.code, stderr: kill.stderr.trim() });
+  }
+  await sleep(500);
+  for (const target of unique) {
+    if (await isPidAliveWin32(target.pid)) report.survivors.push(target);
+  }
+  return report;
+}
+
 async function phase4(options) {
   const startedAt = new Date().toISOString();
   if (process.platform !== "win32") {
@@ -984,11 +1053,17 @@ async function phase4(options) {
     harnessVersion: LIVE_VERSION,
     note:
       "The client is killed with taskkill /PID <pid> /F (no /T): our exit guards " +
-      "cannot run, so this records what vibe's stdin-EOF exit and the OS clean up.",
+      "cannot run, so this records what vibe's stdin-EOF exit and the OS clean up. " +
+      "ACP terminal/* is not expected from vibe local mode (live finding F2): the " +
+      "long-running command is vibe's own child process, recorded as children[].",
     error: null,
   };
   let tmp = null;
   let runner = null;
+  let runnerPid = null;
+  let runnerExit = null;
+  let pids = null;
+  let children = [];
   let stderr = "";
 
   try {
@@ -1004,95 +1079,166 @@ async function phase4(options) {
       shell: false,
       windowsHide: false,
     });
+    runnerPid = typeof runner.pid === "number" ? runner.pid : null;
     runner.stdout?.setEncoding("utf8");
     runner.stderr?.setEncoding("utf8");
     runner.stderr?.on("data", (chunk) => {
       stderr += chunk;
     });
-    evidence.runnerPid = runner.pid ?? null;
+    runner.once("exit", (code, signal) => {
+      runnerExit = { code, signal };
+    });
+    evidence.runnerPid = runnerPid;
 
+    // The runner writes the pid file twice: after session/new (stage "session")
+    // and again once the long-running command is observed (stage "parked"). Wait
+    // for the parked stage so the kill lands during the live command, and stop
+    // early on an error record or a runner that exited without writing: the
+    // 180s budget only covers a slow model turn, never a missing pid file.
     const pidFileReady = await waitFor(
-      () => existsSync(pidFile) && readPidFile(pidFile) !== null,
+      () => {
+        const record = readPidFile(pidFile);
+        if (record === null) return runnerExit !== null;
+        if (typeof record.error === "string") return true;
+        return (
+          typeof record.clientPid === "number" &&
+          typeof record.vibePid === "number" &&
+          record.stage === "parked"
+        );
+      },
       180_000,
       250,
     );
-    const pids = pidFileReady ? readPidFile(pidFile) : null;
+
+    pids = readPidFile(pidFile);
+    children = pids !== null && Array.isArray(pids.children) ? pids.children : [];
+    // Only the two pids are required: terminalPid/children describe how vibe ran
+    // the command, which is informational (live finding F2).
+    const hasPids =
+      pids !== null &&
+      typeof pids.error !== "string" &&
+      typeof pids.clientPid === "number" &&
+      typeof pids.vibePid === "number";
+    evidence.pidFileReady = pidFileReady;
     evidence.pids = pids;
+    evidence.runnerExit = runnerExit;
     evidence.runnerStderr = stderr.slice(-2000);
     recorder.record(
       1,
-      "child runner reports client/vibe/terminal pids",
-      pids !== null &&
-        typeof pids.clientPid === "number" &&
-        typeof pids.vibePid === "number" &&
-        typeof pids.terminalPid === "number",
-      JSON.stringify(pids),
+      "child runner reports client/vibe pids",
+      hasPids,
+      pids === null
+        ? `no pid file within 180s (runnerExit=${JSON.stringify(runnerExit)})`
+        : `stage=${String(pids.stage)} terminalObserved=${String(pids.terminalObserved)} ` +
+          `acpTerminalObserved=${String(pids.acpTerminalObserved)} ` +
+          `terminalPid=${String(pids.terminalPid ?? null)} children=${children.length} ` +
+          `error=${String(pids.error ?? "none")}`,
     );
 
-    if (pids !== null && typeof pids.clientPid === "number") {
-      const before = {
-        client: await isPidAliveWin32(pids.clientPid),
-        vibe: typeof pids.vibePid === "number" ? await isPidAliveWin32(pids.vibePid) : false,
-        terminal:
-          typeof pids.terminalPid === "number"
-            ? await isPidAliveWin32(pids.terminalPid)
-            : false,
-      };
-      evidence.aliveBeforeKill = before;
-
-      const kill = await runCommand("taskkill", ["/PID", String(pids.clientPid), "/F"]);
-      evidence.clientKill = { code: kill.code, stdout: kill.stdout.trim(), stderr: kill.stderr.trim() };
-
-      await sleep(10_000);
-      const after = {
-        client: await isPidAliveWin32(pids.clientPid),
-        vibe: typeof pids.vibePid === "number" ? await isPidAliveWin32(pids.vibePid) : false,
-        terminal:
-          typeof pids.terminalPid === "number"
-            ? await isPidAliveWin32(pids.terminalPid)
-            : false,
-      };
-      evidence.aliveAfter10s = after;
+    if (!hasPids) {
       recorder.record(
         2,
-        "vibe-acp exits after the client dies (stdin EOF)",
-        before.vibe === true && after.vibe === false,
-        `vibe alive before=${before.vibe} after=${after.vibe}`,
+        "vibe-acp exits after client death (stdin EOF)",
+        false,
+        "not observable: the runner reported no client/vibe pid",
       );
       recorder.inform(
         3,
-        "terminal child after abrupt client death",
-        after.terminal
-          ? "still alive: expected, our releaseAll could not run"
-          : "dead: OS or agent cleaned it up",
+        "terminal/children after abrupt client death",
+        "not observable: the runner reported no client/vibe pid",
       );
-      evidence.outcome = {
-        clientExited: after.client === false,
-        vibeExited: after.vibe === false,
-        terminalExited: after.terminal === false,
+    } else {
+      // Fresher than the runner's own scan: record the children that exist the
+      // moment before the kill.
+      const scan = await listChildProcessesWin32(pids.vibePid);
+      if (scan.ok && scan.children.length > 0) children = scan.children;
+      evidence.childrenScan = {
+        ok: scan.ok,
+        reason: scan.reason,
+        children: scan.children,
+      };
+      evidence.children = children;
+
+      const aliveBefore = {
+        client: await isPidAliveWin32(pids.clientPid),
+        vibe: await isPidAliveWin32(pids.vibePid),
+        terminal:
+          typeof pids.terminalPid === "number" ? await isPidAliveWin32(pids.terminalPid) : false,
+        children: [],
+      };
+      for (const child of children) {
+        aliveBefore.children.push({
+          pid: child.pid,
+          name: child.name ?? null,
+          alive: await isPidAliveWin32(child.pid),
+        });
+      }
+      evidence.aliveBefore = aliveBefore;
+
+      const kill = await runCommand("taskkill", ["/PID", String(pids.clientPid), "/F"]);
+      evidence.clientKill = {
+        code: kill.code,
+        stdout: kill.stdout.trim(),
+        stderr: kill.stderr.trim(),
       };
 
-      // Best-effort cleanup of whatever survived.
-      for (const pid of [pids.clientPid, pids.vibePid, pids.terminalPid]) {
-        if (typeof pid !== "number") continue;
-        if (await isPidAliveWin32(pid)) {
-          await runCommand("taskkill", ["/PID", String(pid), "/T", "/F"]);
-        }
+      await sleep(10_000);
+
+      const aliveAfter = {
+        client: await isPidAliveWin32(pids.clientPid),
+        vibe: await isPidAliveWin32(pids.vibePid),
+        terminal:
+          typeof pids.terminalPid === "number" ? await isPidAliveWin32(pids.terminalPid) : false,
+        children: [],
+      };
+      for (const child of aliveBefore.children) {
+        aliveAfter.children.push({
+          pid: child.pid,
+          name: child.name,
+          alive: await isPidAliveWin32(child.pid),
+        });
       }
+      evidence.aliveAfter = aliveAfter;
+
+      recorder.record(
+        2,
+        "vibe-acp exits after client death (stdin EOF)",
+        aliveBefore.vibe === true && aliveAfter.vibe === false,
+        `vibe alive before=${aliveBefore.vibe} after=${aliveAfter.vibe}; ` +
+          `client alive before=${aliveBefore.client}`,
+      );
+      recorder.inform(
+        3,
+        "terminal/children after abrupt client death",
+        describeChildOutcome(pids, aliveBefore, aliveAfter),
+      );
+      evidence.outcome = {
+        clientExited: aliveAfter.client === false,
+        vibeExited: aliveAfter.vibe === false,
+        terminalExited: aliveAfter.terminal === false,
+        childrenAliveBefore: aliveBefore.children.filter((child) => child.alive).length,
+        childrenSurvived: aliveAfter.children
+          .filter((child) => child.alive)
+          .map((child) => child.pid),
+      };
     }
   } catch (error) {
     evidence.error = describeError(error);
     recorder.record(0, "phase 4 run", false, evidence.error.message);
-    if (runner !== null && typeof runner.pid === "number") {
-      await runCommand("taskkill", ["/PID", String(runner.pid), "/T", "/F"]);
-    }
   } finally {
+    // Unconditional reap: null pids, a timeout or a thrown error must never
+    // leave the parked runner (and its vibe-acp) orphaned on the host.
+    evidence.reap = await reapRunner(runnerPid, pids, children);
     evidence.runnerStderr = stderr.slice(-2000);
+    evidence.runnerExit = runnerExit;
     recorder.record(
       4,
       "abrupt-death behavior recorded",
       evidence.error === null,
-      evidence.skipped ? "skipped" : "see aliveAfter10s",
+      `killed=${evidence.reap.killed.map((entry) => `${entry.role}:${entry.pid}`).join(",") || "none"} ` +
+        `survivors=[${evidence.reap.survivors
+          .map((entry) => `${entry.role}:${entry.pid}`)
+          .join(",")}]`,
     );
     evidence.steps = recorder.steps;
     evidence.pass = recorder.pass && evidence.error === null;

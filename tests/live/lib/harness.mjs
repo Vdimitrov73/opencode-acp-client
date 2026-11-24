@@ -135,6 +135,64 @@ export function listChildPids(parentPid) {
   return pids;
 }
 
+/**
+ * Direct children of `parentPid` on win32, read through PowerShell CIM.
+ *
+ * Phase 4 needs this because vibe 3.1.2 in local mode runs the model's command
+ * itself (live finding F2: it never sends `terminal/create`), so "the terminal"
+ * is a child of vibe-acp rather than a child of this client. `/proc` is not
+ * available on Windows and `tasklist` does not expose parent pids, hence CIM.
+ *
+ * Returns { ok, children: [{ pid, name, commandLine }], reason, stdout, stderr };
+ * `ok: false` with `reason` on every non-win32 host or when the query fails. The
+ * command line is truncated so a pathological command cannot blow up evidence.
+ */
+export async function listChildProcessesWin32(parentPid, timeoutMs = 30_000) {
+  if (process.platform !== "win32") {
+    return { ok: false, reason: "not-win32", children: [], stdout: "", stderr: "" };
+  }
+  if (!Number.isInteger(parentPid) || parentPid <= 0) {
+    return { ok: false, reason: "invalid-pid", children: [], stdout: "", stderr: "" };
+  }
+  const script =
+    "Get-CimInstance Win32_Process | " +
+    `Where-Object { $_.ParentProcessId -eq ${String(parentPid)} } | ` +
+    "Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress";
+  const result = await runCommand(
+    "powershell",
+    ["-NoProfile", "-NonInteractive", "-Command", script],
+    timeoutMs,
+  );
+  // ConvertTo-Json emits nothing at all when the filter matches no process.
+  const raw = String(result.stdout ?? "").replace(/^\uFEFF/u, "").trim();
+  if (raw.length === 0) {
+    return { ok: true, reason: null, children: [], stdout: "", stderr: result.stderr ?? "" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `unparseable-json: ${describeError(error).message}`,
+      children: [],
+      stdout: raw.slice(0, 2_000),
+      stderr: result.stderr ?? "",
+    };
+  }
+  const entries = Array.isArray(parsed) ? parsed : [parsed];
+  const children = entries
+    .filter((entry) => entry !== null && typeof entry === "object")
+    .map((entry) => ({
+      pid: typeof entry.ProcessId === "number" ? entry.ProcessId : Number(entry.ProcessId),
+      name: typeof entry.Name === "string" ? entry.Name : null,
+      commandLine:
+        typeof entry.CommandLine === "string" ? entry.CommandLine.slice(0, 300) : null,
+    }))
+    .filter((entry) => Number.isInteger(entry.pid) && entry.pid > 0);
+  return { ok: true, reason: null, children, stdout: "", stderr: result.stderr ?? "" };
+}
+
 export function runCommand(command, args, timeoutMs = 15_000) {
   return new Promise((done) => {
     const child = spawn(command, args, {
