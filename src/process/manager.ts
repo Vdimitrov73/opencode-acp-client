@@ -62,6 +62,12 @@ export interface ExitGuardOptions {
   readonly reason?: string;
   /** Optional side effect per delivered signal (for example a UI notice). */
   readonly onSignal?: (signal: NodeJS.Signals) => void;
+  /**
+   * Plugin-safe subset for hosts that own their own lifecycle (the OpenCode
+   * plugin): register ONLY the `exit` reap. No SIGINT/SIGTERM/SIGHUP handlers
+   * are installed and `process.exitCode` is never assigned.
+   */
+  readonly reapOnly?: boolean;
 }
 
 export class ProcessManager implements ProcessManagerContract {
@@ -241,11 +247,14 @@ export function installExitGuards(
   options: ExitGuardOptions = {},
 ): Unsubscribe {
   const reason = options.reason ?? "client-exit";
-  const detachSignals = manager.installSignalHandlers(async (signal) => {
-    options.onSignal?.(signal);
-    await manager.shutdownAll(`${reason}:${signal}`);
-    if (process.exitCode === undefined) process.exitCode = signalExitCode(signal);
-  });
+  const detachSignals =
+    options.reapOnly === true
+      ? (): void => undefined
+      : manager.installSignalHandlers(async (signal) => {
+          options.onSignal?.(signal);
+          await manager.shutdownAll(`${reason}:${signal}`);
+          if (process.exitCode === undefined) process.exitCode = signalExitCode(signal);
+        });
   const onExit = (): void => {
     manager.killAllSync();
   };
@@ -254,6 +263,16 @@ export function installExitGuards(
     detachSignals();
     process.off("exit", onExit);
   };
+}
+
+/**
+ * Reap-only guard for consumers that must not touch host signal handling or the
+ * host exit code (the OpenCode plugin). Equivalent to
+ * `installExitGuards(manager, { reapOnly: true })`: one `exit` listener that
+ * SIGKILLs every live child tree, nothing else.
+ */
+export function installReapOnlyGuard(manager: ProcessManager): Unsubscribe {
+  return installExitGuards(manager, { reapOnly: true });
 }
 
 /** Shell convention: 128 + signal number. */

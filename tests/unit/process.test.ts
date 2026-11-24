@@ -19,6 +19,7 @@ import {
   buildChildEnv,
   discoverExecutable,
   installExitGuards,
+  installReapOnlyGuard,
   ProcessManager,
   resolveExecutable,
   _buildTaskkillArgs,
@@ -726,6 +727,34 @@ describe("client-crash guards", () => {
     detach();
     expect(process.listenerCount("exit")).toBe(exitsBefore);
     expect(process.listenerCount("SIGHUP")).toBe(signalsBefore);
+  });
+
+  it("reapOnly adds the exit reap, never signal handlers or an exit code, and removes cleanly", () => {
+    const manager = createManager();
+    const exitsBefore = process.listenerCount("exit");
+    const sigintBefore = process.listenerCount("SIGINT");
+    const sigtermBefore = process.listenerCount("SIGTERM");
+    const sighupBefore = process.listenerCount("SIGHUP");
+    const exitCodeBefore = process.exitCode;
+
+    const detach = installReapOnlyGuard(manager);
+    expect(process.listenerCount("exit")).toBe(exitsBefore + 1);
+    expect(process.listenerCount("SIGINT")).toBe(sigintBefore);
+    expect(process.listenerCount("SIGTERM")).toBe(sigtermBefore);
+    expect(process.listenerCount("SIGHUP")).toBe(sighupBefore);
+    expect(process.exitCode).toBe(exitCodeBefore);
+
+    detach();
+    expect(process.listenerCount("exit")).toBe(exitsBefore);
+
+    // The option and the helper are the same guard; both stay reap-only.
+    const detachOption = installExitGuards(manager, { reapOnly: true });
+    expect(process.listenerCount("SIGINT")).toBe(sigintBefore);
+    expect(process.listenerCount("SIGTERM")).toBe(sigtermBefore);
+    expect(process.listenerCount("SIGHUP")).toBe(sighupBefore);
+    expect(process.exitCode).toBe(exitCodeBefore);
+    detachOption();
+    expect(process.listenerCount("exit")).toBe(exitsBefore);
   });
 });
 

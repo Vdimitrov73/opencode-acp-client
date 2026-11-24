@@ -1,32 +1,30 @@
 /**
  * Composition root for both modes (docs/architecture.md 7.10, 4.1, 4.6).
  *
- * Wires the process manager, ACP client, session manager, permission manager
- * and state store into an app that can be started headlessly (tests) or
- * rendered by Ink (interactive terminal). All business logic lives in the
- * modules below; this file only decides the order of construction and the
- * teardown sequence:
+ * Builds the ACP agent graph through the shared facade (src/vibe) and adds the
+ * renderer on top: `createVibeAgent` owns the process manager, ACP client,
+ * session manager, state store and permission manager; this file only decides
+ * when the renderer starts and how the app is torn down:
  *
- *   permissions cancel-all -> session close (if advertised) -> ACP close ->
- *   process shutdown ladder -> confirm exit -> logger flush.
+ *   agent.dispose() (permissions cancel-all -> session close -> ACP close ->
+ *   process shutdown ladder) -> connection state -> logger flush.
  *
  * Ink is imported lazily so headless and plain runs never touch raw mode.
  */
 
 import { createElement } from "react";
-import { AcpClient, CLIENT_NAME } from "./acp/index.js";
+import { CLIENT_NAME, type AcpClient } from "./acp/index.js";
 import type { ActivitySource, AppRootProps } from "./cli/app-root.js";
 import type { AppConfig } from "./core/config.js";
 import type { TuiMode } from "./config/schema.js";
 import { isAppError } from "./core/errors.js";
 import type { Logger } from "./core/logging.js";
-import type { ProcessHandle } from "./core/process.js";
 import type { Unsubscribe } from "./core/types.js";
 import { NULL_LOGGER } from "./logging/index.js";
-import { PermissionManager } from "./permissions/index.js";
-import { ProcessManager } from "./process/index.js";
-import { SessionManager, type PromptResult } from "./session/index.js";
-import { createStateStore, type StateStore } from "./state/index.js";
+import type { PermissionManager } from "./permissions/index.js";
+import type { ProcessManager } from "./process/index.js";
+import type { PromptResult, SessionManager } from "./session/index.js";
+import type { StateStore } from "./state/index.js";
 import {
   detectAnsiSupport,
   isTTY,
@@ -34,6 +32,7 @@ import {
   writePlainState,
 } from "./tui/shell/plain.js";
 import { APP_NAME, TUI_RENDER_OPTIONS } from "./tui/types.js";
+import { createVibeAgent, type VibeAgent } from "./vibe/index.js";
 
 export type RenderMode = "auto" | "ink" | "plain" | "none";
 
@@ -77,6 +76,10 @@ export interface ComposeAppDeps {
   /** Literal agent argv (config extraArgs plus CLI `--` args). */
   readonly args?: readonly string[];
   readonly logger?: Logger;
+  /**
+   * Accepted for source compatibility only: the facade (src/vibe) now owns the
+   * per-instance process manager, so this value is not used.
+   */
   readonly processManager?: ProcessManager;
   /**
    * `auto` renders Ink only on a real terminal and falls back to plain lines
@@ -140,25 +143,13 @@ function createDeferred(): Deferred {
 export function composeApp(deps: ComposeAppDeps): ComposedApp {
   const logger = deps.logger ?? NULL_LOGGER;
   const config = deps.config;
-  const manager =
-    deps.processManager ??
-    new ProcessManager({ logger, startupTimeoutMs: config.startupTimeoutMs });
-  const store = createStateStore({ projectDir: deps.projectDir });
-  const permissions = new PermissionManager({
-    logger,
-    policy: { defaultMode: config.permissionPolicy },
-  });
   const done = createDeferred();
 
   const activityListeners = new Set<() => void>();
-  const cleanupListeners: Unsubscribe[] = [];
   let prompting = false;
   let started = false;
   let disposed = false;
-  let executablePath: string | null = null;
-  let handle: ProcessHandle | null = null;
-  let client: AcpClient | null = null;
-  let session: SessionManager | null = null;
+  let agent: VibeAgent | null = null;
   let startPromise: Promise<AppRuntime> | null = null;
   let stopPromise: Promise<void> | null = null;
   let plainUnsubscribe: Unsubscribe | null = null;
@@ -188,9 +179,14 @@ export function composeApp(deps: ComposeAppDeps): ComposedApp {
     plainRender?.();
   };
 
+  const requireAgent = (): VibeAgent => {
+    if (agent === null) throw new Error("app has not started");
+    return agent;
+  };
+
   const submit = async (text: string): Promise<PromptResult | null> => {
-    const activeSession = session;
-    if (!started || activeSession === null) {
+    const active = agent;
+    if (!started || active === null) {
       logger.warn("prompt ignored: the app has no active session");
       return null;
     }
@@ -201,7 +197,7 @@ export function composeApp(deps: ComposeAppDeps): ComposedApp {
     }
     setPrompting(true);
     try {
-      return await activeSession.prompt(text);
+      return await active.runTask(text);
     } catch (error) {
       logger.error("prompt failed", { reason: messageOf(error) });
       return null;
@@ -211,12 +207,7 @@ export function composeApp(deps: ComposeAppDeps): ComposedApp {
   };
 
   const cancel = (): void => {
-    if (session === null) return;
-    try {
-      session.cancel();
-    } catch (error) {
-      logger.warn("cancel failed", { reason: messageOf(error) });
-    }
+    agent?.cancel();
   };
 
   const quit = (): void => {
@@ -231,32 +222,33 @@ export function composeApp(deps: ComposeAppDeps): ComposedApp {
       return deps.projectDir;
     },
     get executablePath(): string {
-      if (executablePath === null) throw new Error("app has not started");
-      return executablePath;
+      return requireAgent().executablePath;
     },
     get pid(): number {
-      return handle?.pid ?? -1;
+      return agent?.pid ?? -1;
     },
     get processManager(): ProcessManager {
-      return manager;
+      return requireAgent().processManager;
     },
-    store,
+    get store(): StateStore {
+      return requireAgent().store;
+    },
     get session(): SessionManager {
-      if (session === null) throw new Error("app has not started");
-      return session;
+      return requireAgent().session;
     },
     get client(): AcpClient {
-      if (client === null) throw new Error("app has not started");
-      return client;
+      return requireAgent().client;
     },
-    permissions,
+    get permissions(): PermissionManager {
+      return requireAgent().permissions;
+    },
     done: done.promise,
     submit,
     cancel,
     quit,
   };
 
-  function startRenderer(): void {
+  function startRenderer(active: VibeAgent): void {
     const stdout = deps.stdout ?? process.stdout;
     const stdin = deps.stdin ?? process.stdin;
     const ansiSupported = detectAnsiSupport({ isTTY: isTTY(stdout) });
@@ -272,14 +264,15 @@ export function composeApp(deps: ComposeAppDeps): ComposedApp {
           platform: process.platform,
         });
       }
-      void startInk(stdout, stdin);
+      void startInk(stdout, stdin, active);
       return;
     }
-    startPlain(stdout);
+    startPlain(stdout, active);
   }
 
-  function startPlain(stdout: NodeJS.WriteStream): void {
+  function startPlain(stdout: NodeJS.WriteStream, active: VibeAgent): void {
     if (plainUnsubscribe !== null) return;
+    const store = active.store;
     let lastKey: string | null = null;
     const render = (): void => {
       const state = store.getState();
@@ -300,7 +293,11 @@ export function composeApp(deps: ComposeAppDeps): ComposedApp {
     render();
   }
 
-  async function startInk(stdout: NodeJS.WriteStream, stdin: NodeJS.ReadStream): Promise<void> {
+  async function startInk(
+    stdout: NodeJS.WriteStream,
+    stdin: NodeJS.ReadStream,
+    active: VibeAgent,
+  ): Promise<void> {
     try {
       const [{ render }, { AppRoot }] = await Promise.all([
         import("ink"),
@@ -308,8 +305,8 @@ export function composeApp(deps: ComposeAppDeps): ComposedApp {
       ]);
       if (disposed) return;
       const props: AppRootProps = {
-        store,
-        permissions,
+        store: active.store,
+        permissions: active.permissions,
         activity,
         appName: APP_NAME,
         version: deps.version,
@@ -329,7 +326,7 @@ export function composeApp(deps: ComposeAppDeps): ComposedApp {
       logger.error("ink renderer failed to start; falling back to plain output", {
         reason: messageOf(error),
       });
-      if (!disposed) startPlain(stdout);
+      if (!disposed) startPlain(stdout, active);
     }
   }
 
@@ -353,52 +350,17 @@ export function composeApp(deps: ComposeAppDeps): ComposedApp {
   async function runStop(reason: string): Promise<void> {
     stopRenderer();
     setPrompting(false);
-    permissions.cancelAllPending("shutdown");
 
-    const activeSession = session;
-    if (activeSession !== null) {
+    const active = agent;
+    if (active !== null) {
       try {
-        await activeSession.shutdown();
+        await active.dispose();
       } catch (error) {
-        logger.warn("session shutdown failed", { reason: messageOf(error) });
+        logger.warn("agent teardown failed", { reason: messageOf(error) });
       }
-    } else if (client !== null) {
-      try {
-        await client.close({ reason });
-      } catch (error) {
-        logger.warn("ACP close failed", { reason: messageOf(error) });
-      }
+      active.store.setConnection("closed", reason);
     }
 
-    for (const unsubscribe of cleanupListeners.splice(0)) {
-      try {
-        unsubscribe();
-      } catch {
-        // Cleanup listeners are best-effort.
-      }
-    }
-
-    if (handle !== null) {
-      try {
-        await manager.shutdown(handle, {
-          stdinEndWaitMs: 1_000,
-          termWaitMs: 1_000,
-          killWaitMs: 500,
-          postExitDrainMs: 150,
-        });
-      } catch (error) {
-        logger.warn("process shutdown failed", { reason: messageOf(error) });
-      }
-      try {
-        await handle.waitForExit(2_000);
-      } catch {
-        handle.kill("SIGKILL");
-        manager.killAllSync();
-      }
-      if (handle.running) manager.killAllSync();
-    }
-
-    store.setConnection("closed", reason);
     try {
       await logger.flush();
     } catch {
@@ -413,66 +375,33 @@ export function composeApp(deps: ComposeAppDeps): ComposedApp {
 
   async function runStart(): Promise<AppRuntime> {
     if (disposed) throw new Error("app has already been stopped");
-    const resolved =
-      deps.executablePath === undefined
-        ? await manager.resolveExecutablePath()
-        : await manager.resolveExecutablePath({ executablePath: deps.executablePath });
-    executablePath = resolved;
-    store.setConnection("starting");
-
-    const spawned = await manager.spawnAgent({
-      executable: resolved,
-      args: [...(deps.args ?? [])],
-      cwd: deps.projectDir,
-      env: deps.spawnEnv ?? {},
-      startupTimeoutMs: config.startupTimeoutMs,
-      label: CLIENT_NAME,
-    });
-    handle = spawned;
-
-    client = new AcpClient({
-      process: spawned,
-      clientInfo: { name: CLIENT_NAME, version: deps.version },
-      projectRoot: deps.projectDir,
-      logger,
-      requestTimeoutMs: config.requestTimeoutMs,
-    });
-
     try {
-      await client.start();
-      // Installed after start(): the last registration wins over the client's
-      // fail-closed default, and no tool call can precede session creation.
-      permissions.registerAsHandler(client);
-      store.setConnection("ready");
-
-      const created = new SessionManager({
-        client,
-        store,
-        logger,
+      const created = await createVibeAgent({
         projectDir: deps.projectDir,
-      });
-      session = created;
-      cleanupListeners.push(
-        created.onCancel(() => {
-          permissions.cancelAllPending("session-cancel");
-        }),
-      );
-      cleanupListeners.push(
-        client.onDisconnect((event) => {
+        ...(deps.executablePath === undefined
+          ? {}
+          : { executablePath: deps.executablePath }),
+        args: [...(deps.args ?? [])],
+        env: deps.spawnEnv ?? {},
+        clientInfo: { name: CLIENT_NAME, version: deps.version },
+        logger,
+        config: {
+          startupTimeoutMs: config.startupTimeoutMs,
+          requestTimeoutMs: config.requestTimeoutMs,
+          permissionPolicy: config.permissionPolicy,
+        },
+        onDisconnect: (event) => {
           if (event.intentional) return;
-          const detail = event.error?.message ?? "agent connection lost";
-          store.setConnection("failed", detail);
-          logger.warn("agent disconnected", { reason: detail });
           done.resolve();
-        }),
-      );
-
-      await created.newSession(deps.projectDir);
+        },
+      });
+      agent = created;
+      await created.createSession();
       started = true;
-      startRenderer();
+      startRenderer(created);
       return runtime;
     } catch (error) {
-      store.setConnection(
+      agent?.store.setConnection(
         "failed",
         isAppError(error) ? error.message : messageOf(error),
       );

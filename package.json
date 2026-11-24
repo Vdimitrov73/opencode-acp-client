@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "description": "Standalone ACP v1 terminal client for the official Mistral Vibe harness (vibe-acp).",
   "type": "module",
+  "exports": {
+    "./vibe": "./dist/vibe/index.js"
+  },
   "bin": {
     "opencode-acp-client": "dist/cli/main.js"
   },
