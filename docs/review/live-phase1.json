@@ -1,0 +1,431 @@
+{
+  "phase": 1,
+  "billable": false,
+  "startedAt": "2026-11-24T16:37:30.440Z",
+  "finishedAt": "2026-11-24T16:37:50.540Z",
+  "platform": "linux",
+  "node": "v20.19.2",
+  "harnessVersion": "0.1.0-live",
+  "executableRequested": null,
+  "findings": [
+    {
+      "id": "F1",
+      "step": 3,
+      "detail": "session/list does not contain the freshly created, unprompted session; vibe 3.1.2 lists persisted session logs (core/session/session_loader.py), which are written on the first turn. Asserted instead: the list request round-trips through the capability gate and all entries map to SessionSummary."
+    }
+  ],
+  "error": null,
+  "discovery": {
+    "platform": "linux",
+    "source": "known-location",
+    "executablePath": "/home/vlad/.local/bin/vibe-acp",
+    "probes": [
+      {
+        "path": "/usr/local/sbin/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/usr/local/bin/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/usr/sbin/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/usr/bin/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/sbin/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/bin/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/usr/games/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/usr/local/games/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/usr/lib/wsl/lib/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/home/vlad/.local/bin/vibe-acp",
+        "exists": true,
+        "executable": true
+      }
+    ]
+  },
+  "ledger": {
+    "protocolVersion": 1,
+    "agentInfo": {
+      "name": "@mistralai/mistral-vibe",
+      "version": "3.1.2",
+      "title": "Mistral Vibe"
+    },
+    "agentCapabilities": {
+      "loadSession": true,
+      "promptCapabilities": {
+        "image": true,
+        "audio": false,
+        "embeddedContext": true
+      },
+      "sessionCapabilities": {
+        "list": {},
+        "fork": {},
+        "close": {}
+      }
+    },
+    "clientCapabilitiesAdvertised": {
+      "fs": {
+        "readTextFile": true,
+        "writeTextFile": true
+      },
+      "terminal": true
+    },
+    "supportedFeatures": [
+      "session.load",
+      "session.list",
+      "session.close",
+      "prompt.image",
+      "prompt.embeddedContext"
+    ],
+    "authMethods": [
+      {
+        "id": "browser-auth",
+        "name": "Sign in through Mistral AI Studio",
+        "description": "Sign into Mistral Vibe through your Mistral AI Studio account."
+      }
+    ]
+  },
+  "session": {
+    "sessionId": "c7e6b401-e076-636a-24f8-e71b927c5b3f",
+    "cwd": "/tmp/opencode/live-phase1-DUppqS",
+    "modes": [
+      {
+        "id": "ask",
+        "name": "Ask",
+        "description": "Requires approval for tool executions"
+      },
+      {
+        "id": "accept-edits",
+        "name": "Accept Edits",
+        "description": "Auto-approves file edits only"
+      },
+      {
+        "id": "smart-approve",
+        "name": "Smart Approve",
+        "description": "Classifies each tool call and auto-runs the safe ones, prompting only for risky ones"
+      },
+      {
+        "id": "auto-approve",
+        "name": "Auto Approve",
+        "description": "Auto-approves all tool executions"
+      }
+    ],
+    "configOptions": [
+      {
+        "id": "mode",
+        "name": "Session Mode",
+        "type": "select",
+        "value": "accept-edits"
+      },
+      {
+        "id": "model",
+        "name": "Model",
+        "type": "select",
+        "value": "deepseek-4.1"
+      },
+      {
+        "id": "thinking",
+        "name": "Thinking",
+        "type": "select",
+        "value": "high"
+      }
+    ],
+    "resumed": false
+  },
+  "list": {
+    "count": 8,
+    "ids": [
+      "405a4d79-e26b-7bb2-e78e-548918a3b444",
+      "6de0f4ca-a043-01e7-d1bc-4198c13fb135",
+      "50121aef-0f04-d84c-6d19-6144ba3524bf",
+      "0b21a1ac-eb9c-23ff-7f0e-c2bf4e436733",
+      "4112f83b-4ab6-f3be-a6cc-a9fb9ff049e4",
+      "230bb3b9-c6c4-8a04-82b0-e0c9b5bb0f55",
+      "2a8877f1-1f56-0a1d-ce35-3f20ebb33f01",
+      "a1660279-0f69-fffb-2b8d-c0f08f70889d"
+    ],
+    "nextCursor": null,
+    "containsNewSession": false,
+    "mapped": true
+  },
+  "load": {
+    "sessionId": "c7e6b401-e076-636a-24f8-e71b927c5b3f",
+    "resumed": true,
+    "replayCount": 2,
+    "replayCounts": {
+      "usage_update": 1,
+      "available_commands_update": 1
+    },
+    "routing": {
+      "ok": true,
+      "mapped": {
+        "usage_update": true,
+        "available_commands_update": true
+      }
+    },
+    "store": {
+      "activeSessionId": "c7e6b401-e076-636a-24f8-e71b927c5b3f",
+      "segments": 1,
+      "textLength": 0,
+      "usage": {
+        "contextUsed": 0,
+        "contextSize": 940000,
+        "cost": null
+      },
+      "commands": [
+        "compact",
+        "data-retention",
+        "help",
+        "leanstall",
+        "log",
+        "mcp",
+        "proxy-setup",
+        "reload",
+        "retry",
+        "unleanstall",
+        "vibe:create-plugin",
+        "vibe:import",
+        "vibe:skill-creator",
+        "vibe:worktree"
+      ],
+      "configOptions": []
+    }
+  },
+  "closeAgain": {
+    "rawCloseErrorCode": -32602,
+    "rawCloseError": "Session not found: c7e6b401-e076-636a-24f8-e71b927c5b3f",
+    "sessionManagerClose": {
+      "resolved": true
+    },
+    "activeCleared": true
+  },
+  "cancelUnknown": {
+    "response": "notification (session/cancel): no JSON-RPC response is defined",
+    "connectionAlive": true,
+    "probeError": null,
+    "agentStderrMentionsNotFound": true,
+    "agentStderrTail": [
+      "           ^^^^^^^^^^^^^^^^^^^^^^^^^^",
+      "  File \"/home/vlad/.local/share/uv/tools/mistral-vibe/lib/python3.14/site-packages/acp/router.py\", line 73, in handle",
+      "    result = await self.func(params)",
+      "             ^^^^^^^^^^^^^^^^^^^^^^^",
+      "  File \"/home/vlad/.local/share/uv/tools/mistral-vibe/lib/python3.14/site-packages/acp/router.py\", line 107, in wrapper",
+      "    return await func(**params)  # type: ignore[arg-type]",
+      "           ^^^^^^^^^^^^^^^^^^^^",
+      "  File \"/home/vlad/.local/share/uv/tools/mistral-vibe/lib/python3.14/site-packages/vibe/acp/agent.py\", line 1011, in close_session",
+      "    raise SessionNotFoundError(session_id)",
+      "vibe.acp.exceptions.SessionNotFoundError: Session not found: eb82a628-2eb7-b392-e565-9292f0f3d5b0"
+    ]
+  },
+  "variants": {
+    "counts": {
+      "usage_update": 3,
+      "available_commands_update": 2
+    },
+    "total": 5,
+    "usageUpdateWithoutPrompt": true,
+    "configOptionUpdateWithoutPrompt": false,
+    "availableCommandsUpdate": true,
+    "sessionNewResponse": {
+      "modes": [
+        {
+          "id": "ask",
+          "name": "Ask",
+          "description": "Requires approval for tool executions"
+        },
+        {
+          "id": "accept-edits",
+          "name": "Accept Edits",
+          "description": "Auto-approves file edits only"
+        },
+        {
+          "id": "smart-approve",
+          "name": "Smart Approve",
+          "description": "Classifies each tool call and auto-runs the safe ones, prompting only for risky ones"
+        },
+        {
+          "id": "auto-approve",
+          "name": "Auto Approve",
+          "description": "Auto-approves all tool executions"
+        }
+      ],
+      "configOptions": [
+        {
+          "id": "mode",
+          "name": "Session Mode",
+          "type": "select",
+          "value": "accept-edits"
+        },
+        {
+          "id": "model",
+          "name": "Model",
+          "type": "select",
+          "value": "deepseek-4.1"
+        },
+        {
+          "id": "thinking",
+          "name": "Thinking",
+          "type": "select",
+          "value": "high"
+        }
+      ]
+    },
+    "note": "vibe 3.1.2 sends usage_update during session/new"
+  },
+  "guardTrips": [],
+  "shutdown": {
+    "reason": "phase-1",
+    "steps": [
+      {
+        "step": "permissions.cancelAllPending",
+        "count": 0
+      },
+      {
+        "step": "session.shutdown",
+        "ok": true
+      },
+      {
+        "step": "process.shutdown",
+        "ok": true
+      }
+    ],
+    "pid": 254450,
+    "exitInfo": {
+      "code": null,
+      "signal": "SIGTERM",
+      "at": 1795538270481
+    },
+    "pidAlive": false,
+    "liveCount": 0,
+    "terminalPidsAlive": [],
+    "terminalAliveAfterShutdown": false,
+    "errors": []
+  },
+  "shutdownPidDead": true,
+  "shutdownLiveCount": 0,
+  "steps": [
+    {
+      "step": 1,
+      "name": "discover + spawn + initialize",
+      "pass": true,
+      "detail": "protocolVersion=1 agent=@mistralai/mistral-vibe 3.1.2",
+      "data": {
+        "executable": "/home/vlad/.local/bin/vibe-acp",
+        "source": "known-location",
+        "supportedFeatures": [
+          "session.load",
+          "session.list",
+          "session.close",
+          "prompt.image",
+          "prompt.embeddedContext"
+        ]
+      }
+    },
+    {
+      "step": 2,
+      "name": "session/new",
+      "pass": true,
+      "detail": "sessionId=c7e6b401-e076-636a-24f8-e71b927c5b3f cwd=/tmp/opencode/live-phase1-DUppqS"
+    },
+    {
+      "step": "2b",
+      "name": "available_commands_update",
+      "pass": null,
+      "detail": "received after session/new",
+      "data": {
+        "variants": {
+          "counts": {
+            "usage_update": 1,
+            "available_commands_update": 1
+          },
+          "total": 2,
+          "overflow": 0
+        }
+      }
+    },
+    {
+      "step": 3,
+      "name": "session/list round-trips through the capability gate",
+      "pass": true,
+      "detail": "8 saved session(s); contains new session=false (live finding F1: index writes on first turn)"
+    },
+    {
+      "step": 4,
+      "name": "session/load replay routed into the state store",
+      "pass": true,
+      "detail": "2 update(s): usage_update=1 available_commands_update=1"
+    },
+    {
+      "step": 5,
+      "name": "session/close resolves",
+      "pass": true,
+      "detail": "active session cleared"
+    },
+    {
+      "step": "6a",
+      "name": "raw session/close on the closed id",
+      "pass": null,
+      "detail": "error -32602: Session not found: c7e6b401-e076-636a-24f8-e71b927c5b3f"
+    },
+    {
+      "step": 6,
+      "name": "close again is idempotent (vibe -32602 tolerated)",
+      "pass": true,
+      "detail": "raw close -> -32602; SessionManager.close -> resolved"
+    },
+    {
+      "step": 7,
+      "name": "session/cancel on a closed id does not crash the client",
+      "pass": true,
+      "detail": "connection alive via session/list; agent logged SessionNotFound"
+    },
+    {
+      "step": 8,
+      "name": "variant inventory recorded",
+      "pass": true,
+      "detail": "usage_update=true available_commands=true config_option_update=false"
+    },
+    {
+      "step": "9a",
+      "name": "shutting down",
+      "pass": null,
+      "detail": "permissions -> session -> ACP -> process ladder"
+    },
+    {
+      "step": 9,
+      "name": "graceful shutdown leaves no vibe-acp process",
+      "pass": true,
+      "detail": "pid=254450 alive=false liveCount=0"
+    }
+  ],
+  "pass": true
+}

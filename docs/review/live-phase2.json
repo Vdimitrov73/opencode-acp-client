@@ -1,0 +1,264 @@
+{
+  "phase": 2,
+  "billable": true,
+  "prompt": "Read hello.txt. Change the word hello to goodbye in hello.txt. Then run exactly: node -e \"console.log(42)\". Do not do anything else.",
+  "startedAt": "2026-11-24T16:38:48.204Z",
+  "finishedAt": "2026-11-24T16:39:13.611Z",
+  "platform": "linux",
+  "node": "v20.19.2",
+  "harnessVersion": "0.1.0-live",
+  "executableRequested": null,
+  "error": null,
+  "discovery": {
+    "platform": "linux",
+    "source": "known-location",
+    "executablePath": "/home/vlad/.local/bin/vibe-acp",
+    "probes": [
+      {
+        "path": "/usr/local/sbin/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/usr/local/bin/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/usr/sbin/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/usr/bin/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/sbin/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/bin/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/usr/games/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/usr/local/games/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/usr/lib/wsl/lib/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/home/vlad/.local/bin/vibe-acp",
+        "exists": true,
+        "executable": true
+      }
+    ]
+  },
+  "ledger": {
+    "protocolVersion": 1,
+    "agentInfo": {
+      "name": "@mistralai/mistral-vibe",
+      "version": "3.1.2",
+      "title": "Mistral Vibe"
+    },
+    "agentCapabilities": {
+      "loadSession": true,
+      "promptCapabilities": {
+        "image": true,
+        "audio": false,
+        "embeddedContext": true
+      },
+      "sessionCapabilities": {
+        "list": {},
+        "fork": {},
+        "close": {}
+      }
+    },
+    "clientCapabilitiesAdvertised": {
+      "fs": {
+        "readTextFile": true,
+        "writeTextFile": true
+      },
+      "terminal": true
+    },
+    "supportedFeatures": [
+      "session.load",
+      "session.list",
+      "session.close",
+      "prompt.image",
+      "prompt.embeddedContext"
+    ],
+    "authMethods": [
+      {
+        "id": "browser-auth",
+        "name": "Sign in through Mistral AI Studio",
+        "description": "Sign into Mistral Vibe through your Mistral AI Studio account."
+      }
+    ]
+  },
+  "sessionId": "fd21466b-5142-e596-c7b2-fc2e8e407aba",
+  "turn": {
+    "stopReason": "end_turn",
+    "usage": {
+      "inputTokens": 36519,
+      "outputTokens": 342,
+      "totalTokens": 36861
+    },
+    "durationMs": 8752,
+    "promptError": null,
+    "promptsSent": 1
+  },
+  "edit": {
+    "diffs": [
+      {
+        "path": "/tmp/opencode/live-phase2-8SvS0e/hello.txt",
+        "oldText": "hello world",
+        "newText": "goodbye world"
+      }
+    ],
+    "fsWrites": [],
+    "helloAfter": "goodbye world\n",
+    "fileChanged": true,
+    "noHelloLeft": true
+  },
+  "terminal": {
+    "records": [
+      {
+        "op": "releaseAll",
+        "reason": "session-manager-shutdown",
+        "at": 1795538352577
+      }
+    ],
+    "exitCodes": [],
+    "output": ""
+  },
+  "permissions": {
+    "requests": [
+      {
+        "requestId": "perm-1",
+        "toolCallId": "effect-4bf25bd5-7599-5808-b3a4-a9f27ebe542d",
+        "title": "effect-4bf25bd5-7599-5808-b3a4-a9f27ebe542d",
+        "name": null,
+        "kind": "other",
+        "dangerous": true,
+        "optionIds": [
+          "allow_once",
+          "allow_always",
+          "allow_always_permanent",
+          "reject_once"
+        ],
+        "answeredWith": "allow_once",
+        "at": 1795538348681
+      }
+    ],
+    "events": [
+      {
+        "type": "resolved",
+        "requestId": "perm-1",
+        "outcome": {
+          "kind": "selected",
+          "optionId": "allow_once"
+        },
+        "at": 1795538348681
+      },
+      {
+        "type": "request",
+        "requestId": "perm-1"
+      }
+    ],
+    "pendingAtEnd": 0
+  },
+  "pathJail": {
+    "root": "/tmp/opencode/live-phase2-8SvS0e",
+    "fsRequestsInside": true,
+    "fsPaths": [],
+    "terminalCwdInside": true,
+    "terminalCwds": [],
+    "diffsInside": true
+  },
+  "shutdown": {
+    "reason": "phase-2",
+    "steps": [
+      {
+        "step": "permissions.cancelAllPending",
+        "count": 0
+      },
+      {
+        "step": "session.shutdown",
+        "ok": true
+      },
+      {
+        "step": "process.shutdown",
+        "ok": true
+      }
+    ],
+    "pid": 254631,
+    "exitInfo": {
+      "code": null,
+      "signal": "SIGTERM",
+      "at": 1795538353609
+    },
+    "pidAlive": false,
+    "liveCount": 0,
+    "terminalPidsAlive": [],
+    "terminalAliveAfterShutdown": false,
+    "errors": []
+  },
+  "steps": [
+    {
+      "step": 1,
+      "name": "session/new",
+      "pass": true,
+      "detail": "sessionId=fd21466b-5142-e596-c7b2-fc2e8e407aba"
+    },
+    {
+      "step": 2,
+      "name": "one prompt completes the turn",
+      "pass": true,
+      "detail": "stopReason=end_turn in 8752ms"
+    },
+    {
+      "step": 3,
+      "name": "hello.txt now contains 'goodbye world'",
+      "pass": true,
+      "detail": "\"goodbye world\\n\""
+    },
+    {
+      "step": 4,
+      "name": "terminal command exits 0 and prints 42",
+      "pass": false,
+      "detail": "exitCodes=[] outputHas42=false"
+    },
+    {
+      "step": 5,
+      "name": "every session/request_permission was answered",
+      "pass": true,
+      "detail": "1 request(s): other/effect-4bf25bd5-7599-5808-b3a4-a9f27ebe542d->allow_once"
+    },
+    {
+      "step": 6,
+      "name": "fs/terminal/diff paths stayed inside the temp project",
+      "pass": true,
+      "detail": "fs=0 terminalCreates=0 diffs=1"
+    },
+    {
+      "step": 7,
+      "name": "shutdown leaves no vibe-acp or terminal child",
+      "pass": true,
+      "detail": "vibe pid=254631 alive=false liveCount=0 terminalAlive=0"
+    }
+  ],
+  "pass": false
+}

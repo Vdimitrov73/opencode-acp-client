@@ -1,0 +1,245 @@
+{
+  "phase": 3,
+  "billable": true,
+  "prompt": "Run exactly: node -e \"setInterval(()=>{},1000)\" and wait for it. Do not do anything else.",
+  "startedAt": "2026-11-24T16:42:14.230Z",
+  "finishedAt": "2026-11-24T16:42:30.915Z",
+  "platform": "linux",
+  "node": "v20.19.2",
+  "harnessVersion": "0.1.0-live",
+  "executableRequested": null,
+  "error": null,
+  "discovery": {
+    "platform": "linux",
+    "source": "known-location",
+    "executablePath": "/home/vlad/.local/bin/vibe-acp",
+    "probes": [
+      {
+        "path": "/usr/local/sbin/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/usr/local/bin/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/usr/sbin/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/usr/bin/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/sbin/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/bin/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/usr/games/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/usr/local/games/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/usr/lib/wsl/lib/vibe-acp",
+        "exists": false,
+        "executable": false
+      },
+      {
+        "path": "/home/vlad/.local/bin/vibe-acp",
+        "exists": true,
+        "executable": true
+      }
+    ]
+  },
+  "ledger": {
+    "protocolVersion": 1,
+    "agentInfo": {
+      "name": "@mistralai/mistral-vibe",
+      "version": "3.1.2",
+      "title": "Mistral Vibe"
+    },
+    "agentCapabilities": {
+      "loadSession": true,
+      "promptCapabilities": {
+        "image": true,
+        "audio": false,
+        "embeddedContext": true
+      },
+      "sessionCapabilities": {
+        "list": {},
+        "fork": {},
+        "close": {}
+      }
+    },
+    "clientCapabilitiesAdvertised": {
+      "fs": {
+        "readTextFile": true,
+        "writeTextFile": true
+      },
+      "terminal": true
+    },
+    "supportedFeatures": [
+      "session.load",
+      "session.list",
+      "session.close",
+      "prompt.image",
+      "prompt.embeddedContext"
+    ],
+    "authMethods": [
+      {
+        "id": "browser-auth",
+        "name": "Sign in through Mistral AI Studio",
+        "description": "Sign into Mistral Vibe through your Mistral AI Studio account."
+      }
+    ]
+  },
+  "sessionId": "5c056c9d-e5b9-dcfc-7313-08ac68f7724b",
+  "terminalStart": {
+    "observed": true,
+    "afterMs": 3108,
+    "creates": [],
+    "permissionRequests": 0,
+    "toolCalls": [
+      {
+        "toolCallId": "effect-c22f0e3a-2d99-5f18-9290-66a9a7a5aab0",
+        "title": "Starting node -e \"setInterval(()=>{},1000)\"",
+        "name": null,
+        "toolKind": "execute",
+        "status": "in_progress",
+        "terminalId": null,
+        "locations": []
+      }
+    ]
+  },
+  "cancel": {
+    "pendingAtCancel": 0,
+    "pendingIds": [],
+    "at": 1795538548996
+  },
+  "turn": {
+    "stopReason": "cancelled",
+    "durationMs": 3261,
+    "cancelError": null,
+    "promptsSent": 1
+  },
+  "cancelAll": {
+    "countsFromCancelHook": [
+      0
+    ],
+    "pendingAtCancel": 0,
+    "resolvedPending": [],
+    "allPendingCancelled": true,
+    "permissionRequests": [
+      {
+        "requestId": "perm-1",
+        "toolCallId": "effect-c22f0e3a-2d99-5f18-9290-66a9a7a5aab0",
+        "title": "effect-c22f0e3a-2d99-5f18-9290-66a9a7a5aab0",
+        "name": null,
+        "kind": "other",
+        "dangerous": true,
+        "optionIds": [
+          "allow_once",
+          "allow_always",
+          "allow_always_permanent",
+          "reject_once"
+        ],
+        "answeredWith": "allow_once",
+        "at": 1795538549017
+      }
+    ]
+  },
+  "terminalAfterCancel": [],
+  "terminalDiedAfter": {
+    "allDeadAfterCancel": true,
+    "survivors": []
+  },
+  "shutdown": {
+    "reason": "phase-3",
+    "steps": [
+      {
+        "step": "permissions.cancelAllPending",
+        "count": 0
+      },
+      {
+        "step": "session.shutdown",
+        "ok": true
+      },
+      {
+        "step": "process.shutdown",
+        "ok": true
+      }
+    ],
+    "pid": 255149,
+    "exitInfo": {
+      "code": null,
+      "signal": "SIGTERM",
+      "at": 1795538550913
+    },
+    "pidAlive": false,
+    "liveCount": 0,
+    "terminalPidsAlive": [],
+    "terminalAliveAfterShutdown": false,
+    "errors": []
+  },
+  "terminalPids": [],
+  "steps": [
+    {
+      "step": 1,
+      "name": "session/new",
+      "pass": true,
+      "detail": "sessionId=5c056c9d-e5b9-dcfc-7313-08ac68f7724b"
+    },
+    {
+      "step": 2,
+      "name": "long-running terminal command observed",
+      "pass": true,
+      "detail": "0 create(s) after 3108ms"
+    },
+    {
+      "step": 3,
+      "name": "prompt resolves cancelled",
+      "pass": true,
+      "detail": "stopReason=cancelled"
+    },
+    {
+      "step": 4,
+      "name": "pending permissions resolved as cancelled",
+      "pass": true,
+      "detail": "pendingAtCancel=0 counts=[0]"
+    },
+    {
+      "step": 5,
+      "name": "store returns to idle",
+      "pass": false,
+      "detail": "lastStopReason=cancelled tail=true"
+    },
+    {
+      "step": "5b",
+      "name": "terminal child after cancel",
+      "pass": null,
+      "detail": "no terminal pid captured"
+    },
+    {
+      "step": 6,
+      "name": "shutdown leaves no vibe-acp or terminal child",
+      "pass": true,
+      "detail": "vibe pid=255149 alive=false liveCount=0; terminal survivors before shutdown=0, alive after=0"
+    }
+  ],
+  "pass": false
+}

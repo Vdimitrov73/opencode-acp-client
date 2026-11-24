@@ -1,0 +1,11 @@
+{
+  "phase": 4,
+  "billable": true,
+  "skipped": true,
+  "reason": "phase 4 requires win32",
+  "platform": "linux",
+  "node": "v20.19.2",
+  "startedAt": "2026-11-24T16:27:42.196Z",
+  "finishedAt": "2026-11-24T16:27:42.196Z",
+  "pass": true
+}
