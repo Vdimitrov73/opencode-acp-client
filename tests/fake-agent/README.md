@@ -16,8 +16,9 @@ node tests/fake-agent/fake-agent.mjs [--scenario <name>]... [--error-code <n>] [
 ```
 
 `--scenario` may be repeated or take a comma-separated list. At most one *prompt*
-scenario can be selected per process; `auth-required`, `no-caps`, `forget-session`
-and `log-requests` are additive modifiers. Exit code `2` means a usage error; `--help` prints usage to
+scenario can be selected per process; `auth-required`, `no-caps`, `forget-session`,
+`log-requests`, `late-updates`, `perm-during-cancel`, `permission-no-once` and
+`init-error` are additive modifiers. Exit code `2` means a usage error; `--help` prints usage to
 stdout and exits `0`.
 
 ## Scenarios
@@ -35,9 +36,15 @@ stdout and exits `0`.
 | `error` | `session/prompt` fails with a JSON-RPC error (`-31001` "Rate limit exceeded for fake provider." by default). |
 | `crash` | On the first `session/prompt`, streams one text chunk and calls `process.exit(1)` mid-turn. |
 | `unknown-update` | Emits one `session/update` with the unknown tag `fake_unknown_update` (with `_meta`), one unknown notification method `x/fake_unknown`, then a normal text chunk and `end_turn`. The v1 stable SDK client drops the unknown update (it logs `Error handling notification ... -32602` on stderr) and delivers the unknown method to its `"*"` fallback; the connection must survive. |
+| `conn-loss` | `session/prompt` streams two 100 ms-spaced text chunks, records `conn_loss_simulated`, then destroys stdout and exits `0` without answering the prompt (clean EOF mid-turn, unlike `crash`'s exit `1`). The client must reject with a connection-closed error and keep the two chunks as partial info. |
+| `multi-prompt` | `session/prompt` is answerable repeatedly on one session: turn 1 streams `turn one`, turn 2 `turn two` (per-session counter, `multi_prompt_turn` event), each `end_turn`. |
 | `no-caps` | Initialize returns `agentCapabilities {loadSession: false}` (no session capabilities). `session/load` and `session/list` then answer `-32601`; `session/close` still resolves so teardown works. |
 | `forget-session` | Additive: `session/close` answers `-32602` "Session not found: <id>" for the live session id, mirroring vibe-acp 3.1.2's `SessionNotFoundError`, to prove the client treats close as idempotent. |
 | `log-requests` | Additive: records every dispatched request and notification (see `FAKE_AGENT_LOG`). Without `FAKE_AGENT_LOG` the records go to stderr instead. |
+| `late-updates` | Additive with `cancel`: after `session/cancel` is observed, sends two more `agent_message_chunk` updates (`late 1`, `late 2`), records `late_updates_sent`, and only then resolves the prompt with `cancelled`. Exercises the client's turn-closed gate (d18b70b). |
+| `perm-during-cancel` | Additive with `permission`: while the approval request is pending, polls that session's `cancelled` flag (up to 4 s) and records `permission_cancel_wait`. The prompt waits up to 5 s for the client to answer the pending request (`cancelled`), recording `permission_answer_timeout` if it never does, then resolves `refusal` as usual. |
+| `permission-no-once` | Additive with `permission`: the request offers only `allow_always` and `reject_once` (no one-time allow option). A client that only answers with the request's own one-time option must send `cancelled`. |
+| `init-error` | Additive: `initialize` answers JSON-RPC `-32603` "initialize refused" instead of the normal result. A client must fail startup before sending `session/new`. |
 
 `--error-code <negative int>` overrides the code used by the `error` scenario
 (`-32603` is handled explicitly; any other code gets a generic message).
@@ -48,7 +55,7 @@ These are available in every scenario (capability-gated where noted):
 
 | Method | Behaviour |
 |---|---|
-| `initialize` | Always answers `protocolVersion: 1` (like vibe-acp, it ignores the requested version). |
+| `initialize` | Answers `protocolVersion: 1` (like vibe-acp, it ignores the requested version); under `--scenario init-error` it answers `-32603` "initialize refused" instead. |
 | `authenticate` | `methodId: "browser-auth"` resolves `{}`; anything else is `-32602`. |
 | `session/new` | Mints `sess-fake-1`, `sess-fake-2`, ... in order and returns `{sessionId}`. A relative/absent `cwd` is stored as-is; this agent performs no path validation. |
 | `session/load` | Requires `loadSession`. Accepts `sess-canned-1` or a live session id, replays a `user_message_chunk` (`hist-1`) and an `agent_message_chunk` (`hist-2`) before resolving `{}`. Unknown ids -> `-32602` "Session not found: <id>" with `data.sessionId`. |

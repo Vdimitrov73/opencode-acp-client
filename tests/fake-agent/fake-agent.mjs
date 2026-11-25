@@ -58,6 +58,8 @@ const PROMPT_SCENARIOS = new Set([
   "error",
   "crash",
   "unknown-update",
+  "conn-loss",
+  "multi-prompt",
 ]);
 
 // Scenarios that do not select a prompt behaviour but modify other handlers.
@@ -66,6 +68,10 @@ const MODIFIER_SCENARIOS = new Set([
   "no-caps",
   "log-requests",
   "forget-session",
+  "late-updates",
+  "perm-during-cancel",
+  "permission-no-once",
+  "init-error",
 ]);
 
 const ALL_SCENARIOS = new Set([...PROMPT_SCENARIOS, ...MODIFIER_SCENARIOS, "default"]);
@@ -323,25 +329,56 @@ async function runStream(ctx, sessionId, cwd) {
   return { stopReason: "end_turn" };
 }
 
-async function runPermission(ctx, sessionId) {
-  const options = [
-    { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
-    { optionId: "allow_always", name: "Allow for remainder of this session", kind: "allow_always" },
-    { optionId: "reject_once", name: "Deny", kind: "reject_once" },
-  ];
+async function runPermission(ctx, sessionId, session) {
+  // `permission-no-once` omits every one-time allow option so the client's
+  // dynamic allow_once pick has nothing to select and must answer cancelled.
+  const options = hasScenario("permission-no-once")
+    ? [
+        { optionId: "allow_always", name: "Allow for remainder of this session", kind: "allow_always" },
+        { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+      ]
+    : [
+        { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+        { optionId: "allow_always", name: "Allow for remainder of this session", kind: "allow_always" },
+        { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+      ];
+
+  const request = ctx.client.request(methods.client.session.requestPermission, {
+    sessionId,
+    toolCall: {
+      toolCallId: "tc-perm-1",
+      title: "Execute: rm -rf build",
+      kind: "execute",
+      status: "pending",
+    },
+    options,
+  });
+  // A late answer after the race below settles must not become an unhandled
+  // rejection; the recorder only needs the first outcome.
+  request.catch(() => undefined);
+
+  if (hasScenario("perm-during-cancel")) {
+    // Poll for session/cancel while the prompt is waiting for the approval.
+    // The client must answer the pending request immediately (cancelled); this
+    // loop only records when the cancel arrived, it does not answer.
+    void (async () => {
+      const deadline = Date.now() + 4_000;
+      while (!session.cancelled && Date.now() < deadline) await delay(50);
+      recordEvent("permission_cancel_wait", { observed: session.cancelled });
+    })();
+  }
 
   let outcome;
   try {
-    const response = await ctx.client.request(methods.client.session.requestPermission, {
-      sessionId,
-      toolCall: {
-        toolCallId: "tc-perm-1",
-        title: "Execute: rm -rf build",
-        kind: "execute",
-        status: "pending",
-      },
-      options,
-    });
+    const response = hasScenario("perm-during-cancel")
+      ? await Promise.race([
+          request,
+          delay(5_000).then(() => {
+            recordEvent("permission_answer_timeout", { timeoutMs: 5_000 });
+            return { outcome: { outcome: "cancelled" } };
+          }),
+        ])
+      : await request;
     outcome = response.outcome;
   } catch (error) {
     // A client error means the request was not answered; fail closed like vibe.
@@ -505,11 +542,42 @@ async function runCancel(ctx, sessionId, session) {
   for (let index = 0; index < 50; index += 1) {
     if (session.cancelled) {
       recordEvent("cancel_observed", { chunk: index });
+      if (hasScenario("late-updates")) {
+        // d18b70b regression: two notifications AFTER the cancel and BEFORE the
+        // prompt result. The client's turn-closed gate must drop both.
+        await sendUpdate(ctx, sessionId, textChunk("msg-late-1", "late 1"));
+        await delay(50);
+        await sendUpdate(ctx, sessionId, textChunk("msg-late-2", "late 2"));
+        await delay(50);
+        recordEvent("late_updates_sent", { count: 2 });
+      }
       return { stopReason: "cancelled" };
     }
     await sendUpdate(ctx, sessionId, textChunk("msg-cancel-1", `chunk ${index} `));
     await delay(100);
   }
+  return { stopReason: "end_turn" };
+}
+
+async function runConnLoss(ctx, sessionId) {
+  // Clean EOF mid-turn: two chunks arrive, then stdout closes and the process
+  // exits 0 without answering the prompt (distinct from `crash`, exit 1). The
+  // client must treat it as a lost connection, not a cancelled turn.
+  await sendUpdate(ctx, sessionId, textChunk("msg-conn-loss-1", "chunk before loss 1 "));
+  await delay(100);
+  await sendUpdate(ctx, sessionId, textChunk("msg-conn-loss-1", "chunk before loss 2 "));
+  recordEvent("conn_loss_simulated", { chunks: 2 });
+  logErr("dropping the transport mid-prompt (exit 0) as requested by --scenario conn-loss");
+  process.stdout.destroy();
+  process.exit(0);
+}
+
+async function runMultiPrompt(ctx, sessionId, session) {
+  session.turns += 1;
+  const turn = session.turns;
+  const words = turn === 1 ? "turn one" : turn === 2 ? "turn two" : `turn ${turn}`;
+  recordEvent("multi_prompt_turn", { turn });
+  await sendUpdate(ctx, sessionId, textChunk(`msg-multi-${turn}`, words));
   return { stopReason: "end_turn" };
 }
 
@@ -565,12 +633,17 @@ function handleNotification(method, handler) {
   });
 }
 
-handleRequest(methods.agent.initialize, () => ({
-  protocolVersion: PROTOCOL_VERSION,
-  agentCapabilities: capabilities(),
-  agentInfo: AGENT_INFO,
-  authMethods: AUTH_METHODS,
-}));
+handleRequest(methods.agent.initialize, () => {
+  if (hasScenario("init-error")) {
+    throw new RequestError(-32603, "initialize refused");
+  }
+  return {
+    protocolVersion: PROTOCOL_VERSION,
+    agentCapabilities: capabilities(),
+    agentInfo: AGENT_INFO,
+    authMethods: AUTH_METHODS,
+  };
+});
 
 handleRequest(methods.agent.authenticate, (ctx) => {
   if (ctx.params.methodId !== "browser-auth") {
@@ -587,7 +660,7 @@ handleRequest(methods.agent.session.new, (ctx) => {
   sessionCounter += 1;
   const sessionId = `sess-fake-${sessionCounter}`;
   const cwd = ctx.params.cwd;
-  sessions.set(sessionId, { cwd, cancelled: false });
+  sessions.set(sessionId, { cwd, cancelled: false, turns: 0 });
   recordEvent("session_new", { sessionId, cwd });
   return { sessionId };
 });
@@ -600,7 +673,7 @@ handleRequest(methods.agent.session.load, async (ctx) => {
   if (sessionId !== CANNED_SESSION_ID && !sessions.has(sessionId)) {
     throw new RequestError(-32602, `Session not found: ${sessionId}`, { sessionId });
   }
-  sessions.set(sessionId, { cwd: ctx.params.cwd, cancelled: false });
+  sessions.set(sessionId, { cwd: ctx.params.cwd, cancelled: false, turns: 0 });
 
   // Replay two canned updates before responding, like vibe-acp's history replay.
   await sendUpdate(ctx, sessionId, {
@@ -661,7 +734,7 @@ handleRequest(methods.agent.session.prompt, async (ctx) => {
     case "stream":
       return runStream(ctx, sessionId, cwd);
     case "permission":
-      return runPermission(ctx, sessionId);
+      return runPermission(ctx, sessionId, session);
     case "fs":
       return runFs(ctx, sessionId, cwd);
     case "fs-escape":
@@ -676,6 +749,10 @@ handleRequest(methods.agent.session.prompt, async (ctx) => {
       return runCrash(ctx, sessionId);
     case "unknown-update":
       return runUnknownUpdate(ctx, sessionId);
+    case "conn-loss":
+      return runConnLoss(ctx, sessionId);
+    case "multi-prompt":
+      return runMultiPrompt(ctx, sessionId, session);
     default:
       return runDefault(ctx, sessionId);
   }
