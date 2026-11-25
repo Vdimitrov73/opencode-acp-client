@@ -5,7 +5,8 @@
   "description": "OpenCode v2.4.1 server plugin that registers delegate_to_mistral_vibe (Mistral Vibe over ACP v1).",
   "type": "module",
   "exports": {
-    ".": "./dist/index.js"
+    ".": "./dist/index.js",
+    "./tui": "./dist/tui/index.js"
   },
   "engines": {
     "node": ">=20"
@@ -24,7 +25,10 @@
     "opencode-acp-client": "file:.."
   },
   "devDependencies": {
+    "@opentui/core": "^0.9.9",
+    "@opentui/solid": "^0.9.9",
     "@types/node": "^20.19.0",
+    "solid-js": "^1.9.20",
     "typescript": "^5.9.0",
     "vitest": "^3.2.0"
   }
