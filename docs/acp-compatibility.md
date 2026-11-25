@@ -250,3 +250,14 @@ instruction and the override hint. See the same transcript.
 - `session/resume`, `session/fork`, `session/delete`, `set_session_mode` and
   `set_config_option` are not implemented.
 - Only protocol v1 is supported.
+
+## 9. Consumers of this client
+
+The wire surface documented above is produced by `src/vibe/index.ts`, the
+Ink-free facade shared by the standalone CLI/TUI and by the OpenCode plugin
+(`opencode-plugin/`, tool `delegate_to_mistral_vibe`). Headless consumption
+changed no wire behavior: the same `initialize` handshake, the same reverse
+`fs/*` / `terminal/*` handlers, the same `session/request_permission` answers
+(`allow_once` or `cancelled`). The plugin adds no ACP methods, no capabilities
+and no `_meta` opt-ins; see `docs/opencode-plugin.md` and
+`docs/plugin-security.md`.

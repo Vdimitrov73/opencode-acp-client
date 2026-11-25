@@ -18,6 +18,9 @@ harness from third-party IDE clients over ACP
 (https://docs.mistral.ai/vibe/code/use-vibe-in-other-ides); this project relies
 only on that documented interface.
 
+The same ACP core also runs headlessly inside OpenCode as the plugin tool
+`delegate_to_mistral_vibe` (see "OpenCode plugin" below).
+
 Status: version 0.1.0, ACP v1 only. `--check` has been verified against
 `vibe-acp` 3.1.2 on Linux (see `docs/research/vibe-check-output.md`). A live
 interactive session that sends a model prompt has **not** been run (it requires
@@ -162,6 +165,30 @@ view model; Ink renders that model. Agent-initiated work (`fs/*`, `terminal/*`,
 `session/request_permission`) is served by the client inside a project-root
 jail, with interactive approval by default. Full design:
 [docs/architecture.md](docs/architecture.md).
+
+## OpenCode plugin (delegate_to_mistral_vibe)
+
+The ACP core (`src/vibe/`, exported as `opencode-acp-client/vibe`) has two
+consumers: (A) the standalone CLI/TUI documented above, and (B)
+`opencode-plugin/`, an OpenCode v2 server plugin that registers one tool,
+`delegate_to_mistral_vibe`. A tool call spawns `vibe-acp` for the calling
+session's workspace, surfaces every Vibe permission through OpenCode's native
+prompt (one-time approval only) and returns a structured report whose status
+comes from the ACP prompt result, never from a process exit code.
+
+Supported: **OpenCode v2.4.1 with the V2 plugin API
+(`@opencode/plugin@2.4.1`) only**. The V1 plugin API and OpenCode on Windows are
+out of scope; Debian WSL is the target. Installing it is a user action - build
+both packages, back up `~/.config/opencode/opencode.json`, add one `plugins`
+entry, verify headlessly, restart - and no task in this repository writes your
+OpenCode config.
+
+Vibe's own builtin tools are not sandboxed by this client or by the plugin: in
+Vibe local mode they run inside the Vibe process, not through the ACP handlers
+(F2, see [SECURITY.md](SECURITY.md)). Install steps, usage, result schema,
+troubleshooting and the warned manual live test:
+[docs/opencode-plugin.md](docs/opencode-plugin.md). Trust boundary:
+[docs/plugin-security.md](docs/plugin-security.md).
 
 ## Testing
 

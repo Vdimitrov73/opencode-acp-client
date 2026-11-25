@@ -20,7 +20,9 @@ stdio. It is a client plus a UI and nothing else:
   screen belongs to this client.
 
 The ACP layer (process, acp, session, state, permissions) is UI-independent and
-testable headless. The TUI renders an immutable view model.
+testable headless. The TUI renders an immutable view model. The same ACP layer
+is exposed as `src/vibe/index.ts` and consumed a second time by the OpenCode
+plugin in `opencode-plugin/` (section 2.1).
 
 Mistral documents ACP integration of this harness with third-party IDE clients
 (https://docs.mistral.ai/vibe/code/use-vibe-in-other-ides). This client uses
@@ -41,6 +43,37 @@ only that documented interface.
 | 9 | TUI | `src/tui/`, `src/cli/app-root.tsx` | Ink shell (header, input, status bar, permission prompt, resize) and conversation rendering |
 | 10 | Config manager | `src/config/`, `src/core/config.ts` | platform config dir outside `~/.vibe`, strict schema, load/save |
 | 11 | Logging / diagnostics | `src/logging/` | file-only sink, levels, redaction, rotation |
+
+### 2.1 Shared facade and two consumers (added 2026-11-24)
+
+The ACP core is consumed through one Ink-free facade, `src/vibe/index.ts`
+(`createVibeAgent`, `VibeAgent`, `installReapOnlyGuard`), exported as
+`opencode-acp-client/vibe` (`dist/vibe/index.js`). Two consumers share it:
+
+| Consumer | Entry point | Uses the facade for |
+|---|---|---|
+| A. Standalone CLI / TUI | `src/cli/main.ts`, `src/app.ts` | process, ACP, session, state and permissions; Ink renders the store |
+| B. OpenCode plugin | `opencode-plugin/src/index.ts`, tool `delegate_to_mistral_vibe` | one subprocess plus one ACP session per tool call, a `ctx.permission.assert` bridge and `context.progress({ status })` |
+
+`opencode-plugin/` is a separate private package (`opencode-vibe-delegate`) with
+its own `package.json`, `package-lock.json`, build and vitest suite; it depends
+on the root through `file:..`. The root package's dependencies, `bin` and CLI
+behaviour are unchanged. Operator documentation:
+`docs/opencode-plugin.md`; trust boundary: `docs/plugin-security.md`.
+
+Import direction: the facade imports `core`, `logging`, `config`, `process`,
+`acp`, `session`, `state` and `permissions`, and nothing from `src/tui/` or
+`src/cli/`. ESLint carries mandate rules only (no import-direction rules), so
+`tests/unit/vibe-imports.test.ts` (BFS over static and dynamic imports) is the
+sole automated enforcement, and it covers both `src/tui/` and `src/cli/`.
+
+Exit guards are split by consumer: consumer A keeps `installExitGuards` in
+`src/cli/main.ts` (signal handlers, shutdown ladder, `process.exitCode`). The
+plugin must not touch host signal handling or the host exit code, so it
+registers only `installReapOnlyGuard` (`src/process/manager.ts:245-276`): one
+`process.on("exit")` listener that SIGKILLs live child trees, removed when the
+plugin unloads. No plugin code registers a signal handler or writes
+`process.exitCode`.
 
 ## 3. Architecture diagram
 
@@ -367,15 +400,24 @@ opencode-acp-client/
       logger.ts                FileLogger, rotation, NullLogger
       redact.ts                SecretRedactor
       index.ts                 barrel
+    vibe/
+      index.ts                 Ink-free facade: createVibeAgent, VibeAgent, installReapOnlyGuard
   tests/
     unit/                      one file per module
     integration/               flows against the fake agent
     fake-agent/                deterministic ACP v1 agent + README
+  opencode-plugin/
+    package.json               private package opencode-vibe-delegate, deps: @opencode/plugin 2.4.1, file:..
+    src/                       index, execute, cwd, permission-bridge, progress, result, semaphore, timers
+    tests/                     unit, fake-agent integration, headless loading suite
   docs/
     architecture.md            this file
     acp-compatibility.md       method/capability matrix
     development.md             setup, scripts, fake-agent workflow
     troubleshooting.md         failure paths and fixes
+    opencode-plugin.md         plugin usage, install, result schema, limits
+    plugin-security.md         plugin trust boundary, F2, bridge guarantees
+    opencode-plugin-verify.sh  headless, env-isolated plugin-loading check
     research/                  T01-T04 reports, vibe-check-output.md
     plan/                      plan and review notes
 ```

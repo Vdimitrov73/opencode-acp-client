@@ -199,3 +199,47 @@ security advisory on the hosting platform) with:
 - relevant redacted log lines and the fake-agent scenario, if applicable.
 
 Never include API keys, tokens or the contents of `~/.vibe`.
+
+## OpenCode plugin (delegate_to_mistral_vibe)
+
+`opencode-plugin/` exposes the same ACP core to OpenCode as the tool
+`delegate_to_mistral_vibe`. It adds no agent loop, no model routing, no network
+server, no shell-string execution and no credential access. The full statement,
+with source citations, is `docs/plugin-security.md`; operator documentation is
+`docs/opencode-plugin.md`.
+
+- F2 is unchanged and extended, never weakened: Vibe 3.1.2 local mode runs its
+  own builtin tools (`file_system.read_file`, `file_system.edit`,
+  `file_system.bash`, ...) inside the Vibe process under the OS permissions of
+  the user. The ACP `fs/*` and `terminal/*` handlers are not invoked for them,
+  and neither the path jail nor the plugin's session-workspace containment
+  sandboxes them. The control point is Vibe's own permission system, surfaced
+  through the plugin's bridge.
+- Permission bridge: every Vibe `session/request_permission` reaches the
+  OpenCode user through the native permission prompt. The answer is capped at
+  the request's own one-time (`allow_once`-class) option, never `allow_always`,
+  session, permanent or path-scoped; `save: []` is sent on every assert so
+  nothing is persisted; an ACP tool kind the mapping does not know is denied
+  without prompting; deny, abort, timeout (300000 ms, unref'd), a missing
+  one-time option or a broken assert answer `cancelled`, which Vibe reads as
+  deny. There is no auto-approval mode.
+- Workspace boundary: the cwd is the OpenCode session's
+  `location.directory`, validated, `realpath`-resolved and containment-checked.
+  An optional `cwd` must stay inside it, and a symlink that escapes is
+  rejected. The plugin-instance directory is never used, and any failure fails
+  the call closed.
+- Child environment: the `buildChildEnv` allowlist only, plus explicit
+  overrides. No credential-shaped variables and no `MISTRAL_API_KEY`; the
+  plugin never opens `~/.vibe`, `~/.vibe/.env`, a keyring or an OS secret store.
+- Untrusted output: Vibe-authored text is sanitised, capped and returned as
+  data. It is never executed, never parsed as instructions and never used as a
+  status source; status comes from the ACP prompt result, the abort signal and
+  the execution timer, never from a process exit code. Verified file changes
+  are kept apart from Vibe's unbacked claims.
+- Lifecycle: one `vibe-acp` per invocation, disposed in a `finally`. The plugin
+  registers a single exit-only reap guard (`installReapOnlyGuard`), no signal
+  handlers, and never mutates the host's `process.exitCode`.
+- Concurrency defaults to 1; each additional slot is another harness process.
+- Approval decisions and Vibe's own allow/deny configuration remain the user's
+  responsibility, exactly as stated in the sections above. The plugin does not
+  sandbox the agent, does not store credentials and does not bypass approvals.
