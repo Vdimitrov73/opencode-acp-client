@@ -13,7 +13,9 @@
  * - identical consecutive statuses are dropped, so a burst cannot flood the UI.
  *
  * Every status string is Vibe-authored data: it is collapsed to one line and
- * capped, and it is never interpreted.
+ * capped, and it is never interpreted. `agent_thought_chunk` never
+ * contributes text: it offers the neutral "Reasoning" indicator only (DoD 16,
+ * GLOBAL -- no reasoning content is read, capped or displayed).
  */
 
 import type { SessionUpdateEvent } from "opencode-acp-client/vibe";
@@ -113,10 +115,16 @@ export function createProgressReporter(
     emitProgress(event: SessionUpdateEvent): void {
       const update = event.update;
       switch (update.sessionUpdate) {
-        case "agent_message_chunk":
-        case "agent_thought_chunk": {
+        case "agent_message_chunk": {
           const text = chunkText(update.content);
           if (text !== null) offer("text", `Vibe: ${text}`);
+          return;
+        }
+        case "agent_thought_chunk": {
+          // DoD 16 (GLOBAL): thought content is never read, capped or shown.
+          // Only a neutral indicator leaves this case, so no reasoning text can
+          // reach the UI through a status line.
+          offer("reasoning", "Reasoning");
           return;
         }
         case "tool_call": {

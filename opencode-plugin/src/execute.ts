@@ -26,6 +26,13 @@ import {
   type VibeAgent,
   type VibeCoreOptions,
 } from "opencode-acp-client/vibe";
+import {
+  createInvocationActivity,
+  type ActivityPublisherSink,
+  type InvocationActivity,
+  type InvocationTerminalOutcome,
+} from "./activity/session.js";
+import type { ActivityStore } from "./activity/store.js";
 import { resolveSessionCwd, type SessionLocationSource } from "./cwd.js";
 import {
   createPermissionBridge,
@@ -80,6 +87,15 @@ export interface ExecuteDeps {
   readonly trackProcessManager: (
     manager: VibeAgent["processManager"],
   ) => () => void;
+  /**
+   * The setup-level activity server, when activity publishing is wired. Absent
+   * (every pre-existing caller, most unit tests) means no `onActivity` sink is
+   * offered to the facade at all.
+   */
+  readonly activity?: {
+    readonly store: ActivityStore;
+    readonly publisher: ActivityPublisherSink;
+  };
   /** Injected facade factory (tests drive the real execute path this way). */
   readonly createAgent?: (options: VibeCoreOptions) => Promise<VibeAgent>;
   readonly timers?: Timers;
@@ -119,6 +135,13 @@ export function createExecute(
       ...(deps.timers === undefined ? {} : { timers: deps.timers }),
       now,
     });
+    // Additive: onEvent still feeds runLog/progress exactly as before, while
+    // activity events take the sanitize -> store -> publisher -> RPC path.
+    const activity =
+      deps.activity === undefined
+        ? null
+        : createActivity(deps.activity, context.sessionID, now);
+    let terminal: InvocationTerminalOutcome | null = null;
     // context.signal is the user's stop; the controller adds the execution cap
     // and is what both runTask and a pending assert observe.
     const controller = new AbortController();
@@ -127,6 +150,15 @@ export function createExecute(
     };
     if (context.signal.aborted) controller.abort();
     else context.signal.addEventListener("abort", linkAbort, { once: true });
+    // Registered before the facade's own cancel listener, so the live status is
+    // already `cancelling` when the terminal `cancelled` event is mapped.
+    const markCancelling = (): void => {
+      activity?.cancelling();
+    };
+    if (activity !== null) {
+      if (controller.signal.aborted) markCancelling();
+      else controller.signal.addEventListener("abort", markCancelling, { once: true });
+    }
 
     let pendingPermissions = 0;
     const executionBudget = createExecutionBudget({
@@ -170,6 +202,7 @@ export function createExecute(
           progress.emitProgress(event);
         },
         onDisconnect: () => undefined,
+        ...(activity === null ? {} : { onActivity: activity.onActivity }),
       });
       untrack = deps.trackProcessManager(agent.processManager);
       const session = await agent.createSession();
@@ -186,6 +219,7 @@ export function createExecute(
         timedOutMs: executionBudget.fired ? executionTimeoutMs : null,
       });
       progress.finish(formatted.metadata.status);
+      terminal = resultOutcome(formatted.metadata.status, result.stopReason);
       return toToolResult(formatted);
     } catch (error) {
       // A denied permission, a refused prompt, a connection loss, an abort or a
@@ -198,11 +232,17 @@ export function createExecute(
         timedOutMs: executionBudget.fired ? executionTimeoutMs : null,
       });
       progress.finish(formatted.metadata.status);
+      terminal = failureOutcome(formatted.metadata.status, error);
       return toToolResult(formatted);
     } finally {
       executionBudget.clear();
       context.signal.removeEventListener("abort", linkAbort);
+      controller.signal.removeEventListener("abort", markCancelling);
+      // The terminal event closes the store record before the subprocess is
+      // reaped (its process_exited then lands in a closed record and is dropped).
+      finishActivity(activity, terminal);
       await disposeAgent(agent);
+      disposeActivity(activity);
       untrack?.();
       release();
     }
@@ -211,6 +251,78 @@ export function createExecute(
 
 function toToolResult(formatted: FormattedResult): Result {
   return { content: formatted.content, metadata: { ...formatted.metadata } };
+}
+
+/**
+ * Activity is display-only: a construction fault must never cost the
+ * delegation, and it must never leak the concurrency slot (this runs after the
+ * slot is acquired and before the `try`).
+ */
+function createActivity(
+  deps: { readonly store: ActivityStore; readonly publisher: ActivityPublisherSink },
+  opencodeSessionID: string,
+  now: () => number,
+): InvocationActivity | null {
+  try {
+    return createInvocationActivity({
+      store: deps.store,
+      publisher: deps.publisher,
+      opencodeSessionID,
+      now,
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Terminal outcome from the prompt result (the facade may have emitted one). */function resultOutcome(
+  status: DelegateStatus,
+  stopReason: string,
+): InvocationTerminalOutcome {
+  if (status === "completed") return { status, stopReason };
+  if (status === "cancelled") return { status };
+  return { status: "failed", message: `stop reason: ${stopReason}` };
+}
+
+/** Terminal outcome from a failed invocation; a caller abort is a cancellation. */
+function failureOutcome(
+  status: DelegateStatus,
+  error: unknown,
+): InvocationTerminalOutcome {
+  return status === "cancelled"
+    ? { status: "cancelled" }
+    : { status: "failed", message: messageText(error) };
+}
+
+function messageText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Publishing is best effort: a thrown store/publisher fault must never change
+ * the tool result or skip teardown (emit rejections are already caught inside
+ * the publisher).
+ */
+function finishActivity(
+  activity: InvocationActivity | null,
+  outcome: InvocationTerminalOutcome | null,
+): void {
+  if (activity === null || outcome === null) return;
+  try {
+    activity.finish(outcome);
+  } catch {
+    // Activity is display-only; the delegation result stands regardless.
+  }
+}
+
+/** Per-invocation teardown; a fault here must not skip the slot release. */
+function disposeActivity(activity: InvocationActivity | null): void {
+  if (activity === null) return;
+  try {
+    activity.dispose();
+  } catch {
+    // Same rule as finishActivity: the finally still reaps and releases.
+  }
 }
 
 function versionOf(agent: VibeAgent): string | null {

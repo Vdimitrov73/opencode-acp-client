@@ -14,6 +14,13 @@ function textUpdate(text: string): SessionUpdateEvent {
   } as unknown as SessionUpdateEvent;
 }
 
+function thoughtUpdate(text: string): SessionUpdateEvent {
+  return {
+    sessionId: "sess-1",
+    update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text } },
+  } as unknown as SessionUpdateEvent;
+}
+
 function sink() {
   const calls: Record<string, unknown>[] = [];
   return {
@@ -81,8 +88,36 @@ describe("createProgressReporter", () => {
     expect(status.length).toBeLessThanOrEqual(MAX_STATUS_CHARS);
   });
 
-  it("never lets a throwing or rejecting progress sink abort the delegation", async () => {
+  it("sends only the neutral Reasoning status for thoughts and none of their text", () => {
     const manual = createManualTimers();
+    const target = sink();
+    const reporter = createProgressReporter(target, { timers: manual.timers, now: manual.now });
+
+    reporter.emitProgress(thoughtUpdate("my secret chain of thought"));
+    reporter.emitProgress(thoughtUpdate("another thought"));
+
+    // Neutral indicator only: no chunkText, no `Vibe: ` prefix, no thought text.
+    expect(target.calls).toEqual([{ status: "Reasoning" }]);
+    expect(JSON.stringify(target.calls)).not.toContain("secret chain of thought");
+    expect(JSON.stringify(target.calls)).not.toContain("Vibe: ");
+  });
+
+  it("keeps showing message text after a thought (the thought case is isolated)", () => {
+    const manual = createManualTimers();
+    const target = sink();
+    const reporter = createProgressReporter(target, { timers: manual.timers, now: manual.now });
+
+    reporter.emitProgress(thoughtUpdate("hidden"));
+    reporter.emitProgress(textUpdate("visible answer"));
+
+    expect(target.calls.map((call) => call["status"])).toEqual([
+      "Reasoning",
+      "Vibe: visible answer",
+    ]);
+    expect(JSON.stringify(target.calls)).not.toContain("hidden");
+  });
+
+  it("never lets a throwing or rejecting progress sink abort the delegation", async () => {    const manual = createManualTimers();
     const reporter = createProgressReporter(
       {
         progress: async () => {
