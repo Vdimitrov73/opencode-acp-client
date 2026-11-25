@@ -15,6 +15,7 @@
  * and safe after a connection loss.
  */
 
+import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import type {
   CapabilityLedger,
@@ -40,11 +41,36 @@ import {
   type SessionHandle,
 } from "../session/index.js";
 import { createStateStore, type StateStore } from "../state/index.js";
+import { ActivityEmitter, type ActivityEvent } from "./activity.js";
 
 export type { PendingPermission } from "../core/permissions.js";
 export type { CapabilityLedger, DisconnectEvent, SessionUpdateEvent } from "../acp/index.js";
 export type { PromptResult, SessionHandle } from "../session/index.js";
 export type { Unsubscribe } from "../core/types.js";
+export {
+  ACTIVITY_CAPS,
+  ActivityEmitter,
+  sanitizeActivityText,
+  truncateSurrogateSafe,
+} from "./activity.js";
+export type {
+  ActivityCost,
+  ActivityEvent,
+  ActivityEventBase,
+  ActivityEventType,
+  ActivityPlanEntry,
+  ActivityToolDiff,
+  AssistantActivityEvent,
+  LifecycleActivityEvent,
+  PermissionActivityEvent,
+  ToolActivityEvent,
+  UsageDiagActivityEvent,
+} from "./activity.js";
+export {
+  DEFAULT_REDACTION_PATTERNS,
+  REDACTED,
+  SecretRedactor,
+} from "../logging/index.js";
 
 export interface VibeCoreOptions {
   /** Project directory; realpath-resolved by SessionManager.newSession. */
@@ -78,10 +104,17 @@ export interface VibeCoreOptions {
     request: PendingPermission,
   ) => Promise<{ readonly kind: "allow_once" } | { readonly kind: "deny" }>;
   readonly onEvent?: (event: SessionUpdateEvent) => void;
+  /**
+   * Normalized activity stream (layer-1 sanitized, thought text discarded).
+   * Additive: `onEvent` and its consumers keep their exact behavior.
+   */
+  readonly onActivity?: (event: ActivityEvent) => void;
   readonly onDisconnect?: (event: DisconnectEvent) => void;
 }
 
 export interface VibeAgent {
+  /** Unique per facade instance; tags every `onActivity` event. */
+  readonly invocationId: string;
   readonly projectDir: string;
   readonly executablePath: string;
   readonly pid: number;
@@ -131,6 +164,18 @@ export async function createVibeAgent(
     options.config?.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const projectDir = resolve(options.projectDir);
 
+  const invocationId = randomUUID();
+  // No sink means no mapping work: consumer A keeps its exact update path.
+  const activity =
+    options.onActivity === undefined
+      ? null
+      : new ActivityEmitter({
+          invocationId,
+          onActivity: options.onActivity,
+          logger,
+        });
+  activity?.invocationStarted();
+
   const processManager = new ProcessManager({ logger, startupTimeoutMs });
   const store = createStateStore({ projectDir });
   const permissions = new PermissionManager({
@@ -147,6 +192,8 @@ export async function createVibeAgent(
   let client: AcpClient | null = null;
   let session: SessionManager | null = null;
   let disposePromise: Promise<void> | null = null;
+  // The last disconnect's intent drives process_exited.intentional.
+  let exitIntentional = true;
   const cleanups: Unsubscribe[] = [];
 
   const cleanupAll = (): void => {
@@ -197,6 +244,14 @@ export async function createVibeAgent(
       }
       if (activeHandle.running) processManager.killAllSync();
     }
+    const exit = activeHandle?.exitInfo ?? null;
+    if (activeHandle !== null) {
+      activity?.processExited({
+        code: exit?.code ?? null,
+        signal: exit?.signal ?? null,
+        intentional: exitIntentional,
+      });
+    }
     store.setConnection("closed", reason);
   };
 
@@ -217,6 +272,9 @@ export async function createVibeAgent(
 
   const cancel = (): void => {
     if (session === null) return;
+    // Close the activity turn first: trailing updates are then dropped, and the
+    // permissions cancelled below are post-terminal informational noise.
+    activity?.cancelTurn();
     try {
       session.cancel();
     } catch (error) {
@@ -232,19 +290,28 @@ export async function createVibeAgent(
     // Never send a prompt for an already-aborted task.
     signal?.throwIfAborted();
     const active = requireSession();
+    activity?.promptSubmitted();
     const onAbort = (): void => {
       cancel();
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      return await active.prompt(prompt);
+      const result = await active.prompt(prompt);
+      activity?.settleCompleted(result.stopReason);
+      return result;
+    } catch (error) {
+      activity?.fail(messageOf(error));
+      throw error;
     } finally {
       signal?.removeEventListener("abort", onAbort);
     }
   };
 
-  const createSession = (): Promise<SessionHandle> =>
-    requireSession().newSession(projectDir);
+  const createSession = async (): Promise<SessionHandle> => {
+    const created = await requireSession().newSession(projectDir);
+    activity?.sessionCreated(created);
+    return created;
+  };
 
   const close = async (): Promise<void> => {
     if (session === null) return;
@@ -300,6 +367,7 @@ export async function createVibeAgent(
       startupTimeoutMs,
       label: CLIENT_NAME,
     });
+    activity?.processStarted(handle.pid);
 
     client = new AcpClient({
       process: handle,
@@ -309,6 +377,7 @@ export async function createVibeAgent(
       requestTimeoutMs,
     });
     const ledger = await client.start();
+    activity?.acpInitialized(ledger);
 
     // Installed after start(): the last registration wins over the client's
     // fail-closed default, and no tool call can precede session creation.
@@ -338,15 +407,23 @@ export async function createVibeAgent(
         } catch (error) {
           logger.error("onEvent handler failed", { reason: messageOf(error) });
         }
+        if (activity === null) return;
+        try {
+          activity.mapSessionUpdate(event);
+        } catch (error) {
+          logger.error("activity mapping failed", { reason: messageOf(error) });
+        }
       }),
     );
     cleanups.push(
       client.onDisconnect((event) => {
+        exitIntentional = event.intentional;
         if (!event.intentional) {
           const detail = event.error?.message ?? "agent connection lost";
           store.setConnection("failed", detail);
           permissions.cancelAllPending("connection-lost");
           logger.warn("agent disconnected", { reason: detail });
+          activity?.fail(detail);
         }
         try {
           options.onDisconnect?.(event);
@@ -357,7 +434,20 @@ export async function createVibeAgent(
         }
       }),
     );
-    if (options.permissionHandler !== undefined) {
+    if (activity !== null) {
+      cleanups.push(
+        permissions.subscribe((event) => {
+          try {
+            activity.permissionEvent(event);
+          } catch (error) {
+            logger.error("activity permission mapping failed", {
+              reason: messageOf(error),
+            });
+          }
+          if (event.type === "request") answerPermission(event.request);
+        }),
+      );
+    } else if (options.permissionHandler !== undefined) {
       cleanups.push(
         permissions.subscribe((event) => {
           if (event.type === "request") answerPermission(event.request);
@@ -366,6 +456,7 @@ export async function createVibeAgent(
     }
 
     return {
+      invocationId,
       projectDir,
       executablePath,
       pid: handle.pid,
@@ -383,6 +474,7 @@ export async function createVibeAgent(
     };
   } catch (error) {
     store.setConnection("failed", messageOf(error));
+    activity?.fail(messageOf(error));
     await dispose("startup-failed").catch(() => undefined);
     throw error;
   }
