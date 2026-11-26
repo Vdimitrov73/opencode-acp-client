@@ -243,3 +243,56 @@ with source citations, is `docs/plugin-security.md`; operator documentation is
 - Approval decisions and Vibe's own allow/deny configuration remain the user's
   responsibility, exactly as stated in the sections above. The plugin does not
   sandbox the agent, does not store credentials and does not bypass approvals.
+
+## Vibe Live Activity panel (opencode-acp-client.vibe-activity)
+
+The plugin's TUI entry renders a live, read-only view of a running delegation in
+OpenCode's `session.panel`. It adds a display surface, not authority:
+`/vibe-activity` (default bind `ctrl+shift+v`, `options.keybind` override) only
+opens or releases the panel, and closing it never cancels the delegation. The
+TUI entry imports no Vibe facade, no process module and no network module; it
+cannot spawn `vibe-acp` and never touches ACP. Supported: OpenCode v2.4.1 with
+the V2 plugin API only; OpenCode on Windows is out of scope. Operator
+documentation: `docs/vibe-live-activity.md`.
+
+- **No thought content, globally.** `agent_thought_chunk` text is never read by
+  the activity mapper (`src/vibe/activity.ts`), which emits only
+  `reasoning_activity { active }`; the RPC schema gives that variant exactly
+  `{ active }` with `additionalProperties: false`, so text cannot travel. The
+  plugin's `context.progress` status shows the fixed neutral `Reasoning` and
+  never the chunk text. No event, log line, RPC payload or disk write carries
+  thought content, in either the standalone client's activity path or the
+  plugin. The only place thought text is still rendered is the pre-existing
+  standalone Ink client's own conversation view, which predates this feature
+  and is outside the OpenCode activity surface.
+- **Two sanitization layers.** Layer 1 in the core mapper, before `onActivity`;
+  layer 2 in the plugin store at append, before the ring and before emit. Both
+  apply `SecretRedactor` (Bearer/Authorization headers, `key=value` secrets,
+  `sk-` keys, 32+ hex blobs, sensitive environment values held in memory only),
+  strip ANSI/OSC/CSI and control characters, and cap every string
+  surrogate-safely. The store never holds unsanitized payloads, so a future
+  core regression cannot put unsanitized content on the wire.
+- **Broadcast honesty.** RPC events in OpenCode 2.4.1 are delivered to every
+  client connected to the same `opencode serve` instance. There is no
+  per-session or per-location server-side scoping of `rpc.*` events, and the
+  optional `?location=` query is routing, not authorization. `invocationId` and
+  `opencodeSessionID` are render filters, not access control: any client that
+  subscribes to `rpc.opencode-acp-client.vibe-activity.activity` receives the
+  same payloads. Safety rests on content - no thought text, no credentials after
+  redaction, capped payloads only - not on restricting delivery.
+- **Bounded, memory-only.** 200 events per invocation, 15 minutes retention for
+  closed invocations (unref'd sweeper), at most 50 tracked invocations, a 32 MiB
+  total store budget, and self-capped payloads (text/delta/message 4000, diff
+  20000 combined, title 200, message 1000, plan 100 x 500). Payloads are never
+  written to disk: no `storage.store`, no filesystem writes, no transcripts;
+  `storage.memory` is used only for ephemeral UI state.
+- **Permissions remain the bridge's.** The panel lists
+  `permission_requested/approved/rejected/timed_out` as information only and
+  offers no approve or deny action. Every request still reaches OpenCode's
+  native prompt with `save: []` and at most a one-time approval, as described
+  above; the panel grants nothing and never auto-approves.
+- **F2 unchanged.** Vibe 3.1.2 local mode runs its own builtin tools inside the
+  Vibe process under the OS permissions of the user. Neither the ACP path jail
+  nor the session-workspace containment sandboxes them, and the activity panel
+  does not either; it is a display surface. Do not read the panel as a sandbox
+  indicator, and do not describe a delegation as sandboxed.

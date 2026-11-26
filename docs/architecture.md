@@ -75,6 +75,35 @@ registers only `installReapOnlyGuard` (`src/process/manager.ts:245-276`): one
 plugin unloads. No plugin code registers a signal handler or writes
 `process.exitCode`.
 
+### 2.2 Vibe live activity (added 2026-11-25)
+
+Real-time visibility into a delegation inside the OpenCode TUI. The surface is
+additive: the tool, result schema, permission bridge and consumer A behave as
+before (the only existing-code change is the adjudicated neutral `Reasoning`
+status line in `opencode-plugin/src/progress.ts`).
+
+| Piece | Location | Owns |
+|---|---|---|
+| Core activity emitter | `src/vibe/activity.ts`, wired in `src/vibe/index.ts` (`onActivity`, `invocationId`) | ACP `session/update` -> 25-type `ActivityEvent` union, sanitize layer 1, post-terminal drop flag |
+| Plugin dual entries | `opencode-plugin/package.json` `exports { ".": "./dist/index.js", "./tui": "./dist/tui/index.js" }` | server entry: tool + RPC registration; TUI entry: slot, keymap layer, RPC client, panel |
+| RPC contract | `opencode-plugin/src/rpc.ts` | id `opencode-acp-client.vibe-activity`: `listInvocations`, `getSnapshot`, `getEventsAfter`, `getLatestState`, `handshake`, event `activity`; plain JSON-Schema literal, type-only SDK import, zero runtime imports |
+| Bounded store + publisher | `opencode-plugin/src/activity/` (`store.ts`, `publisher.ts`, `sanitize.ts`, `session.ts`) | 200 events/invocation, 15 min closed retention, 50 invocations, 32 MiB, layer-2 sanitize, 75 ms coalescing, FIFO with final flush |
+| TUI panel | `opencode-plugin/src/tui/` (`index.ts`, `client.ts`, `model.ts`, `view.ts`, `panel.tsx`) | subscribe-then-snapshot replay, dedupe by `(invocationId, seq)`, auto-open once per matching session, read-only rendering |
+
+Data flow: facade `onActivity` -> plugin wiring (tags) -> layer-2 sanitize ->
+store append (`seq` before emit) -> publisher -> `registration.events.emit` ->
+bus type `rpc.opencode-acp-client.vibe-activity.activity` -> TUI client ->
+`session.panel`. The store lives in the server plugin process; a TUI reload
+recovers via snapshot plus replay. Nothing is written to disk; the TUI entry
+imports no facade, no process module and no network module, so it cannot spawn
+Vibe.
+
+Import direction is unchanged: `src/vibe/activity.ts` imports core, logging,
+acp and state only, and `tests/unit/vibe-imports.test.ts` (BFS from
+`src/vibe/index.ts`) remains the sole automated enforcement of the
+TUI/CLI-free direction for `src/vibe/**`. Operator documentation:
+`docs/vibe-live-activity.md`; security: section 9.6 and `SECURITY.md`.
+
 ## 3. Architecture diagram
 
 ```
@@ -402,13 +431,22 @@ opencode-acp-client/
       index.ts                 barrel
     vibe/
       index.ts                 Ink-free facade: createVibeAgent, VibeAgent, installReapOnlyGuard
+      activity.ts              normalized activity union, mapper, sanitize layer 1 (no thought text)
   tests/
     unit/                      one file per module
     integration/               flows against the fake agent
     fake-agent/                deterministic ACP v1 agent + README
   opencode-plugin/
     package.json               private package opencode-vibe-delegate, deps: @opencode/plugin 2.4.1, file:..
-    src/                       index, execute, cwd, permission-bridge, progress, result, semaphore, timers
+                               exports "." (server) and "./tui" (activity panel)
+    src/
+      index.ts                 Plugin.define, tool registration, RPC registration, semaphore, reap guard
+      execute.ts               execute body plus activity wiring (sanitize -> store -> publisher -> emit)
+      cwd.ts, permission-bridge.ts, progress.ts, result.ts, semaphore.ts, timers.ts
+      rpc.ts                   shared portable activity RPC contract (both entries)
+      activity/                store.ts, publisher.ts, sanitize.ts, session.ts
+      tui/                     index.ts (TUI entry), client.ts, model.ts, view.ts, panel.tsx,
+                               context.ts, scroll.ts, types.ts
     tests/                     unit, fake-agent integration, headless loading suite
   docs/
     architecture.md            this file
@@ -417,6 +455,7 @@ opencode-acp-client/
     troubleshooting.md         failure paths and fixes
     opencode-plugin.md         plugin usage, install, result schema, limits
     plugin-security.md         plugin trust boundary, F2, bridge guarantees
+    vibe-live-activity.md      live activity panel: commands, events, bounds, security, smoke test
     opencode-plugin-verify.sh  headless, env-isolated plugin-loading check
     research/                  T01-T04 reports, vibe-check-output.md
     plan/                      plan and review notes
@@ -967,6 +1006,35 @@ All agent-authored strings, paths, URIs and terminal output are untrusted.
 Markdown is rendered from plain text (no HTML, no link auto-open); ANSI/control
 sequences are neutralized before display (`src/tui/conversation/sanitize.ts`,
 also applied to terminal output); no agent string reaches a shell.
+
+### 9.6 Live activity surface (OpenCode plugin)
+
+The activity path is display-only and adds no authority:
+
+- **No thought content, globally.** `agent_thought_chunk` text is never read by
+  `src/vibe/activity.ts` (only `reasoning_activity { active }` is emitted, and
+  the RPC schema makes extra fields invalid), and the plugin's
+  `progress.ts` status shows the fixed neutral `Reasoning`. No event, log line,
+  RPC payload or disk write carries it.
+- **Two sanitize layers.** Layer 1 in the core mapper, layer 2 at store append;
+  `SecretRedactor` plus ANSI/OSC/CSI and control-character removal plus caps on
+  every string. The store never holds unsanitized payloads.
+- **Broadcast honesty.** `rpc.*` events reach every client on the same
+  `opencode serve` instance; 2.4.1 has no per-session scoping and `?location=`
+  is routing, not authorization. `invocationId`/`opencodeSessionID` are render
+  filters; safety rests on content, not on delivery restriction.
+- **No disk, bounded memory.** No `storage.store`, no fs writes, no
+  transcripts; 200 events per invocation, 15 min closed retention, 50
+  invocations, 32 MiB total, self-capped payloads.
+- **TUI has no Vibe access.** `opencode-plugin/src/tui/**` imports no facade,
+  no process module and no network module; it never spawns Vibe and close is a
+  local panel release, never a cancel.
+- **F2 unchanged.** Vibe's local builtin tools run under OS permissions; the
+  ACP jail and the panel sandbox nothing and grant nothing, and approvals stay
+  in the permission bridge.
+
+Full statement: `SECURITY.md` (live-activity section) and
+`docs/vibe-live-activity.md`.
 
 ## 10. Protocol notes (ACP v1 + vibe-acp)
 

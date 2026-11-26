@@ -59,6 +59,9 @@ Plugin layout:
 | `opencode-plugin/src/permission-bridge.ts` | ACP `session/request_permission` -> `ctx.permission.assert` |
 | `opencode-plugin/src/progress.ts` | throttled `{ status }` progress lines |
 | `opencode-plugin/src/result.ts` | structured report, status derivation, sanitising and caps |
+| `opencode-plugin/src/rpc.ts` | shared portable RPC contract (`opencode-acp-client.vibe-activity`), imported by both entries |
+| `opencode-plugin/src/activity/` | bounded activity store, layer-2 sanitize, throttled publisher, per-invocation wiring |
+| `opencode-plugin/src/tui/` | TUI entry (`exports["./tui"]`): panel slot, keymap layer, RPC client, Solid panel |
 | `opencode-plugin/src/semaphore.ts` | bounded concurrency gate |
 | `opencode-plugin/src/timers.ts` | injectable timers (unref'd in production) |
 | `opencode-plugin/tests/` | unit, fake-agent integration and headless loading suites |
@@ -240,6 +243,48 @@ phase change and the final status are sent immediately, and identical
 consecutive statuses are dropped. Statuses are single-line, capped at 120
 characters and never interpreted.
 
+Reasoning appears as the fixed neutral status `Reasoning`; the thought chunk's
+text is never read, capped, logged or forwarded (GLOBAL thought exclusion).
+
+## Live activity panel
+
+The package also exports a TUI entry (`exports["./tui"]` ->
+`dist/tui/index.js`) that renders a live panel for the delegations in the
+current OpenCode session. It is display-only: it never spawns Vibe, never
+cancels a call, never approves a permission and writes nothing to disk.
+
+- A panel in `session.panel` named `opencode-acp-client.vibe-activity` opens
+  once per invocation when that invocation's OpenCode session is on screen; it
+  never steals focus. `options.autoOpen: false` disables auto-open.
+- `/vibe-activity` toggles it. The default bind is `ctrl+shift+v`;
+  `options.keybind` overrides it, and a conflicting key degrades to the slash
+  command plus a note in the panel.
+- Keys while focused: up/down/page/home/end scroll, `[` and `]` select an
+  invocation, Esc closes the panel.
+- Content: status, current activity, plan (in place), live assistant text, tool
+  activity with capped diffs, permissions as an informational list (the bridge
+  still prompts), one usage line and the final summary.
+- Transport: the server entry registers the RPC contract
+  `opencode-acp-client.vibe-activity` and publishes sanitized events; the TUI
+  entry subscribes, then replays `listInvocations`/`getSnapshot`/
+  `getEventsAfter` and dedupes by `(invocationId, seq)`.
+- Bounds: 200 events per invocation, 15 min retention for closed invocations,
+  50 invocations, 32 MiB total, self-capped payloads. Nothing is persisted.
+
+A broken TUI entry cannot break the tool: a load failure is logged and the
+server entry keeps registering `delegate_to_mistral_vibe`.
+
+Plugin options read from the same `options` object:
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `concurrency` | `1` | Server slots; each slot is another `vibe-acp` process |
+| `autoOpen` | `true` | `false` disables opening the panel automatically |
+| `keybind` | `ctrl+shift+v` | Bind for the toggle command (slash command is unaffected) |
+
+Full behaviour, event model, security notes and troubleshooting:
+[vibe-live-activity.md](vibe-live-activity.md).
+
 ## Cancellation and timeouts
 
 - The user's stop in OpenCode (Ctrl-C / abort) aborts `context.signal`. The
@@ -322,6 +367,22 @@ action, Vibe receives `cancelled`.
 `vibe-acp`, an unauthenticated harness, a denied permission and a
 `session/new` refusal all surface there, with the observed tool calls below it.
 
+**The activity panel does not appear.** The TUI entry loads separately from the
+server entry. Check that `dist/tui/index.js` exists and that `package.json`
+exports `"./tui"`; `/vibe-activity` is the guaranteed way to open the panel. If
+the slash command is unknown, the TUI entry did not load (look for a
+`stage=read`/`stage=setup` warning for this package in `opencode.log`); the
+tool and the server plugin keep working. Auto-open also requires the matching
+session to be on screen. See
+[vibe-live-activity.md](vibe-live-activity.md).
+
+**The shortcut does nothing.** Another command owns the key; the panel notes the
+conflict and `/vibe-activity` still works. Set `options.keybind` to a free key.
+
+**Slow reloads on `/mnt/c`.** Watchers there can take 5-10 s. Start OpenCode
+with `OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER=true` and restart manually after
+a rebuild.
+
 ## Manual live end-to-end test (billable - not automated)
 
 **WARNING: this consumes Mistral Vibe usage and is never run by CI, a script or
@@ -331,11 +392,16 @@ an automated test.** Only run it when you explicitly want a live model prompt.
 2. In an OpenCode session in a scratch project, ask the orchestrator to
    delegate a small read-only task, for example: "Delegate to Mistral Vibe:
    read `package.json` and summarize the scripts."
-3. Expected: one approval prompt for the read, at least one progress line, then
-   a report with `status: completed`, `stop reason: end_turn`, a configured
-   `vibe:` line, `verified by ACP diff content: 0` and
-   `no mutating tool call observed`.
+3. Expected: one approval prompt for the read, at least one progress line, the
+   Vibe activity panel opening in the session (no reasoning text, only the
+   neutral `Reasoning` indicator), then a report with `status: completed`,
+   `stop reason: end_turn`, a configured `vibe:` line,
+   `verified by ACP diff content: 0` and `no mutating tool call observed`.
 4. Confirm no `vibe-acp` process remains (`pgrep -af vibe-acp`).
+
+The panel procedure, including toggling and closing it mid-delegation, is the
+same manual test in [vibe-live-activity.md](vibe-live-activity.md); neither is
+run by an automated test.
 
 A write task additionally exercises the edit prompt and should show the path
 under the verified section when Vibe sends ACP diff content.
@@ -356,7 +422,10 @@ under the verified section when Vibe sends ACP diff content.
 - Two separate clocks: execution cap default 600 s and permission wait default
   300 s. The permission wait pauses the execution cap, but neither is unlimited.
 - Progress is status text only; Vibe's output is not streamed into the OpenCode
-  conversation.
+  conversation. The activity panel is a separate live view, not conversation
+  content.
+- The activity panel is verified by unit, RPC, loading and fake-agent e2e tests,
+  but it has not been observed during a live model prompt.
 - The report is text, capped, and test results are explicitly unverified over
   ACP.
 - After a cancel, the store-level turn-closed gate stops the session from
@@ -371,6 +440,8 @@ under the verified section when Vibe sends ACP diff content.
 
 - [plugin-security.md](plugin-security.md) - trust boundary, F2, bridge
   guarantees, environment allowlist, lifecycle.
+- [vibe-live-activity.md](vibe-live-activity.md) - live activity panel:
+  commands, options, event model, bounds, security notes, manual smoke test.
 - [architecture.md](architecture.md) - shared core facade, component map, module
   interfaces.
 - [acp-compatibility.md](acp-compatibility.md) - ACP v1 wire surface.

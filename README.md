@@ -176,6 +176,15 @@ session's workspace, surfaces every Vibe permission through OpenCode's native
 prompt (one-time approval only) and returns a structured report whose status
 comes from the ACP prompt result, never from a process exit code.
 
+While a delegation runs, a **Vibe Live Activity** panel can show its progress in
+the OpenCode TUI: lifecycle status, current activity, plan, live assistant text,
+tools and capped diffs, informational permissions, usage and the final summary.
+It opens once per matching session by default (`options.autoOpen: false`
+disables that) and toggles with `/vibe-activity` or `ctrl+shift+v`
+(`options.keybind` overrides the key). The panel is read-only: it never spawns
+Vibe, never approves anything, and closing it never cancels the delegation.
+Details: [docs/vibe-live-activity.md](docs/vibe-live-activity.md).
+
 Supported: **OpenCode v2.4.1 with the V2 plugin API
 (`@opencode/plugin@2.4.1`) only**. The V1 plugin API and OpenCode on Windows are
 out of scope; Debian WSL is the target. Installing it is a user action - build

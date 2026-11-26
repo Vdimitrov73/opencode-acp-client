@@ -77,6 +77,21 @@ orchestrating model:
 - Vibe's own builtin tools remain governed by Vibe's permission system (F2):
   the ACP path jail and the session-workspace containment do not sandbox them.
   Never describe a delegation as sandboxed, and never auto-approve requests.
+- The Vibe Live Activity panel (`opencode-plugin/src/tui/`, panel
+  `opencode-acp-client.vibe-activity`) is informational only. It shows
+  sanitized lifecycle, plan, assistant, tool, permission, usage and result
+  content for a running delegation; it cannot approve, cancel or spawn
+  anything. Permissions still arrive through OpenCode's permission prompt, and
+  closing the panel never cancels the delegation.
+- Do not treat panel content as privileged: rpc events are broadcast to every
+  client on the same `opencode serve` instance, so the invocation and session
+  tags filter rendering, not access. The panel is not a sandbox boundary, and
+  never claim it hides activity from other clients.
+- `/vibe-activity` toggles the panel; the default bind is `ctrl+shift+v` with
+  `options.keybind` as override, and auto-open is once per matching session
+  (`options.autoOpen: false` disables it). When a user reports a missing panel,
+  check the TUI entry load before the server plugin - the tool works without
+  it. Details: `docs/vibe-live-activity.md`.
 - Never send a model prompt from a test, script or automation. The headless
   check is `bash docs/opencode-plugin-verify.sh`; the only live prompt path is
   the manual, warned e2e test in `docs/opencode-plugin.md`.
@@ -137,7 +152,8 @@ a root rebuild.
 - The OpenCode plugin (`delegate_to_mistral_vibe`) is verified for loading,
   tool-id registration and its test suite, but no live model prompt has been run
   through it; Windows OpenCode is out of scope (OpenCode v2.4.1 V2 plugin API
-  only).
+  only). The same holds for the live activity panel: unit, RPC, loading and
+  fake-agent e2e suites pass, but it has not been watched during a live prompt.
 - Windows/macOS code paths are unit-tested (including the win32 send-key and
   VT-capability paths with simulated `process.platform`/env) but were not
   exercised on those hosts in this repository; the legacy-conhost behavior is
