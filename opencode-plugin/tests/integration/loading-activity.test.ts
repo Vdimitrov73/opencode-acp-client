@@ -214,6 +214,7 @@ describe("dual server + TUI entry loading (real opencode v2.4.1)", () => {
           id: "opencode-acp-client.vibe-activity.toggle",
           title: "Toggle Vibe activity panel",
           slash: "vibe-activity",
+          bind: "ctrl+shift+v",
         }),
       ]),
     );

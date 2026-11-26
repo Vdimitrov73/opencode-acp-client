@@ -391,6 +391,7 @@ export default Plugin.define({
               id: command.id,
               title: command.title,
               slash: command.slash && command.slash.name,
+              bind: command.bind === false ? false : command.bind ?? null,
             })),
         });
       } catch (error) {

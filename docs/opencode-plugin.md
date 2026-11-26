@@ -139,16 +139,27 @@ cd /mnt/c/Users/Administrator/Claude_Code/opencode-acp-client
 bash docs/opencode-plugin-verify.sh
 ```
 
-It prints one line per check and exits non-zero on failure. What it proves:
+It prints one line per check and exits non-zero on failure. On failure it
+prints the failing stage, the full stderr captures, the server log (password
+lines redacted), the HTTP status and body of `/api/info`, and preserves the
+temporary diagnostic directory. What it proves:
 
 - the throwaway project's `opencode.json` is parsed and the plugin entry is
   visible to `opencode debug config --standalone`;
+- `opencode serve` readiness via the authenticated `opencode api get /api/info`
+  (2.4.1 answers `{"version":"2.4.1",...}` there; the server requires Basic
+  auth, so the script sets a throwaway `OPENCODE_SERVER_PASSWORD`);
 - a probe plugin's `ctx.tool.list()` contains exactly
   `delegate_to_mistral_vibe`, with no namespaced variant;
 - `/openapi.json` exposes no `/api/tool` route (2.4.1 has none, so the probe is
   the only truthful proof);
 - `opencode plugin list` never reports a namespaced id (it may report
   "No plugins found" for project-config local directories even when loaded);
+- the TUI entry, the `session.panel` claim, the `/vibe-activity` slash command,
+  the `ctrl+shift+v` binding, the RPC handshake and round-trip, snapshot +
+  event replay, and broken-TUI-entry isolation, by running the existing
+  integration suites (`loading-activity`, `rpc-serve-activity`,
+  `serve-readiness`) against the same binary;
 - the real global config file hash is unchanged before and after.
 
 Then restart OpenCode and confirm the tool appears in the tool list of a
@@ -345,6 +356,23 @@ server that SIGTERMs itself about 0.1 s after `listen`, before plugins load. Use
 a long-lived `opencode serve --port N --hostname 127.0.0.1` and point the CLI at
 it with `opencode api get <route> --server <url>`; that is what the verify
 script does.
+
+**`opencode api ... --server <url>` fails with "requires a password".** In 2.4.1
+`opencode serve` always enforces Basic auth (`opencode:<password>`). With no
+password configured it generates a random one and prints it only to the server
+log, and the CLI then refuses every call with exit 1 and
+`Server at <url> requires a password; set OPENCODE_PASSWORD` (cause: 401). Set
+`OPENCODE_SERVER_PASSWORD` (serve side) and `OPENCODE_PASSWORD` (CLI side) to
+the same value, exactly as `docs/opencode-plugin-verify.sh` does in its isolated
+environment. This is why a bare `opencode api get /api/plugin --server <url>`
+looks like "the server never answered".
+
+**`GET /api/plugin` returns `data: []` although the plugin is loaded.** In 2.4.1
+this endpoint does not report config-declared local plugin directories, so it
+cannot prove readiness or plugin loading. Use the authenticated `/api/info`
+for readiness and the probe plugin's `ctx.tool.list()` for loading; both are
+what `docs/opencode-plugin-verify.sh` does (pinned by
+`opencode-plugin/tests/integration/serve-readiness.test.ts`).
 
 **Verify the exact tool id** with a probe plugin calling `ctx.tool.list()`; 2.4.1
 has no `/api/tool` route, so there is nothing to query over HTTP. Expect exactly

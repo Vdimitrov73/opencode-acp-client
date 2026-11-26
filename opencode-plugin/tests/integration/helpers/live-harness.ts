@@ -38,7 +38,9 @@ export const REPO_ROOT = resolve(
 export const PLUGIN_DIR = join(REPO_ROOT, "opencode-plugin");
 export const OPENCODE_BIN =
   process.env["OPENCODE_TEST_BIN"] ?? "/home/vlad/.opencode/bin/opencode";
-export const GLOBAL_CONFIG = "/home/vlad/.config/opencode/opencode.json";
+export const GLOBAL_CONFIG =
+  process.env["OPENCODE_TEST_GLOBAL_CONFIG"] ??
+  "/home/vlad/.config/opencode/opencode.json";
 export const TMP_ROOT = "/tmp/opencode";
 /** Fixed test server password: Basic auth `opencode:<password>`. */
 export const SERVER_PASSWORD = "w7-test-pw";
@@ -117,6 +119,9 @@ export function workspaceEnv(
     XDG_STATE_HOME: workspace.state,
     OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: "true",
     OPENCODE_SERVER_PASSWORD: SERVER_PASSWORD,
+    // The CLI prefers OPENCODE_PASSWORD; pin it too so an ambient value in the
+    // surrounding shell cannot leak a wrong credential into these tests.
+    OPENCODE_PASSWORD: SERVER_PASSWORD,
     PATH: `${dirname(OPENCODE_BIN)}:${process.env["PATH"] ?? ""}`,
     ...extra,
   };
@@ -127,6 +132,18 @@ export function authHeaders(): Record<string, string> {
   return {
     authorization: `Basic ${Buffer.from(`opencode:${SERVER_PASSWORD}`).toString("base64")}`,
   };
+}
+
+/**
+ * Removes every password variable so a child behaves as if no server password
+ * were configured anywhere (2.4.1 then generates a random one for `serve` and
+ * the CLI reports "requires a password"). Used to pin the auth contract.
+ */
+export function stripPasswords(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const copy = { ...env };
+  delete copy["OPENCODE_SERVER_PASSWORD"];
+  delete copy["OPENCODE_PASSWORD"];
+  return copy;
 }
 
 /** A stable per-process port range that cannot collide with 47000+pid. */
@@ -222,14 +239,17 @@ export async function startServe(
   workspace: Workspace,
   port: number,
   env: Readonly<Record<string, string>> = {},
+  options: { readonly password?: boolean } = {},
 ): Promise<ServeHandle> {
   const logPath = join(workspace.root, `serve-${port}.log`);
+  const fullEnv = workspaceEnv(workspace, env);
   const child = spawn(
     OPENCODE_BIN,
     ["serve", "--port", String(port), "--hostname", "127.0.0.1"],
     {
       cwd: workspace.project,
-      env: workspaceEnv(workspace, env),
+      env:
+        options.password === false ? stripPasswords(fullEnv) : fullEnv,
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
     },
