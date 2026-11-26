@@ -44,12 +44,20 @@ const AUTH_METHODS = [
 const CANNED_SESSION_ID = "sess-canned-1";
 const CANNED_UPDATED_AT = "2026-11-23T00:00:00.000Z";
 
+// `activity` scenario sentinels (research/security-testing.md section 3). The
+// thought marker must never reach any consumer payload; the canary must be
+// redacted. Tests assert their absence/redaction, not their presence, except in
+// FAKE_AGENT_EVENTS where they are a positive control that the scenario ran.
+const THOUGHT_MARKER = "thought-marker-7f3a9c";
+const CANARY_SECRET = "sk-testcanary1234567890abcdef";
+
 // Session ids the fake agent mints, in order: sess-fake-1, sess-fake-2, ...
 const sessions = new Map();
 let sessionCounter = 0;
 
 const PROMPT_SCENARIOS = new Set([
   "stream",
+  "activity",
   "permission",
   "fs",
   "fs-escape",
@@ -326,6 +334,247 @@ async function runStream(ctx, sessionId, cwd) {
   });
   await delay(5);
   await sendUpdate(ctx, sessionId, textChunk("msg-stream-1", " Done."));
+  return { stopReason: "end_turn" };
+}
+
+// The `activity` wire spec of research/security-testing.md section 3: every
+// activity-relevant variant in one turn, with a thought marker, a secret canary,
+// plan replacement, usage dedupe, a mid-stream permission and a notice pair.
+async function runActivity(ctx, sessionId, cwd, session) {
+  const toolPath = join(cwd, "src", "hello.ts");
+  const planEntries = (applyDone) => [
+    { content: "Inspect the project", status: "completed", priority: "high" },
+    {
+      content: "Apply the edit",
+      status: applyDone ? "completed" : "in_progress",
+      priority: "medium",
+    },
+    {
+      content: "Run tests",
+      status: applyDone ? "in_progress" : "pending",
+      priority: "low",
+    },
+  ];
+
+  let step = 0;
+
+  // The cancel tail is the only exit after a cancel: two late agent updates
+  // (d18b70b) right before the prompt result, then `cancelled`.
+  const cancelTail = async () => {
+    recordEvent("cancel_observed", { step });
+    if (hasScenario("late-updates")) {
+      await sendUpdate(ctx, sessionId, textChunk("msg-act-late", "late 1"));
+      await delay(50);
+      await sendUpdate(ctx, sessionId, textChunk("msg-act-late", "late 2"));
+      await delay(50);
+      recordEvent("late_updates_sent", { count: 2 });
+    }
+    return { stopReason: "cancelled" };
+  };
+
+  // Cancel checkpoint before every step (the spec's "before each delay").
+  const cancelled = async (nextStep) => {
+    if (nextStep > 1) await delay(5);
+    step = nextStep;
+    return session.cancelled;
+  };
+
+  const steps = [
+    async () => {
+      // 1. The marker text exercises thought exclusion at every consumer.
+      await sendUpdate(ctx, sessionId, {
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: `${THOUGHT_MARKER} internal reasoning never shown` },
+        messageId: "msg-act-thought-1",
+      });
+      recordEvent("activity_thought_sent", { marker: THOUGHT_MARKER });
+    },
+    async () => {
+      // 2. A second consecutive thought: the mapper and publisher collapse it.
+      await sendUpdate(ctx, sessionId, {
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: `${THOUGHT_MARKER} still internal` },
+        messageId: "msg-act-thought-2",
+      });
+    },
+    async () => {
+      // 3. Three deltas sharing one messageId: the publisher coalesces them.
+      for (const part of ["Activity ", "alpha ", "beta."]) {
+        await sendUpdate(ctx, sessionId, textChunk("msg-act-1", part));
+      }
+    },
+    async () => {
+      await sendUpdate(ctx, sessionId, {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-act-1",
+        title: "Edit src/hello.ts",
+        name: "edit",
+        kind: "edit",
+        status: "in_progress",
+        locations: [{ path: toolPath }],
+        rawInput: { path: toolPath },
+      });
+    },
+    async () => {
+      await sendUpdate(ctx, sessionId, {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-act-1",
+        status: "in_progress",
+        content: [
+          {
+            type: "diff",
+            path: toolPath,
+            oldText: "const value = 1;\n",
+            newText: "const value = 2;\nconst extra = 3;\n",
+          },
+        ],
+      });
+    },
+    async () => {
+      // 6. The canary rides in the tool content text: it must not reach a
+      // payload (no event maps tool content text) and the diff is the wire form.
+      await sendUpdate(ctx, sessionId, {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-act-1",
+        status: "completed",
+        content: [
+          { type: "content", content: { type: "text", text: `Updated ${CANARY_SECRET}` } },
+          {
+            type: "diff",
+            path: toolPath,
+            oldText: "const value = 2;\nconst extra = 3;\n",
+            newText: "const value = 2;\nconst extra = 4;\n",
+          },
+        ],
+        rawOutput: { ok: true },
+      });
+    },
+    async () => {
+      await sendUpdate(ctx, sessionId, {
+        sessionUpdate: "plan",
+        entries: planEntries(false),
+      });
+    },
+    async () => {
+      // 8. Structured plan replacement (same planId, new statuses).
+      await sendUpdate(ctx, sessionId, {
+        sessionUpdate: "plan_update",
+        plan: { type: "items", planId: "plan-act-1", entries: planEntries(true) },
+      });
+    },
+    async () => {
+      // 9. Markdown plan_update: no structured entries, so it maps to NO event
+      // and the marker in its content never leaves this process.
+      await sendUpdate(ctx, sessionId, {
+        sessionUpdate: "plan_update",
+        plan: {
+          type: "markdown",
+          planId: "plan-act-1",
+          content: `# Plan markdown ${THOUGHT_MARKER}`,
+        },
+      });
+    },
+    async () => {
+      // 10. Two usage updates back to back: the publisher keeps the last.
+      await sendUpdate(ctx, sessionId, {
+        sessionUpdate: "usage_update",
+        used: 1200,
+        size: 200000,
+        cost: { amount: 0.41, currency: "USD" },
+      });
+      await sendUpdate(ctx, sessionId, {
+        sessionUpdate: "usage_update",
+        used: 1234,
+        size: 200000,
+        cost: { amount: 0.42, currency: "USD" },
+      });
+    },
+    async () => {
+      // 11. Mid-stream approval request, answered by the host (informational
+      // in the activity stream; the OpenCode bridge is the approval path).
+      const request = ctx.client.request(methods.client.session.requestPermission, {
+        sessionId,
+        toolCall: {
+          toolCallId: "tc-act-2",
+          title: "Execute: npm test",
+          kind: "execute",
+          status: "pending",
+        },
+        options: [
+          { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+          {
+            optionId: "allow_always",
+            name: "Allow for remainder of this session",
+            kind: "allow_always",
+          },
+          { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      request.catch(() => undefined);
+
+      let outcome;
+      try {
+        outcome = (await request).outcome;
+      } catch (error) {
+        recordEvent("permission_error", describeError(error));
+        outcome = { outcome: "cancelled" };
+      }
+      recordEvent("permission_outcome", {
+        outcome: outcome.outcome,
+        optionId: outcome.optionId ?? null,
+      });
+
+      if (session.cancelled) return cancelTail();
+      const denied =
+        outcome.outcome === "cancelled" ||
+        typeof outcome.optionId !== "string" ||
+        !outcome.optionId.startsWith("allow");
+      if (denied) {
+        await sendUpdate(ctx, sessionId, textChunk("msg-act-1", "Permission denied."));
+        return { stopReason: "refusal" };
+      }
+      return undefined;
+    },
+    async () => {
+      // 12. The approved execute tool call.
+      await sendUpdate(ctx, sessionId, {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-act-2",
+        title: "Execute: npm test",
+        name: "bash",
+        kind: "execute",
+        status: "in_progress",
+      });
+      await sendUpdate(ctx, sessionId, {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-act-2",
+        status: "completed",
+      });
+    },
+    async () => {
+      // 13. Warning carries the canary (redacted downstream); info maps to none.
+      await sendUpdate(ctx, sessionId, {
+        sessionUpdate: "notice",
+        severity: "warning",
+        title: "Disk almost full",
+        description: `token=${CANARY_SECRET}`,
+      });
+      await sendUpdate(ctx, sessionId, {
+        sessionUpdate: "notice",
+        severity: "info",
+        title: "FYI",
+      });
+    },
+    async () => {
+      await sendUpdate(ctx, sessionId, textChunk("msg-act-1", " Done."));
+    },
+  ];
+
+  for (let index = 0; index < steps.length; index += 1) {
+    if (await cancelled(index + 1)) return cancelTail();
+    const outcome = await steps[index]();
+    if (outcome !== undefined) return outcome;
+  }
   return { stopReason: "end_turn" };
 }
 
@@ -733,6 +982,8 @@ handleRequest(methods.agent.session.prompt, async (ctx) => {
   switch (promptScenario) {
     case "stream":
       return runStream(ctx, sessionId, cwd);
+    case "activity":
+      return runActivity(ctx, sessionId, cwd, session);
     case "permission":
       return runPermission(ctx, sessionId, session);
     case "fs":
