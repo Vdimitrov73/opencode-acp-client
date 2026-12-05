@@ -1,6 +1,8 @@
 /**
- * Real OpenCode v2.4.1 loading proof for the dual server + TUI plugin (w7,
- * architecture.md rev 2 section 2.6; research/tui-api.md (f) and (h)).
+ * Real OpenCode loading proof for the dual server + TUI plugin (w7,
+ * architecture.md rev 2 section 2.6; research/tui-api.md (f) and (h)). The
+ * asserted server version is read from the installed binary (`--version`), so
+ * the suite follows the host's in-place updates instead of pinning one release.
  *
  * Two throwaway projects are booted with full env isolation:
  * - healthy: the plugin package, the server driver probe and the observation
@@ -32,6 +34,7 @@ import { OpenCode } from "@opencode/client/promise";
 import { VIBE_ACTIVITY_RPC_ID } from "../../src/rpc.js";
 import {
   authHeaders,
+  binaryVersion,
   createWorkspace,
   GLOBAL_CONFIG,
   md5Of,
@@ -170,11 +173,14 @@ function lastSnapshots(scenario: Scenario): string[] {
 let healthy: Scenario;
 let broken: Scenario;
 let globalConfigBefore = "";
+/** Version of the binary the suite is actually driving (host updates in place). */
+let hostVersion = "";
 /** Every serve started here, so a failed boot cannot leak a listener. */
 const startedServes: ServeHandle[] = [];
 
 beforeAll(async () => {
   globalConfigBefore = md5Of(GLOBAL_CONFIG);
+  hostVersion = binaryVersion();
   healthy = await bootScenario({ name: "loading-activity", offset: 0 });
   broken = await bootScenario({
     name: "loading-activity-broken-tui",
@@ -194,13 +200,13 @@ afterAll(async () => {
   }
 }, 120_000);
 
-describe("dual server + TUI entry loading (real opencode v2.4.1)", () => {
+describe("dual server + TUI entry loading (installed opencode)", () => {
   it("loads the TUI entry, panel claim, /vibe-activity slash and exact tool id", async () => {
     const entries = tuiEntries(healthy);
     expect(entries.some((entry) => entry.ev === "tui-probe-setup")).toBe(true);
 
     const info = entries.find((entry) => entry.ev === "server-info");
-    expect(info?.["ok"]).toMatchObject({ version: "2.4.1" });
+    expect(info?.["ok"]).toMatchObject({ version: hostVersion });
 
     // Real RPC round trip from the TUI runtime against the real server.
     const handshake = entries.find((entry) => entry.ev === "handshake");
@@ -248,7 +254,13 @@ describe("dual server + TUI entry loading (real opencode v2.4.1)", () => {
     expect(matches).toEqual([TOOL_ID]);
     expect(ids.some((id) => id.endsWith(`_${TOOL_ID}`) && id !== TOOL_ID)).toBe(false);
 
-    expect(md5Of(GLOBAL_CONFIG)).toBe(globalConfigBefore);
+    // A live OpenCode session on the same host can rewrite this file on its
+    // own; the fingerprint in the message makes that distinguishable from a
+    // leak in these isolated runs.
+    expect(
+      md5Of(GLOBAL_CONFIG),
+      `${GLOBAL_CONFIG} changed while this file ran (external writer?)`,
+    ).toBe(globalConfigBefore);
   }, 60_000);
 
   it("isolates a throwing TUI entry while the server entry, tool and RPC stay alive", () => {
@@ -271,13 +283,19 @@ describe("dual server + TUI entry loading (real opencode v2.4.1)", () => {
     expect(entries.some((entry) => entry.ev === "tui-probe-setup")).toBe(true);
     expect(
       entries.find((entry) => entry.ev === "server-info")?.["ok"],
-    ).toMatchObject({ version: "2.4.1" });
+    ).toMatchObject({ version: hostVersion });
     expect(
       entries.find((entry) => entry.ev === "handshake")?.["ok"],
     ).toMatchObject({ ok: true, plugin: PANEL_NAME });
     // The broken entry registered no command of its own.
     expect(entries.find((entry) => entry.ev === "commands")?.["ours"]).toEqual([]);
 
-    expect(md5Of(GLOBAL_CONFIG)).toBe(globalConfigBefore);
+    // A live OpenCode session on the same host can rewrite this file on its
+    // own; the fingerprint in the message makes that distinguishable from a
+    // leak in these isolated runs.
+    expect(
+      md5Of(GLOBAL_CONFIG),
+      `${GLOBAL_CONFIG} changed while this file ran (external writer?)`,
+    ).toBe(globalConfigBefore);
   }, 60_000);
 });

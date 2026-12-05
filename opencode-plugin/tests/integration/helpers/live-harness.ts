@@ -151,6 +151,26 @@ export function workspacePort(offset: number): number {
   return 50_000 + (process.pid % 400) + offset * 500;
 }
 
+/**
+ * The version the installed binary reports.
+ *
+ * The host updates the binary in place (2.4.1 -> 2.4.5 on 2026-12-05), so the
+ * live suites assert the runtime they actually exercised instead of a literal
+ * pin, which would turn a host update into a false failure. The documented
+ * target stays OpenCode v2.4.1 (docs/vibe-live-activity.md).
+ */
+export function binaryVersion(): string {
+  const result = spawnSync(OPENCODE_BIN, ["--version"], { encoding: "utf8" });
+  if (result.status !== 0) {
+    throw new Error(`opencode --version failed: ${result.stderr}`);
+  }
+  const match = /^opencode v(\S+)$/.exec(result.stdout.trim());
+  if (match === null || match[1] === undefined) {
+    throw new Error(`unexpected opencode --version output: ${result.stdout}`);
+  }
+  return match[1];
+}
+
 export function runCommand(
   command: string,
   args: readonly string[],

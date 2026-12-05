@@ -38,6 +38,8 @@ const PLUGIN_DIR = join(REPO_ROOT, "opencode-plugin");
 const FAKE_AGENT = join(REPO_ROOT, "tests", "fake-agent", "fake-agent.mjs");
 const OPENCODE_BIN = "/home/vlad/.opencode/bin/opencode";
 const GLOBAL_CONFIG = "/home/vlad/.config/opencode/opencode.json";
+/** Pinned Basic-auth password for the private `serve` used by this suite. */
+const SERVER_PASSWORD = "w7-loading-pw";
 const T = join("/tmp/opencode", `loadtest-${process.pid}`);
 
 const PROJECT = join(T, "proj");
@@ -56,6 +58,10 @@ const env: NodeJS.ProcessEnv = {
   XDG_CACHE_HOME: CACHE,
   XDG_STATE_HOME: STATE,
   PROBE_LOG,
+  // `serve` always requires Basic auth; without a pinned password the CLI
+  // reports "requires a password" and every --server call exits 1.
+  OPENCODE_SERVER_PASSWORD: SERVER_PASSWORD,
+  OPENCODE_PASSWORD: SERVER_PASSWORD,
   PATH: `/home/vlad/.opencode/bin:${process.env.PATH ?? ""}`,
 };
 
@@ -290,7 +296,14 @@ describe("installed OpenCode loads the plugin (non-billable)", () => {
     async () => {
       const version = await run(OPENCODE_BIN, ["--version"]);
       expect(version.code).toBe(0);
-      expect(version.stdout.trim()).toMatch(/^opencode v2\.4\.1$/);
+      // The host updates the binary in place (2.4.1 -> 2.4.5 on 2026-12-05).
+      // Assert the documented target as a floor so the check survives that.
+      const reported = /^opencode v(\d+)\.(\d+)\.(\d+)$/.exec(version.stdout.trim());
+      if (reported === null) {
+        throw new Error(`unexpected opencode --version output: ${version.stdout}`);
+      }
+      expect(Number(reported[1])).toBe(2);
+      expect(Number(reported[2]) * 1_000 + Number(reported[3])).toBeGreaterThanOrEqual(4_001);
 
       const paths = await run(OPENCODE_BIN, ["debug", "paths"]);
       expect(paths.code).toBe(0);
@@ -298,7 +311,9 @@ describe("installed OpenCode loads the plugin (non-billable)", () => {
       expect(paths.stdout).toContain(`db         ${join(T, "opencode.db")}`);
       expect(paths.stdout).toContain(`data       ${join(DATA, "opencode")}`);
 
-      const debugConfig = await run(OPENCODE_BIN, ["debug", "config"]);
+      // --standalone keeps this private: without it 2.4.5 starts (and can
+      // collide with) the managed background service.
+      const debugConfig = await run(OPENCODE_BIN, ["--standalone", "debug", "config"]);
       expect(debugConfig.code).toBe(0);
       const sources = JSON.parse(debugConfig.stdout) as Array<Record<string, unknown>>;
       const projectDoc = sources.find(

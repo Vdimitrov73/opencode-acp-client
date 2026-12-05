@@ -18,10 +18,10 @@
  *    neither prove readiness nor prove plugin loading (research/tui-api.md
  *    (f) step 3). It is not used for either anymore.
  *
- * The corrected readiness check is GET /api/info (verified here to answer
- * `{version: "2.4.1", ...}` on the exact installed runtime) with the password
- * supplied, and plugin loading is proven by the probe plugin's
- * ctx.tool.list() (loading-activity.test.ts).
+ * The corrected readiness check is GET /api/info (verified here to answer the
+ * version `--version` reports - 2.4.1 when the contract was pinned, 2.4.5 on
+ * the current host - with the password supplied), and plugin loading is proven
+ * by the probe plugin's ctx.tool.list() (loading-activity.test.ts).
  *
  * No model prompt is sent; all servers are stopped and their ports asserted
  * closed; the global config md5 is asserted unchanged.
@@ -36,6 +36,7 @@ import { OpenCode } from "@opencode/client/promise";
 
 import {
   authHeaders,
+  binaryVersion,
   createWorkspace,
   GLOBAL_CONFIG,
   md5Of,
@@ -141,7 +142,7 @@ afterAll(async () => {
   if (workspace !== undefined) removeWorkspace(workspace);
 }, 60_000);
 
-describe("opencode serve 2.4.1 auth and readiness contract", () => {
+describe("opencode serve auth and readiness contract (pinned on 2.4.1)", () => {
   it("enforces Basic auth on every route when no password is configured", async () => {
     const plugin = await rawGet(openServer.url, "/api/plugin");
     expect(plugin.status).toBe(401);
@@ -165,7 +166,9 @@ describe("opencode serve 2.4.1 auth and readiness contract", () => {
     const response = await rawGet(authedServer.url, "/api/info", authHeaders());
     expect(response.status).toBe(200);
     const body = (await response.json()) as { version?: string };
-    expect(body.version).toBe("2.4.1");
+    // The host updates the binary in place; the runtime answering here is the
+    // one `--version` reports, which is what a readiness check must compare.
+    expect(body.version).toBe(binaryVersion());
   });
 
   it("lets the CLI read /api/info with OPENCODE_SERVER_PASSWORD set", async () => {
@@ -175,7 +178,7 @@ describe("opencode serve 2.4.1 auth and readiness contract", () => {
       { cwd: workspace.project, env: workspaceEnv(workspace), timeoutMs: 30_000 },
     );
     expect(result.code).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({ version: "2.4.1" });
+    expect(JSON.parse(result.stdout)).toMatchObject({ version: binaryVersion() });
   });
 
   it("answers /api/plugin with an empty list before the location boot (not proof of loading)", async () => {
