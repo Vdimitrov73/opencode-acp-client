@@ -4,19 +4,31 @@
  *
  * Rules:
  * - assistant text is coalesced over a 50-100 ms window (default 75 ms) with an
- *   unref'd trailing flush;
+ *   unref'd trailing flush; the deltas accumulate as an array and are joined
+ *   once at flush (plan 20261206-plugin-perf-followups F5), so merging is
+ *   linear in the number of chunks instead of quadratic;
  * - usage updates are last-wins inside the same window;
+ * - consecutive `tool_updated` events of the same (invocationId, toolCallId)
+ *   are last-wins inside the same window (F4b); a different toolCallId is a
+ *   separate FIFO entry, so the panel still sees every call's progress;
  * - consecutive identical `reasoning_activity` markers collapse;
- * - lifecycle, tool, permission, assistant_completed and error/warning events
- *   are immediate and FLUSH the pending window first, so the final assistant
- *   text always precedes a terminal event;
+ * - lifecycle, tool start/completion/failure, permission, assistant_completed
+ *   and error/warning events are immediate and FLUSH the pending window first,
+ *   so buffered text, usage and tool progress always precede them;
+ * - the merged assistant delta is re-redacted on the FULL merged text and only
+ *   then re-capped to the wire `MAX_TEXT` (F3): capping first could split a
+ *   secret across the cut, and an uncapped delta would be rejected by the host;
  * - one global FIFO queue preserves cross-invocation call order for buffered
  *   groups; only adjacent text of the same invocation merges;
  * - `emit` rejections are caught and reported, never propagated: a schema
  *   rejection on the bus cannot break the tool call.
  */
 
-import { sanitizeActivityText } from "./sanitize.js";
+import {
+  LAYER2_CAPS,
+  sanitizeActivityText,
+  truncateSurrogateSafe,
+} from "./sanitize.js";
 import type { WireActivityEvent } from "./store.js";
 import { nodeTimers, type Timers } from "../timers.js";
 
@@ -43,7 +55,8 @@ interface PendingText {
   kind: "text";
   /** Latest wire event of the group; carries the last store-assigned seq. */
   event: WireActivityEvent & { readonly delta: string };
-  text: string;
+  /** Raw deltas in arrival order; joined once at flush. */
+  readonly chunks: string[];
 }
 
 interface PendingUsage {
@@ -51,26 +64,38 @@ interface PendingUsage {
   event: WireActivityEvent & { readonly type: "usage_updated" };
 }
 
-type PendingItem = PendingText | PendingUsage;
+interface PendingTool {
+  kind: "tool";
+  /** Group key: only consecutive updates of this call merge. */
+  readonly toolCallId: string;
+  /** Latest payload of the group; earlier ones are dropped (last-wins). */
+  event: WireActivityEvent & { readonly type: "tool_updated" };
+}
+
+type PendingItem = PendingText | PendingUsage | PendingTool;
 
 /**
- * Re-redacts the merged text of a coalesced group (P07 finding F1). Each delta
- * was sanitized on its own at store append, so a secret split across two chunks
- * ("sk-" + "abcdefgh12") is only visible in the concatenation.
+ * The one event a buffered group contributes to the broadcast (P07 finding F1
+ * and follow-up F3).
  *
- * The cap is passed as the current length on purpose: only redaction is needed
- * here, and the merged-delta `MAX_TEXT` cap is a separate recorded follow-up
- * (F3), so this pass must never truncate.
+ * Order is security-critical: each delta was sanitized on its own at store
+ * append, so a secret split across two chunks ("sk-" + "abcdefgh12") is only
+ * visible in the concatenation. The FULL merged text is therefore redacted
+ * first; only the redacted result is capped, because a cap applied first could
+ * put the cut in the middle of the secret and leave both halves in the output.
  */
-function withRedactedText(item: PendingItem): WireActivityEvent {
+function flushEvent(item: PendingItem): WireActivityEvent {
   if (item.kind !== "text") return item.event;
-  const delta = sanitizeActivityText(item.text, item.text.length);
-  if (delta === item.text) return item.event;
-  const merged: WireActivityEvent & { readonly delta: string } = {
+  const merged =
+    item.chunks.length === 1 ? (item.chunks[0] ?? "") : item.chunks.join("");
+  const redacted = sanitizeActivityText(merged, merged.length);
+  const delta = truncateSurrogateSafe(redacted, LAYER2_CAPS.text);
+  if (delta === item.event.delta) return item.event;
+  const capped: WireActivityEvent & { readonly delta: string } = {
     ...item.event,
     delta,
   };
-  return merged;
+  return capped;
 }
 
 export class ActivityPublisher {
@@ -100,6 +125,9 @@ export class ActivityPublisher {
       case "assistant_chunk":
         this.bufferText(event);
         return;
+      case "tool_updated":
+        this.bufferTool(event);
+        return;
       case "usage_updated":
         this.bufferUsage(event);
         return;
@@ -111,7 +139,8 @@ export class ActivityPublisher {
         return;
       }
       default: {
-        // Immediate: buffered text/usage of every invocation goes first.
+        // Immediate: buffered text/usage/tool groups of every invocation go
+        // first, so buffered tool progress stays ahead of a terminal event.
         this.flush();
         if (TERMINAL_TYPES.has(event.type)) {
           this.reasoning.delete(event.invocationId);
@@ -129,7 +158,7 @@ export class ActivityPublisher {
       const items = this.pending.get(invocationId);
       this.pending.delete(invocationId);
       if (items === undefined) continue;
-      for (const item of items) this.emit(withRedactedText(item));
+      for (const item of items) this.emit(flushEvent(item));
     }
   }
 
@@ -150,10 +179,28 @@ export class ActivityPublisher {
     const items = this.pendingFor(event.invocationId);
     const last = items[items.length - 1];
     if (last !== undefined && last.kind === "text") {
-      last.text += event.delta;
-      last.event = { ...event, delta: last.text };
+      last.chunks.push(event.delta);
+      last.event = event;
     } else {
-      items.push({ kind: "text", event, text: event.delta });
+      items.push({ kind: "text", event, chunks: [event.delta] });
+    }
+    this.schedule();
+  }
+
+  private bufferTool(
+    event: WireActivityEvent & { readonly type: "tool_updated" },
+  ): void {
+    const items = this.pendingFor(event.invocationId);
+    const last = items[items.length - 1];
+    if (
+      last !== undefined &&
+      last.kind === "tool" &&
+      last.toolCallId === event.toolCallId
+    ) {
+      // Same call, still inside the window: only the newest payload matters.
+      last.event = event;
+    } else {
+      items.push({ kind: "tool", toolCallId: event.toolCallId, event });
     }
     this.schedule();
   }

@@ -5,6 +5,11 @@ import {
 } from "../../src/activity/publisher.js";
 import { REDACTED } from "../../src/activity/sanitize.js";
 import type { WireActivityEvent } from "../../src/activity/store.js";
+import {
+  VIBE_ACTIVITY_EVENT_NAME,
+  VIBE_ACTIVITY_EVENT_TYPES,
+  VIBE_ACTIVITY_RPC,
+} from "../../src/rpc.js";
 import { createManualTimers } from "../helpers/manual-timers.js";
 import { chunk, wire } from "../helpers/activity-wire.js";
 
@@ -348,8 +353,9 @@ describe("ActivityPublisher: lifecycle", () => {
  * Failure mode covered: each delta is sanitized on its own at store append, so
  * "sk-" and "abcdefgh12" both pass while their concatenation is a key; without
  * a redaction pass over the merged delta at flush the broadcast carries the
- * reassembled secret. The merged delta is re-redacted, not re-capped: the
- * MAX_TEXT oversize case is a separate recorded follow-up (F3).
+ * reassembled secret. The redaction runs on the full merged text before the
+ * MAX_TEXT cap (plan 20261206-plugin-perf-followups, F3); the cap cases live in
+ * the "join-at-flush and merged-delta cap" suite below.
  */
 describe("ActivityPublisher: cross-chunk reassembly redaction", () => {
   /**
@@ -403,15 +409,229 @@ describe("ActivityPublisher: cross-chunk reassembly redaction", () => {
     expect((emitted[0] as { readonly delta: string }).delta).toBe("hello world");
   });
 
-  it("does not re-cap the merged delta (F3 stays a recorded follow-up)", () => {
+});
+
+/**
+ * F4b (plan 20261206-plugin-perf-followups): consecutive `tool_updated` events
+ * of ONE tool call are last-wins inside the coalesce window.
+ *
+ * Failure modes covered: without the group the host validates and broadcasts
+ * every cumulative diff of a long-running call, and a merge keyed on
+ * `toolCallId` alone (ignoring adjacency) would swallow or reorder another
+ * call's progress.
+ */
+describe("ActivityPublisher: tool_updated coalescing", () => {
+  function toolUpdated(
+    seq: number,
+    toolCallId: string,
+    updates: { readonly status?: string; readonly title?: string } = {},
+    invocationId = "inv_1",
+  ): WireActivityEvent {
+    const event = {
+      invocationId,
+      at: 1,
+      type: "tool_updated" as const,
+      toolCallId,
+      ...updates,
+    };
+    return wire(event, seq) as WireActivityEvent;
+  }
+
+  it("emits ONE event with the last payload for repeated updates of one call", () => {
+    const { publisher, manual, emitted } = createPublisher();
+    publisher.publish(toolUpdated(1, "tc_1", { status: "pending", title: "Read" }));
+    publisher.publish(toolUpdated(2, "tc_1", { status: "in_progress" }));
+    publisher.publish(toolUpdated(3, "tc_1", { status: "completed" }));
+
+    expect(emitted).toEqual([]);
+    expect(manual.delays()).toEqual([DEFAULT_COALESCE_MS]);
+    manual.fireDelay(DEFAULT_COALESCE_MS);
+
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]).toMatchObject({
+      type: "tool_updated",
+      toolCallId: "tc_1",
+      status: "completed",
+      seq: 3,
+    });
+  });
+
+  it("keeps interleaved toolCallIds as separate FIFO entries", () => {
+    const { publisher, manual, emitted } = createPublisher();
+    publisher.publish(toolUpdated(1, "tc_1", { title: "Read" }));
+    publisher.publish(toolUpdated(2, "tc_2", { title: "Edit" }));
+    publisher.publish(toolUpdated(3, "tc_1", { status: "completed" }));
+    manual.fireDelay(DEFAULT_COALESCE_MS);
+
+    expect(emitted.map((event) => toolCallIdOf(event))).toEqual(["tc_1", "tc_2", "tc_1"]);
+    expect(emitted.map((event) => event.seq)).toEqual([1, 2, 3]);
+  });
+
+  it("keeps buffered text and tool updates in arrival order", () => {
+    const { publisher, manual, emitted } = createPublisher();
+    publisher.publish(chunk("thinking", 1));
+    publisher.publish(toolUpdated(2, "tc_1", { status: "in_progress" }));
+    publisher.publish(chunk("more", 3));
+    manual.fireDelay(DEFAULT_COALESCE_MS);
+
+    expect(emitted.map((event) => event.type)).toEqual([
+      "assistant_chunk",
+      "tool_updated",
+      "assistant_chunk",
+    ]);
+    expect(emitted.map((event) => event.seq)).toEqual([1, 2, 3]);
+  });
+
+  it("flushes buffered tool updates ahead of a following terminal event", () => {
+    const { publisher, manual, emitted } = createPublisher();
+    publisher.publish(toolUpdated(1, "tc_1", { status: "in_progress" }));
+    publisher.publish(completed(2));
+
+    expect(emitted.map((event) => event.type)).toEqual(["tool_updated", "completed"]);
+    expect(emitted.map((event) => event.seq)).toEqual([1, 2]);
+    expect(manual.pendingCount()).toBe(0);
+  });
+});
+
+function toolCallIdOf(event: WireActivityEvent): string {
+  const value = (event as { readonly toolCallId?: unknown }).toolCallId;
+  if (typeof value !== "string") throw new Error(`no toolCallId on ${event.type}`);
+  return value;
+}
+
+/**
+ * F5 (join-at-flush) and F3 (merged-delta cap), plan 20261206-plugin-perf-followups.
+ *
+ * Failure modes covered: the old per-chunk merge (`last.text += delta` plus a
+ * rebuilt event) was quadratic in the window size, and the merged delta was
+ * never re-capped, so a long window produced a delta above the wire `MAX_TEXT`
+ * (4000) that the host rejects and drops. The redaction pass must run on the
+ * FULL merged text first: a cap applied before it could cut a secret in half
+ * and broadcast the halves.
+ */
+describe("ActivityPublisher: join-at-flush and merged-delta cap", () => {
+  /** Layer-2/wire truncation marker, kept literal so the pin is explicit. */
+  const TRUNCATION_MARKER = "\n[truncated]";
+  const MAX_TEXT = 4_000;
+  const CAPPED_BODY = MAX_TEXT - TRUNCATION_MARKER.length;
+
+  it("emits the exact concatenation of the window once", () => {
+    const parts = ["alpha ".repeat(200), "beta ".repeat(200), "gamma"];
+    const { publisher, manual, emitted } = createPublisher();
+    parts.forEach((part, index) => publisher.publish(chunk(part, index + 1)));
+    manual.fireDelay(DEFAULT_COALESCE_MS);
+
+    expect(emitted).toHaveLength(1);
+    expect((emitted[0] as { readonly delta: string }).delta).toBe(parts.join(""));
+  });
+
+  it("caps a merged delta over 4000 at exactly 4000 with the marker", () => {
     const { publisher, manual, emitted } = createPublisher();
     publisher.publish(chunk("x".repeat(3_000), 1));
     publisher.publish(chunk("y".repeat(3_000), 2));
     manual.fireDelay(DEFAULT_COALESCE_MS);
 
     expect(emitted).toHaveLength(1);
-    expect((emitted[0] as { readonly delta: string }).delta).toBe(
-      `${"x".repeat(3_000)}${"y".repeat(3_000)}`,
+    const delta = (emitted[0] as { readonly delta: string }).delta;
+    expect(delta).toHaveLength(MAX_TEXT);
+    expect(delta).toBe(
+      `${"x".repeat(3_000)}${"y".repeat(CAPPED_BODY - 3_000)}${TRUNCATION_MARKER}`,
     );
+  });
+
+  it("never splits a surrogate pair at the cap point", () => {
+    // The cap body ends between the two halves of U+1F600 (a 2-unit char).
+    // "q" filler: "a" repeats would trip the long-hex rule instead.
+    const head = `${"q".repeat(CAPPED_BODY - 1)}\u{1F600}`;
+    const { publisher, manual, emitted } = createPublisher();
+    publisher.publish(chunk(head, 1));
+    publisher.publish(chunk("z".repeat(100), 2));
+    manual.fireDelay(DEFAULT_COALESCE_MS);
+
+    expect(emitted).toHaveLength(1);
+    const delta = (emitted[0] as { readonly delta: string }).delta;
+    expect(delta).toBe(`${"q".repeat(CAPPED_BODY - 1)}${TRUNCATION_MARKER}`);
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/u.test(delta)).toBe(false);
+  });
+
+  it("redacts the full merged text before capping it", () => {
+    // The secret straddles two chunks and sits inside the first 4000 chars, so
+    // it reaches the emitted delta; the cap must see the redacted text. The
+    // spaces keep the word boundary the "sk-" rule needs and stop the trailing
+    // filler from being swallowed by the same token.
+    const secret = "sk-abcdefgh12";
+    const prefix = `${"q".repeat(1_000)} `;
+    const { publisher, manual, emitted } = createPublisher();
+    publisher.publish(chunk(`${prefix}${secret.slice(0, 3)}`, 1));
+    publisher.publish(chunk(`${secret.slice(3)} ${"z".repeat(5_000)}`, 2));
+    manual.fireDelay(DEFAULT_COALESCE_MS);
+
+    expect(emitted).toHaveLength(1);
+    const delta = (emitted[0] as { readonly delta: string }).delta;
+    const body = `${prefix}${REDACTED} `;
+    expect(delta).toHaveLength(MAX_TEXT);
+    expect(delta).not.toContain(secret);
+    expect(delta).not.toContain(secret.slice(3));
+    expect(delta).toBe(
+      `${body}${"z".repeat(CAPPED_BODY - body.length)}${TRUNCATION_MARKER}`,
+    );
+  });
+
+  it("leaks no key fragment when the cap lands inside a split secret", () => {
+    // The cap body ends three characters into the token. A cap applied BEFORE
+    // redaction would emit a bare "sk-" prefix; redact-then-cap emits only the
+    // start of the redaction marker.
+    const { publisher, manual, emitted } = createPublisher();
+    const prefix = `${"q".repeat(CAPPED_BODY - 4)} `;
+    publisher.publish(chunk(`${prefix}sk-`, 1));
+    publisher.publish(chunk(`abcdefgh12 ${"z".repeat(500)}`, 2));
+    manual.fireDelay(DEFAULT_COALESCE_MS);
+
+    expect(emitted).toHaveLength(1);
+    const delta = (emitted[0] as { readonly delta: string }).delta;
+    expect(delta).toHaveLength(MAX_TEXT);
+    expect(delta).not.toContain("sk-");
+    expect(delta).not.toContain("abcdefgh12");
+    expect(delta).toBe(`${prefix}${REDACTED.slice(0, 3)}${TRUNCATION_MARKER}`);
+  });
+});
+
+/**
+ * F4a: hottest-first `oneOf` order in the shared RPC schema.
+ *
+ * Failure mode covered: `EVENT_VARIANTS` is the per-emit `oneOf` the host
+ * validates, so a variant matched early costs every emit; `assistant_chunk`,
+ * `tool_updated` and `usage_updated` must come first while every other variant
+ * keeps its locked relative order.
+ *
+ * The pin lives here because rpc.test.ts is the UNCHANGED behavioral contract of
+ * the wire schema (it compares type sets, so a pure reorder passes it); the
+ * "reordering only, byte-identical variant objects" property itself is asserted
+ * from the git diff of src/rpc.ts in the task gate.
+ */
+describe("RPC variant order", () => {
+  const HOT: readonly string[] = ["assistant_chunk", "tool_updated", "usage_updated"];
+  const hotTypes = new Set<string>(HOT);
+
+  interface OrderedVariant {
+    readonly properties?: Readonly<
+      Record<string, { readonly enum?: readonly unknown[] }>
+    >;
+  }
+
+  it("lists the three hottest variants first and the rest in their locked order", () => {
+    const definition = VIBE_ACTIVITY_RPC as unknown as {
+      readonly events: Readonly<
+        Record<string, { readonly schema: { readonly oneOf: readonly OrderedVariant[] } }>
+      >;
+    };
+    const oneOf = definition.events[VIBE_ACTIVITY_EVENT_NAME]?.schema.oneOf ?? [];
+    const declared = oneOf.map((variant) => variant.properties?.["type"]?.enum?.[0]);
+
+    expect(oneOf).toHaveLength(VIBE_ACTIVITY_EVENT_TYPES.length);
+    expect(declared).toEqual([
+      ...HOT,
+      ...VIBE_ACTIVITY_EVENT_TYPES.filter((type) => !hotTypes.has(type)),
+    ]);
   });
 });

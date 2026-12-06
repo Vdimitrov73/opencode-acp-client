@@ -159,6 +159,43 @@ const PERMISSION_REQUIRED = [
 const EVENT_VARIANTS = [
   {
     type: "object",
+    properties: {
+      ...BASE_PROPERTIES,
+      type: { type: "string", enum: ["assistant_chunk"] },
+      delta: { type: "string", maxLength: MAX_TEXT },
+    },
+    required: [...BASE_REQUIRED, "delta"],
+    additionalProperties: false,
+  },
+  {
+    type: "object",
+    properties: {
+      ...BASE_PROPERTIES,
+      type: { type: "string", enum: ["tool_updated"] },
+      toolCallId: { type: "string", maxLength: MAX_TITLE },
+      status: { type: "string", enum: TOOL_STATUS },
+      title: { type: "string", maxLength: MAX_TITLE },
+      kind: { type: "string", maxLength: MAX_TITLE },
+      path: { type: "string", maxLength: MAX_PATH },
+      diff: TOOL_DIFF,
+    },
+    required: [...BASE_REQUIRED, "toolCallId"],
+    additionalProperties: false,
+  },
+  {
+    type: "object",
+    properties: {
+      ...BASE_PROPERTIES,
+      type: { type: "string", enum: ["usage_updated"] },
+      contextUsed: { type: "number", minimum: 0 },
+      contextSize: { type: "number", minimum: 0 },
+      cost: { anyOf: [COST, { type: "null" }] },
+    },
+    required: [...BASE_REQUIRED, "contextUsed", "contextSize", "cost"],
+    additionalProperties: false,
+  },
+  {
+    type: "object",
     properties: { ...BASE_PROPERTIES, type: { type: "string", enum: ["invocation_started"] } },
     required: BASE_REQUIRED,
     additionalProperties: false,
@@ -243,16 +280,6 @@ const EVENT_VARIANTS = [
     type: "object",
     properties: {
       ...BASE_PROPERTIES,
-      type: { type: "string", enum: ["assistant_chunk"] },
-      delta: { type: "string", maxLength: MAX_TEXT },
-    },
-    required: [...BASE_REQUIRED, "delta"],
-    additionalProperties: false,
-  },
-  {
-    type: "object",
-    properties: {
-      ...BASE_PROPERTIES,
       type: { type: "string", enum: ["assistant_completed"] },
       text: { type: "string", maxLength: MAX_TEXT },
     },
@@ -295,21 +322,6 @@ const EVENT_VARIANTS = [
       status: { type: "string", enum: TOOL_STATUS },
     },
     required: [...BASE_REQUIRED, "toolCallId", "title", "kind", "status"],
-    additionalProperties: false,
-  },
-  {
-    type: "object",
-    properties: {
-      ...BASE_PROPERTIES,
-      type: { type: "string", enum: ["tool_updated"] },
-      toolCallId: { type: "string", maxLength: MAX_TITLE },
-      status: { type: "string", enum: TOOL_STATUS },
-      title: { type: "string", maxLength: MAX_TITLE },
-      kind: { type: "string", maxLength: MAX_TITLE },
-      path: { type: "string", maxLength: MAX_PATH },
-      diff: TOOL_DIFF,
-    },
-    required: [...BASE_REQUIRED, "toolCallId"],
     additionalProperties: false,
   },
   {
@@ -371,18 +383,6 @@ const EVENT_VARIANTS = [
       type: { type: "string", enum: ["permission_timed_out"] },
     },
     required: [...BASE_REQUIRED, ...PERMISSION_REQUIRED],
-    additionalProperties: false,
-  },
-  {
-    type: "object",
-    properties: {
-      ...BASE_PROPERTIES,
-      type: { type: "string", enum: ["usage_updated"] },
-      contextUsed: { type: "number", minimum: 0 },
-      contextSize: { type: "number", minimum: 0 },
-      cost: { anyOf: [COST, { type: "null" }] },
-    },
-    required: [...BASE_REQUIRED, "contextUsed", "contextSize", "cost"],
     additionalProperties: false,
   },
   {
