@@ -15,6 +15,13 @@
  * This module only reads: it calls the five read methods, never emits, never
  * cancels, and `ui.panel.open` is the only UI mutation (auto-open, once per
  * invocation, never focus).
+ *
+ * Renders are coalesced: stream events mark the panel dirty and a single
+ * microtask delivers at most one notification per task, so a burst of broadcast
+ * frames rebuilds the panel once. Events that cannot change what is rendered (a
+ * non-selected invocation's feed, with the selection and the invocation list
+ * unchanged) do not notify at all; their models stay current, so selecting such
+ * an invocation renders its latest state.
  */
 
 import { VIBE_ACTIVITY_RPC, VIBE_ACTIVITY_RPC_ID } from "../rpc.js";
@@ -97,8 +104,16 @@ export function createActivityClient(
   let disposed = false;
   let replayDone = false;
   let unsubscribe: (() => void) | undefined;
+  // Coalescing state: `dirty` says a render is owed, `scheduled` says a
+  // microtask is already queued to deliver it.
+  let dirty = false;
+  let scheduled = false;
+  // Cached route session. A host `router.current()` read is only re-issued when
+  // an event proves the cache may be stale (see sessionIDFor).
+  let sessionRead = false;
+  let sessionID: string | undefined;
 
-  function notify(): void {
+  function deliver(): void {
     if (disposed) return;
     for (const listener of listeners) {
       try {
@@ -109,13 +124,55 @@ export function createActivityClient(
     }
   }
 
+  /** Immediate delivery for user-driven changes (selection, keybind note). */
+  function notify(): void {
+    dirty = false;
+    deliver();
+  }
+
+  /**
+   * Coalesced delivery for stream events: at most one render per task instead of
+   * one per broadcast frame (every event used to rebuild the whole panel view
+   * and push a scrollTo to the host). Listeners read `state()` at flush time, so
+   * the render sees the accumulated model exactly as if each event had
+   * notified.
+   */
+  function scheduleNotify(): void {
+    if (disposed) return;
+    dirty = true;
+    if (scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      if (!dirty) return;
+      dirty = false;
+      deliver();
+    });
+  }
+
   function currentSessionID(): string | undefined {
+    if (sessionRead) return sessionID;
     try {
       const route = context.ui.router.current();
-      return route.type === "session" ? route.sessionID : undefined;
+      sessionID = route.type === "session" ? route.sessionID : undefined;
     } catch {
-      return undefined;
+      sessionID = undefined;
     }
+    sessionRead = true;
+    return sessionID;
+  }
+
+  /**
+   * Reads the route session for one event, invalidating the cache when the
+   * event's session differs from the cached one: a route change shows up as the
+   * first event of the new session, so the host lookup happens once per route
+   * change instead of once per event. With no cached session (home route) the
+   * lookup stays per event, which is what the uncached client did anyway and
+   * keeps auto-open correct after navigating back into a session.
+   */
+  function sessionIDFor(event: ActivityEvent): string | undefined {
+    if (!sessionRead || sessionID !== event.opencodeSessionID) sessionRead = false;
+    return currentSessionID();
   }
 
   function sortedModels(): InvocationModel[] {
@@ -190,19 +247,32 @@ export function createActivityClient(
   }
 
   function applyLive(event: ActivityEvent): void {
-    const model = models.get(event.invocationId) ?? modelFromEvent(event);
+    const known = models.get(event.invocationId);
+    const model = known ?? modelFromEvent(event);
     if (event.seq <= model.lastSeq) return;
+    const statusBefore = model.status;
+    const session = sessionIDFor(event);
     applyEvent(model, event);
     maybeAutoOpen(model, event);
+    let selectionChanged = false;
     if (!manualSelection) {
-      const session = currentSessionID();
+      const previous = selectedId;
       if (session !== undefined && session === event.opencodeSessionID) {
         selectedId = model.invocationId;
       } else if (selectedId === undefined) {
         selectedId = model.invocationId;
       }
+      selectionChanged = selectedId !== previous;
     }
-    notify();
+    // Rendered output comes from the selected invocation plus the shared
+    // selector list (view.ts selectorLines, one `[status]` per invocation), so
+    // an event that changes neither one owes no render. The model is already
+    // current either way: the next notify - the selected invocation's next
+    // event, a selection switch or a list change - renders the accumulated
+    // state, so dropping the notify cannot lose or reorder events.
+    const rendersSelection = selectionChanged || selectedId === model.invocationId;
+    const changesList = known === undefined || model.status !== statusBefore;
+    if (rendersSelection || changesList) scheduleNotify();
   }
 
   function buffer(event: ActivityEvent): void {
@@ -393,6 +463,7 @@ export function createActivityClient(
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      dirty = false;
       if (unsubscribe !== undefined) {
         try {
           unsubscribe();
@@ -407,6 +478,8 @@ export function createActivityClient(
       hydrated.clear();
       autoOpened.clear();
       selectedId = undefined;
+      sessionRead = false;
+      sessionID = undefined;
     },
   };
 }

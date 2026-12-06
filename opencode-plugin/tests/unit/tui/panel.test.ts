@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { createPanelHandle, syncScroll } from "../../../src/tui/panel.js";
 import { applyEvent, createInvocationModel } from "../../../src/tui/model.js";
 import { ScrollController } from "../../../src/tui/scroll.js";
 import { buildPanelView, closePanel, plain } from "../../../src/tui/view.js";
 import { invocationSummary, wireEvent } from "../../helpers/tui-context.js";
+import type { ScrollBoxRenderable } from "@opentui/core";
+import type { PanelHandle } from "../../../src/tui/panel.js";
 import type { InvocationModel } from "../../../src/tui/model.js";
 import type { ActivityEvent } from "../../../src/tui/types.js";
 
@@ -313,5 +316,72 @@ describe("panel close semantics", () => {
   it("strips terminal escapes and control characters from rendered lines", () => {
     expect(plain("\u001b[31mred\u001b[0m")).toBe("red");
     expect(plain("tab\there\u0007")).toBe("tab here");
+  });
+});
+
+describe("panel scroll sync (perf C7)", () => {
+  function renderable(): { scrollTo: ReturnType<typeof vi.fn>; height: number } {
+    return { scrollTo: vi.fn(), height: 30 };
+  }
+
+  /** A handle wired the way the component wires it (sync -> syncScroll). */
+  function handleFor(el: ScrollBoxRenderable | null): PanelHandle {
+    const handle = createPanelHandle();
+    handle.scroll.setViewport(10);
+    handle.scroll.setTotal(100);
+    handle.renderable = el;
+    handle.sync = () => syncScroll(handle, handle.renderable);
+    return handle;
+  }
+
+  it("does not call scrollTo when the offset is unchanged", () => {
+    const el = renderable();
+    const handle = handleFor(el as unknown as ScrollBoxRenderable);
+
+    handle.sync();
+    expect(el.scrollTo).toHaveBeenCalledTimes(1);
+    expect(el.scrollTo).toHaveBeenCalledWith(90);
+
+    // New lines while following the tail keep the offset: re-renders are free.
+    handle.scroll.setTotal(100);
+    handle.sync();
+    handle.sync();
+    expect(el.scrollTo).toHaveBeenCalledTimes(1);
+
+    // A moved offset still reaches the host.
+    handle.scroll.up();
+    handle.sync();
+    expect(el.scrollTo).toHaveBeenCalledTimes(2);
+    expect(el.scrollTo).toHaveBeenLastCalledWith(89);
+  });
+
+  it("positions a freshly mounted renderable even at the same offset", () => {
+    const first = renderable();
+    const handle = handleFor(first as unknown as ScrollBoxRenderable);
+    handle.sync();
+    expect(first.scrollTo).toHaveBeenCalledWith(90);
+
+    // The ref callback assigns the element and clears syncedOffset.
+    const second = renderable();
+    handle.renderable = second as unknown as ScrollBoxRenderable;
+    handle.syncedOffset = undefined;
+    handle.sync();
+    expect(second.scrollTo).toHaveBeenCalledTimes(1);
+    expect(second.scrollTo).toHaveBeenCalledWith(90);
+  });
+
+  it("keeps the host call when the position moves after a resize", () => {
+    const el = renderable();
+    const handle = handleFor(el as unknown as ScrollBoxRenderable);
+    handle.sync();
+    handle.scroll.setViewport(5);
+    handle.sync();
+    expect(el.scrollTo).toHaveBeenLastCalledWith(95);
+  });
+
+  it("is a no-op without a renderable", () => {
+    const handle = handleFor(null);
+    handle.sync();
+    expect(handle.syncedOffset).toBeUndefined();
   });
 });

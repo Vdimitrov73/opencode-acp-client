@@ -26,6 +26,8 @@ export interface PanelHandle {
   renderable: ScrollBoxRenderable | null;
   focused: boolean;
   readonly scroll: ScrollController;
+  /** Last offset pushed to the host; `undefined` forces the next push. */
+  syncedOffset: number | undefined;
   /** Pushes the controller position to the host renderable. */
   sync: () => void;
   /** Local panel release; never cancels the invocation. */
@@ -37,9 +39,24 @@ export function createPanelHandle(): PanelHandle {
     renderable: null,
     focused: false,
     scroll: new ScrollController(),
+    syncedOffset: undefined,
     sync: () => undefined,
     close: () => undefined,
   };
+}
+
+/**
+ * Pushes the scroll offset to the host only when it changed since the last push
+ * (one host relayout per broadcast frame was a dominant per-event cost). The
+ * offset is remembered per renderable, so a freshly mounted element still gets
+ * positioned.
+ */
+export function syncScroll(handle: PanelHandle, renderable: ScrollBoxRenderable | null): void {
+  if (renderable === null) return;
+  const offset = handle.scroll.position();
+  if (handle.syncedOffset === offset) return;
+  handle.syncedOffset = offset;
+  renderable.scrollTo(offset);
 }
 
 export interface PanelProps {
@@ -73,6 +90,7 @@ export function Panel(props: PanelProps): JSX.Element {
 
   onCleanup(() => {
     props.handle.renderable = null;
+    props.handle.syncedOffset = undefined;
     props.handle.focused = false;
   });
 
@@ -82,11 +100,7 @@ export function Panel(props: PanelProps): JSX.Element {
 
   createEffect(() => {
     props.handle.close = () => closePanel(props.panel);
-    props.handle.sync = () => {
-      const el = props.handle.renderable;
-      if (el === null) return;
-      el.scrollTo(props.handle.scroll.position());
-    };
+    props.handle.sync = () => syncScroll(props.handle, props.handle.renderable);
   });
 
   const view = createMemo(() => {
@@ -121,6 +135,8 @@ export function Panel(props: PanelProps): JSX.Element {
       <scrollbox
         ref={(el: ScrollBoxRenderable) => {
           props.handle.renderable = el;
+          // A new element carries its own scroll offset: force the next push.
+          props.handle.syncedOffset = undefined;
           props.handle.sync();
         }}
         flexGrow={1}
