@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ActivityEvent, SessionUpdateEvent } from "opencode-acp-client/vibe";
 import { ActivityEmitter, SecretRedactor } from "opencode-acp-client/vibe";
 import {
@@ -11,9 +11,11 @@ import {
   DEFAULT_MAX_TOTAL_BYTES,
   DEFAULT_RETENTION_MS,
   DEFAULT_SWEEP_INTERVAL_MS,
+  estimateWireBytes,
   type WireActivityEvent,
 } from "../../src/activity/store.js";
 import { isLayer1Sanitized, sanitizeActivityEvent } from "../../src/activity/sanitize.js";
+import { wire } from "../helpers/activity-wire.js";
 import { createManualTimers } from "../helpers/manual-timers.js";
 
 /** A JSON-RPC session update as the ACP client would hand it to the facade. */
@@ -649,6 +651,302 @@ describe("ActivityStore: layer-1 output is wire-identical", () => {
       expect(entry).not.toContain("sk-testcanary1234567890abcdef");
       expect(entry).not.toContain("abc123token");
     }
+  });
+});
+
+/**
+ * S2 (plan 20261206-plugin-perf-fixes): append/evict accounting uses an
+ * O(fields) JSON-length estimate instead of `Buffer.byteLength(JSON.stringify)`,
+ * and pays for the exact serialized size only once the accounted total reaches a
+ * quarter of the budget.
+ *
+ * Documented estimate contract (store.ts `estimateWireBytes`), pinned below:
+ * - printable ASCII without quote or backslash: the exact serialized size;
+ * - any other string: at most 3 bytes per UTF-16 unit, and every unit costs at
+ *   least one serialized byte, so at most 3x the serialized size;
+ * - a unit JSON escapes as \uXXXX (C0 control except \b \t \n \f \r, or an
+ *   unpaired surrogate half): at most 6 bytes per unit, so at most 6x.
+ *
+ * Failure modes covered: an estimate that undercounts a serialized event (the
+ * budget would be exceeded in exact terms because eviction happens late), an
+ * exact measurement on the append hot path (the point of the fix), accounting
+ * that drifts from a full recomputation after evictions, and an unpaired
+ * surrogate half that a flat four-bytes-per-code-point estimate would miss
+ * (JSON.stringify escapes it as a six-byte \uXXXX sequence).
+ */
+describe("ActivityStore: byte accounting", () => {
+  /** Bound classes of the documented estimate contract. */
+  const PLAIN = 1;
+  const ESCAPED = 3;
+  const WIDE = 6;
+
+  const exactBytes = (event: WireActivityEvent): number =>
+    Buffer.byteLength(JSON.stringify(event), "utf8");
+
+  /** Upper bound, and the documented bound class, for one wire event. */
+  function expectUpperBound(
+    event: WireActivityEvent,
+    label: string,
+    bound: number,
+  ): void {
+    const serialized = exactBytes(event);
+    const estimate = estimateWireBytes(event);
+    expect(estimate, `${label}: must never undercount`).toBeGreaterThanOrEqual(serialized);
+    if (bound === PLAIN) {
+      expect(estimate, `${label}: printable ASCII is exact`).toBe(serialized);
+    } else {
+      expect(estimate, `${label}: within ${bound}x of the serialized size`).toBeLessThanOrEqual(
+        bound * serialized,
+      );
+    }
+  }
+
+  interface Sample {
+    readonly label: string;
+    readonly event: ActivityEvent;
+    readonly bound: number;
+  }
+
+  const SAMPLES: readonly Sample[] = [
+    { label: "ascii", bound: PLAIN, event: chunkEvent("plain ascii text") },
+    { label: "empty", bound: PLAIN, event: chunkEvent("") },
+    { label: "multibyte utf-8", bound: ESCAPED, event: chunkEvent("h\u00e9llo w\u00f6rld \u65e5\u672c\u8a9e") },
+    { label: "astral pair", bound: WIDE, event: chunkEvent("rocket \u{1F680} done") },
+    { label: "unpaired high surrogate", bound: WIDE, event: chunkEvent("broken \uD83D tail") },
+    { label: "unpaired low surrogate", bound: WIDE, event: chunkEvent("\uDE80 broken") },
+    { label: "escaped quote and backslash", bound: ESCAPED, event: chunkEvent('say "hi" \\ ok') },
+    { label: "newline tab carriage return", bound: ESCAPED, event: chunkEvent("a\nb\tc\rd") },
+    { label: "ansi and control characters", bound: WIDE, event: chunkEvent("\u001b[31mring\u0007\u0000\u001f") },
+    { label: "capped long text", bound: ESCAPED, event: chunkEvent("lorem ipsum\n".repeat(400)) },
+  ];
+
+  it("accounts an upper bound for representative events without serializing", () => {
+    for (const sample of SAMPLES) {
+      const { store } = createStore();
+      begun(store);
+      const event = store.append("inv_1", sample.event);
+      if (event === null) throw new Error("append returned null");
+      expectUpperBound(event, sample.label, sample.bound);
+      // The accounted bytes are the estimate, not the serialized size.
+      expect(store.totalBytesApprox, sample.label).toBe(estimateWireBytes(event));
+      expect(store.exactMeasurementCount, sample.label).toBe(0);
+    }
+  });
+
+  it("is exact for printable ascii replayed through layer 1 and layer 2", () => {
+    const { store } = createStore();
+    begun(store, "inv_1", "ses_1");
+    for (const event of [
+      chunkEvent("plain ascii text without quotes"),
+      { invocationId: "inv_1", at: 1, type: "tool_started", toolCallId: "tc_1", title: "Read", kind: "read", status: "in_progress" } as ActivityEvent,
+      { invocationId: "inv_1", at: 1, type: "session_created", sessionId: "ses_abc", cwd: "/tmp/project" } as ActivityEvent,
+    ]) {
+      const wire = store.append("inv_1", event);
+      if (wire === null) throw new Error("append returned null");
+      expectUpperBound(wire, wire.type, PLAIN);
+    }
+  });
+
+  const RAW: readonly { readonly label: string; readonly event: WireActivityEvent; readonly bound: number }[] = [
+    {
+      label: "control characters",
+      bound: WIDE,
+      event: wire({ invocationId: "inv_1", at: 1, type: "assistant_chunk", delta: "bell \u0007 nul \u0000 unit \u001f cr \r tab \t" }),
+    },
+    {
+      label: "quote backslash and del",
+      bound: ESCAPED,
+      event: wire({ invocationId: "inv_1", at: 1, type: "assistant_chunk", delta: 'quote " backslash \\ del \u007f' }),
+    },
+    {
+      label: "mixed surrogates",
+      bound: WIDE,
+      event: wire({ invocationId: "inv_1", at: 1, type: "assistant_chunk", delta: "lone \uD800 high, lone \uDC00 low, pair \uD83D\uDE80" }),
+    },
+    {
+      label: "minimal event",
+      bound: PLAIN,
+      event: wire({ invocationId: "inv_1", at: 0, type: "invocation_started" }),
+    },
+    {
+      label: "nulls and booleans",
+      bound: PLAIN,
+      event: wire({ invocationId: "inv_1", at: 1, type: "process_exited", code: null, signal: null, intentional: false }),
+    },
+    {
+      label: "number fields",
+      bound: PLAIN,
+      event: wire({
+        invocationId: "inv_1",
+        at: 1,
+        type: "usage_updated",
+        contextUsed: 123456,
+        contextSize: 200000,
+        cost: { amount: 0.000123, currency: "USD" },
+      }),
+    },
+    {
+      label: "plan entries with escapes",
+      bound: ESCAPED,
+      event: wire({
+        invocationId: "inv_1",
+        at: 1,
+        type: "plan_updated",
+        entries: [{ content: "step \u00e9\n", status: "pending", priority: "low" }],
+      }),
+    },
+    {
+      label: "diff text",
+      bound: ESCAPED,
+      event: wire({
+        invocationId: "inv_1",
+        at: 1,
+        type: "tool_updated",
+        toolCallId: "tc_1",
+        status: "completed",
+        title: 'Read "x"',
+        kind: "read",
+        path: "src/a.ts",
+        diff: { path: "src/a.ts", oldText: "one\ntwo\n", newText: "one\n\u65e5\n", added: 1, removed: 1 },
+      }),
+    },
+  ];
+
+  it("bounds raw wire shapes carrying control characters or unpaired surrogates", () => {
+    // These inputs cannot reach the ring (layer 2 strips control characters),
+    // so they exercise the estimator directly.
+    for (const sample of RAW) expectUpperBound(sample.event, sample.label, sample.bound);
+  });
+
+  it("counts six bytes for an unpaired surrogate half", () => {
+    const lone = wire({ invocationId: "inv_1", at: 1, type: "assistant_chunk", delta: "\uD83D" });
+    const delta = lone.delta as string;
+    // Well-formed JSON.stringify escapes the half, so the value costs 6 ASCII
+    // bytes - not the 3 bytes of a replacement character and not 4 per point.
+    expect(JSON.stringify(lone)).toContain("\\ud83d");
+    const serializedDelta = Buffer.byteLength(JSON.stringify(delta), "utf8");
+    expect(serializedDelta).toBe(8);
+    // A flat four-bytes-per-code-point rule undercounts that escape; the
+    // estimate does not.
+    expect(2 + 4 * delta.length).toBeLessThan(serializedDelta);
+    expectUpperBound(lone, "unpaired high half", WIDE);
+
+    const paired = wire({ invocationId: "inv_1", at: 1, type: "assistant_chunk", delta: "\uD83D\uDE80" });
+    expect(JSON.stringify(paired)).not.toContain("\\ud83d");
+    expectUpperBound(paired, "paired halves", WIDE);
+  });
+
+  it("never serializes an event while the total stays below a quarter of the budget", () => {
+    const spy = vi.spyOn(JSON, "stringify");
+    let serializations = -1;
+    try {
+      const { store } = createStore();
+      begun(store);
+      for (let index = 0; index < 50; index += 1) {
+        store.append("inv_1", chunkEvent(`chunk-${index}-${"x".repeat(100)}`));
+      }
+      serializations = spy.mock.calls.length;
+      expect(store.exactMeasurementCount).toBe(0);
+      expect(store.totalBytesApprox).toBeLessThan(DEFAULT_MAX_TOTAL_BYTES / 4);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(serializations).toBe(0);
+  });
+
+  it("measures exactly only once the total reaches a quarter of the budget", () => {
+    const maxTotalBytes = 4_000;
+    const quarter = maxTotalBytes / 4;
+    const { store } = createStore({ maxTotalBytes });
+    begun(store);
+
+    let appends = 0;
+    while (store.exactMeasurementCount === 0) {
+      expect(store.totalBytesApprox, `append ${appends}`).toBeLessThan(quarter);
+      store.append("inv_1", chunkEvent("x".repeat(200)));
+      appends += 1;
+      expect(appends).toBeLessThan(20);
+    }
+
+    const retained = store.snapshot("inv_1")?.events.length ?? 0;
+    expect(retained).toBe(appends);
+    // The crossing append re-measured every retained event exactly, once each.
+    expect(store.exactMeasurementCount).toBe(appends);
+    // Later appends stay exact: the store is in budget pressure.
+    store.append("inv_1", chunkEvent("after"));
+    expect(store.exactMeasurementCount).toBe(appends + 1);
+  });
+
+  it("returns to estimate accounting after evictions relieve the pressure", () => {
+    const maxTotalBytes = 4_000;
+    const { store } = createStore({ maxTotalBytes, maxInvocations: 2 });
+    begun(store, "big");
+    for (let index = 0; index < 6; index += 1) {
+      store.append("big", chunkEvent("x".repeat(200), "big"));
+    }
+    expect(store.exactMeasurementCount).toBeGreaterThan(0);
+    store.append("big", { invocationId: "big", at: 2, type: "cancelled" });
+
+    begun(store, "a");
+    begun(store, "b");
+    expect(store.has("big")).toBe(false);
+    expect(store.totalBytesApprox).toBeLessThan(maxTotalBytes / 8);
+
+    const before = store.exactMeasurementCount;
+    store.append("a", chunkEvent("small", "a"));
+    expect(store.exactMeasurementCount).toBe(before);
+    const accounted = store.totalBytesApprox;
+    store.append("a", chunkEvent("small again", "a"));
+    expect(store.totalBytesApprox).toBeGreaterThan(accounted);
+  });
+
+  it("matches a full recomputation after forced evictions and never exceeds the budget", () => {
+    const maxTotalBytes = 3_000;
+    const { store } = createStore({ maxTotalBytes });
+
+    begun(store, "old");
+    for (let index = 0; index < 8; index += 1) {
+      store.append("old", chunkEvent(`old-${index}-${"m\u00fclti\u65e5".repeat(10)}`, "old"));
+    }
+    store.append("old", { invocationId: "old", at: 2, type: "completed", stopReason: "end_turn" });
+
+    begun(store, "new");
+    for (let index = 0; index < 8; index += 1) {
+      store.append("new", {
+        invocationId: "new",
+        at: 1,
+        type: "tool_updated",
+        toolCallId: `tc-${index}`,
+        status: "completed",
+        diff: {
+          path: "src/a.ts",
+          oldText: `line ${index}\n\u00e9\n`,
+          newText: `line ${index + 1}\n\u65e5\n`,
+          added: 1,
+          removed: 1,
+        },
+      });
+    }
+    store.append("new", chunkEvent("tail \u{1F680}", "new"));
+
+    let exactTotal = 0;
+    let recomputed = 0;
+    for (const summary of store.listInvocations()) {
+      const snapshot = store.snapshot(summary.invocationId);
+      for (const event of snapshot?.events ?? []) {
+        exactTotal += exactBytes(event);
+        recomputed += 1;
+      }
+    }
+
+    expect(recomputed).toBeGreaterThan(0);
+    expect(store.has("old")).toBe(false);
+    // Documented tolerance: the estimate is an upper bound within a few bytes of
+    // JSON overhead per retained event; in exact mode (as here) it is the size.
+    expect(store.totalBytesApprox).toBeGreaterThanOrEqual(exactTotal);
+    expect(store.totalBytesApprox - exactTotal).toBeLessThanOrEqual(recomputed * 8);
+    expect(exactTotal).toBeLessThanOrEqual(maxTotalBytes);
+    expect(store.totalBytesApprox).toBeLessThanOrEqual(maxTotalBytes);
   });
 });
 

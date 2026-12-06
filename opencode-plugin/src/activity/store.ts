@@ -16,7 +16,10 @@
  *   are never evicted by count;
  * - bytes: DEFAULT_MAX_TOTAL_BYTES = 32 MiB, oldest-completed-first, and when
  *   only active invocations remain the oldest events are trimmed (never the
- *   last one, so a terminal event can still be appended);
+ *   last one, so a terminal event can still be appended); accounting is an
+ *   O(fields) upper-bound estimate per event and only serializes what it
+ *   retains once the total reaches a quarter of the budget
+ *   (`estimateWireBytes`, `settleAccountingMode`);
  * - closed: the terminal event closes the record and later appends are
  *   dropped, so late agent notifications cannot reopen an invocation.
  */
@@ -107,6 +110,12 @@ interface InvocationRecord {
   closedAt: number | null;
   lastSeq: number;
   events: WireActivityEvent[];
+  /**
+   * Accounted bytes per event, index-aligned with `events`. Kept per event so
+   * an eviction subtracts the number the event was accounted with instead of
+   * measuring it again.
+   */
+  bytes: number[];
   bytesApprox: number;
 }
 
@@ -128,7 +137,14 @@ export class ActivityStore {
   private readonly maxTotalBytes: number;
   private readonly sweepIntervalMs: number;
   private readonly redactor: ActivityRedactor | undefined;
+  /**
+   * Budget pressure threshold: a quarter of the budget. Below it every event is
+   * accounted by estimate, at or above it the store serializes to measure.
+   */
+  private readonly exactThreshold: number;
   private totalBytes = 0;
+  private exactAccounting = false;
+  private exactMeasurements = 0;
   private sweepTimer: unknown = null;
   private disposed = false;
 
@@ -139,6 +155,7 @@ export class ActivityStore {
     this.retentionMs = options.retentionMs ?? DEFAULT_RETENTION_MS;
     this.maxInvocations = options.maxInvocations ?? DEFAULT_MAX_INVOCATIONS;
     this.maxTotalBytes = options.maxTotalBytes ?? DEFAULT_MAX_TOTAL_BYTES;
+    this.exactThreshold = this.maxTotalBytes / 4;
     this.sweepIntervalMs = options.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS;
     this.redactor = options.redactor;
   }
@@ -146,6 +163,15 @@ export class ActivityStore {
   /** Total accounted payload bytes across every retained invocation. */
   get totalBytesApprox(): number {
     return this.totalBytes;
+  }
+
+  /**
+   * Diagnostics: how many events were measured by serializing them. Stays 0
+   * while the accounted total is below a quarter of the budget, which is the
+   * contract of the append hot path (tests pin it).
+   */
+  get exactMeasurementCount(): number {
+    return this.exactMeasurements;
   }
 
   /** Number of retained invocations (active plus not-yet-expired closed). */
@@ -190,11 +216,13 @@ export class ActivityStore {
       closedAt: null,
       lastSeq: 0,
       events: [],
+      bytes: [],
       bytesApprox: 0,
     };
     this.records.set(record.invocationId, record);
     this.armSweeper();
     this.evictByCount();
+    this.settleAccountingMode();
     return summarize(record);
   }
 
@@ -219,10 +247,14 @@ export class ActivityStore {
       record.acpSessionId = wire.sessionId;
     }
 
-    const bytes = measure(wire);
+    const bytes = this.exactAccounting
+      ? this.measureExact(wire)
+      : estimateWireBytes(wire);
     record.events.push(wire);
+    record.bytes.push(bytes);
     record.bytesApprox += bytes;
     this.totalBytes += bytes;
+    this.settleAccountingMode();
     this.trimRing(record);
 
     const terminal = TERMINAL_STATUS[wire.type];
@@ -234,6 +266,7 @@ export class ActivityStore {
 
     this.evictByCount();
     this.evictByBytes();
+    this.settleAccountingMode();
     return wire;
   }
 
@@ -300,10 +333,22 @@ export class ActivityStore {
 
   private trimRing(record: InvocationRecord): void {
     while (record.events.length > this.maxEvents) {
-      const removed = record.events.shift();
-      if (removed === undefined) return;
-      this.subtractBytes(record, removed);
+      if (!this.dropOldest(record)) return;
     }
+  }
+
+  /**
+   * Drops the oldest event of one record together with its accounted bytes, so
+   * the ring and the accounting can never disagree (and no event is measured
+   * twice).
+   */
+  private dropOldest(record: InvocationRecord): boolean {
+    const removed = record.events.shift();
+    if (removed === undefined) return false;
+    const bytes = record.bytes.shift() ?? 0;
+    record.bytesApprox = Math.max(0, record.bytesApprox - bytes);
+    this.totalBytes = Math.max(0, this.totalBytes - bytes);
+    return true;
   }
 
   private evictByCount(): void {
@@ -324,9 +369,7 @@ export class ActivityStore {
       const active = this.largestActive();
       // Keep the newest event: the terminal event still has to fit.
       if (active === undefined || active.events.length <= 1) return;
-      const removed = active.events.shift();
-      if (removed === undefined) return;
-      this.subtractBytes(active, removed);
+      if (!this.dropOldest(active)) return;
     }
   }
 
@@ -358,12 +401,53 @@ export class ActivityStore {
     if (this.totalBytes < 0) this.totalBytes = 0;
   }
 
-  private subtractBytes(record: InvocationRecord, event: WireActivityEvent): void {
-    const bytes = measure(event);
-    record.bytesApprox -= bytes;
-    this.totalBytes -= bytes;
-    if (record.bytesApprox < 0) record.bytesApprox = 0;
-    if (this.totalBytes < 0) this.totalBytes = 0;
+  /**
+   * Switches between estimate and exact byte accounting.
+   *
+   * Below a quarter of the budget (`exactThreshold`) an event is accounted by
+   * `estimateWireBytes`, so appending and evicting never serialize. From there
+   * on the store re-measures what it retains with `JSON.stringify` and keeps
+   * doing so, so the budget is enforced on real serialized bytes even if the
+   * estimate were ever to drift; once evictions bring the total back under half
+   * of that threshold the estimate takes over again (the band stops a flapping
+   * switch).
+   *
+   * Both numbers are valid bounds for their own event - the estimate is an upper
+   * bound of the serialized size (tests pin the corpus) - so a switch can never
+   * make the accounting under-count the retained payload.
+   */
+  private settleAccountingMode(): void {
+    if (this.exactAccounting) {
+      if (this.totalBytes >= this.exactThreshold / 2) return;
+      this.exactAccounting = false;
+    } else if (this.totalBytes >= this.exactThreshold) {
+      this.exactAccounting = true;
+    } else {
+      return;
+    }
+    let total = 0;
+    for (const record of this.records.values()) {
+      let recordTotal = 0;
+      for (let index = 0; index < record.events.length; index += 1) {
+        const event = record.events[index];
+        let bytes = 0;
+        if (event !== undefined) {
+          bytes = this.exactAccounting
+            ? this.measureExact(event)
+            : estimateWireBytes(event);
+        }
+        record.bytes[index] = bytes;
+        recordTotal += bytes;
+      }
+      record.bytesApprox = recordTotal;
+      total += recordTotal;
+    }
+    this.totalBytes = total;
+  }
+
+  private measureExact(event: WireActivityEvent): number {
+    this.exactMeasurements += 1;
+    return exactBytes(event);
   }
 
   private armSweeper(): void {
@@ -383,6 +467,7 @@ export class ActivityStore {
         this.deleteRecord(record);
       }
     }
+    this.settleAccountingMode();
   }
 }
 
@@ -459,10 +544,108 @@ function taggedWire(
 }
 
 /**
- * Byte accounting for the memory budget. PNG-free, portable and stable: the
- * serialized wire payload is exactly what a client receives, and every string
- * is already capped by layer 2, so one event cannot blow the budget by itself.
+ * Serialized-byte accounting for the memory budget.
+ *
+ * `JSON.stringify` of the wire event is exactly what a client receives, but
+ * building that string on every append - and again for every evicted event -
+ * costs a full serialization per event on the ACP read path.
+ * `estimateWireBytes` walks the same fields and returns an UPPER BOUND of the
+ * serialized size with no allocation and no per-character JavaScript loop:
+ * keys, quotes, separators, numbers, booleans and null are exact, a string of
+ * printable ASCII without a quote or a backslash is exact, and every other
+ * string is bounded by 3 bytes per UTF-16 unit (6 when it holds a unit that
+ * JSON escapes as \uXXXX: a C0 control other than \b \t \n \f \r, or an
+ * unpaired surrogate half). Both string tests return at the first offending
+ * unit, so escaped content costs almost nothing and clean text costs one native
+ * scan.
+ *
+ * An upper bound, never smaller than the serialized size, is what the budget
+ * needs: an undercount would evict late and let the retained payload grow past
+ * `maxTotalBytes` in bytes actually held. The price is conservatism for strings
+ * with escapes or wide characters (up to 3x, or 6x with unpaired surrogate
+ * halves), so the store switches to `exactBytes` once the accounted total
+ * reaches a quarter of the budget (see `settleAccountingMode`).
  */
-function measure(event: WireActivityEvent): number {
+export function estimateWireBytes(event: WireActivityEvent): number {
+  return estimateValueBytes(event);
+}
+
+/** Serialized size bound of one JSON value, without serializing it. */
+function estimateValueBytes(value: unknown): number {
+  if (typeof value === "string") return estimateStringBytes(value);
+  // JSON writes a finite number with Number::toString and a non-finite one as
+  // the literal null.
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value).length : 4;
+  }
+  if (typeof value === "boolean") return value ? 4 : 5;
+  if (value === null) return 4;
+  if (Array.isArray(value)) {
+    let bytes = 2;
+    for (let index = 0; index < value.length; index += 1) {
+      if (index > 0) bytes += 1;
+      const item: unknown = value[index];
+      // An array slot JSON cannot represent is serialized as null.
+      bytes += item === undefined ? 4 : estimateValueBytes(item);
+    }
+    return bytes;
+  }
+  if (typeof value === "object") {
+    let bytes = 2;
+    let members = 0;
+    // for-in over a wire event: no array, no pair per field (Object.entries
+    // allocates both, which costs more than the whole estimate for a small
+    // event). Own properties only in practice: the wire event is a literal.
+    for (const key in value) {
+      const member = (value as Record<string, unknown>)[key];
+      // JSON drops these members entirely, so they cost no bytes.
+      if (
+        member === undefined ||
+        typeof member === "function" ||
+        typeof member === "symbol"
+      ) {
+        continue;
+      }
+      if (members > 0) bytes += 1;
+      bytes += estimateStringBytes(key) + 1 + estimateValueBytes(member);
+      members += 1;
+    }
+    return bytes;
+  }
+  // undefined, functions and symbols serialize to nothing.
+  return 0;
+}
+
+/**
+ * Printable ASCII that JSON writes unchanged: 0x20-0x7E without the quote
+ * (0x22) and the backslash (0x5C). Such a string costs its length plus quotes.
+ */
+const NOT_PLAIN_ASCII = /[^\x20\x21\x23-\x5B\x5D-\x7E]/;
+
+/**
+ * Units `JSON.stringify` escapes as a six-byte \uXXXX: C0 controls other than
+ * \b, \t, \n, \f and \r (those are two-character escapes) and any unpaired
+ * surrogate half. A paired half is four bytes for two units, so it stays inside
+ * the three-bytes-per-unit bound; an unpaired one does not.
+ */
+const WIDE_ESCAPE = /[\u0000-\u0007\u000B\u000E-\u001F\uD800-\uDFFF]/;
+
+/**
+ * Serialized size bound of one JSON string value, quotes included.
+ *
+ * Exact for printable ASCII. Otherwise at most 3 bytes per UTF-16 unit, which
+ * covers a two-character escape (2), two-byte UTF-8 (2), three-byte UTF-8 (3)
+ * and an astral pair (4 for two units); 6 per unit when `WIDE_ESCAPE` can fire.
+ * Both tests stop at the first offending unit, so the common escaped payload
+ * (text with newlines, code with quotes) costs a few units of work, and only
+ * clean text pays for a full scan.
+ */
+function estimateStringBytes(value: string): number {
+  if (!NOT_PLAIN_ASCII.test(value)) return 2 + value.length;
+  return 2 + (WIDE_ESCAPE.test(value) ? 6 : 3) * value.length;
+}
+
+/** The exact serialized size: the near-budget path, and only that. */
+function exactBytes(event: WireActivityEvent): number {
   return Buffer.byteLength(JSON.stringify(event), "utf8");
 }
