@@ -117,6 +117,43 @@ export interface SanitizeOptions {
 }
 
 /**
+ * Layer-1 trust marker (plan 20261206-plugin-perf-fixes, S1).
+ *
+ * `src/vibe/activity.ts` attaches this symbol, non-enumerably, in its single
+ * `emit()` path, after it stripped, redacted and capped every declared string
+ * field. The key string is the cross-package contract (the facade does not
+ * export the symbol through `opencode-acp-client/vibe`). Nothing on this side
+ * sets it: `store.append` never adds it and the plugin-synthesized terminal
+ * events (`session.ts terminalEvent`) never carry it, so those always take the
+ * full path. It cannot arrive through JSON input (symbols are not
+ * serializable), it is dropped by spread/assign, and the wire event is rebuilt
+ * field by field, so it can never reach the RPC broadcast.
+ */
+const LAYER1_SANITIZED = Symbol.for("opencode-acp-client.activity.layer1-sanitized");
+/**
+ * The marker's value is a distinct registry symbol, not `true`: an event that
+ * merely carries `Symbol.for(...)` with an invented value (an injected fake
+ * marker) is not trusted, so it still gets the full pass.
+ */
+const LAYER1_TOKEN = Symbol.for("opencode-acp-client.activity.layer1-sanitized.token");
+
+/** True when the event came out of the layer-1 emitter of this process. */
+export function isLayer1Sanitized(event: unknown): boolean {
+  if (typeof event !== "object" || event === null) return false;
+  return (event as Record<symbol, unknown>)[LAYER1_SANITIZED] === LAYER1_TOKEN;
+}
+
+/**
+ * Caps only: layer 1 already stripped, redacted and capped these strings with
+ * the same default rules and caps at least as large as `LAYER2_CAPS`, so the
+ * only work left is the rebuild itself. Equivalence with the full path over the
+ * adversarial corpus is pinned by tests/unit/sanitize.test.ts.
+ */
+function capOnlyText(value: string, maxChars: number): string {
+  return truncateSurrogateSafe(value, maxChars);
+}
+
+/**
  * Rebuild one activity event from only its declared fields, sanitizing every
  * string and normalizing every enum/number. The result is what the store keeps
  * and what the wire carries.
@@ -125,9 +162,24 @@ export function sanitizeActivityEvent(
   event: ActivityEvent,
   options: SanitizeOptions = {},
 ): ActivityEvent {
-  const redactor = options.redactor ?? sharedRedactor();
-  const text = (value: string, maxChars: number): string =>
-    sanitizeActivityText(value, maxChars, redactor);
+  const custom = options.redactor;
+  // A caller-supplied redactor may carry extra rules, so it always gets the
+  // full pass; only the facade's default-rules output is trusted as final.
+  if (custom === undefined && isLayer1Sanitized(event)) {
+    return rebuildActivityEvent(event, capOnlyText);
+  }
+  const redactor = custom ?? sharedRedactor();
+  return rebuildActivityEvent(event, (value: string, maxChars: number): string =>
+    sanitizeActivityText(value, maxChars, redactor),
+  );
+}
+
+/**
+ * The single rebuild used by both paths: the wire event is constructed field by
+ * field from the declared union, never from a spread of the input, so an
+ * unknown property (or a trust marker) cannot be carried over.
+ */
+function rebuildActivityEvent(event: ActivityEvent, text: TextSanitizer): ActivityEvent {
   const base = {
     invocationId: text(event.invocationId, LAYER2_CAPS.identifier),
     at: Number.isFinite(event.at) ? event.at : 0,

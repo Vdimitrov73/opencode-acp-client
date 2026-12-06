@@ -12,6 +12,7 @@
 import { describe, expect, it } from "vitest";
 import type { ActivityEvent } from "opencode-acp-client/vibe";
 import { createInvocationActivity, type ActivityPublisherSink } from "../../src/activity/session.js";
+import { isLayer1Sanitized } from "../../src/activity/sanitize.js";
 import { ActivityStore, type WireActivityEvent } from "../../src/activity/store.js";
 import { createManualTimers } from "../helpers/manual-timers.js";
 
@@ -200,5 +201,51 @@ describe("createInvocationActivity", () => {
     activity.onActivity(started());
 
     expect(store.snapshot(INVOCATION)?.invocation.opencodeSessionID).toBe("unknown");
+  });
+});
+
+/**
+ * S1 (plan 20261206-plugin-perf-fixes): `terminalEvent` synthesizes an event
+ * inside the plugin, so it never passes layer 1 and never carries the layer-1
+ * trust marker. It must therefore always take the full layer-2 path.
+ *
+ * Failure mode covered: a secret-shaped failure message reaching the broadcast
+ * because the fast path trusted a plugin-synthesized event.
+ */
+describe("createInvocationActivity: synthesized terminal sanitization", () => {
+  const SECRET = "sk-testcanary1234567890abcdef";
+  const ENV_SECRET = "supersecretvalue";
+
+  it("redacts and strips a synthesized terminal failure message", () => {
+    const { sink, activity } = harness();
+
+    activity.onActivity(started());
+    activity.finish({
+      status: "failed",
+      message: `\u001b[31mboom ${SECRET} token=${ENV_SECRET}\u001b[0m`,
+    });
+
+    const wire = sink.published.at(-1);
+    if (wire === undefined) throw new Error("expected a terminal event");
+    expect(wire.type).toBe("failed");
+    const message = (wire as { message?: string }).message ?? "";
+    expect(message).not.toContain(SECRET);
+    expect(message).not.toContain(ENV_SECRET);
+    expect(message).not.toContain("\u001b");
+    expect(message).toContain("[redacted]");
+    expect(message).toContain("boom");
+  });
+
+  it("never marks a synthesized terminal event as layer-1 sanitized", () => {
+    const { store, sink, activity } = harness();
+
+    activity.onActivity(started());
+    activity.finish({ status: "failed", message: "plain failure" });
+
+    const wire = sink.published.at(-1);
+    if (wire === undefined) throw new Error("expected a terminal event");
+    expect(isLayer1Sanitized(wire)).toBe(false);
+    expect(Object.getOwnPropertySymbols(wire)).toEqual([]);
+    expect(store.snapshot(INVOCATION)?.invocation.status).toBe("failed");
   });
 });

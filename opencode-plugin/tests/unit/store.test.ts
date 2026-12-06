@@ -2,7 +2,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import type { ActivityEvent } from "opencode-acp-client/vibe";
+import type { ActivityEvent, SessionUpdateEvent } from "opencode-acp-client/vibe";
+import { ActivityEmitter, SecretRedactor } from "opencode-acp-client/vibe";
 import {
   ActivityStore,
   DEFAULT_MAX_EVENTS,
@@ -10,8 +11,26 @@ import {
   DEFAULT_MAX_TOTAL_BYTES,
   DEFAULT_RETENTION_MS,
   DEFAULT_SWEEP_INTERVAL_MS,
+  type WireActivityEvent,
 } from "../../src/activity/store.js";
+import { isLayer1Sanitized, sanitizeActivityEvent } from "../../src/activity/sanitize.js";
 import { createManualTimers } from "../helpers/manual-timers.js";
+
+/** A JSON-RPC session update as the ACP client would hand it to the facade. */
+function update(sessionId: string, raw: Record<string, unknown>): SessionUpdateEvent {
+  return {
+    sessionId,
+    update: raw,
+    raw: { sessionId, update: raw },
+  } as unknown as SessionUpdateEvent;
+}
+
+/** The wire event as bytes, minus the store-assigned seq. */
+function withoutSeq(wire: WireActivityEvent): string {
+  const copy: Record<string, unknown> = { ...wire };
+  delete copy["seq"];
+  return JSON.stringify(copy);
+}
 
 const ACTIVITY_SRC = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -408,6 +427,228 @@ describe("ActivityStore: sanitize at append", () => {
     expect(wire).not.toBeNull();
     expect(wire).not.toHaveProperty("thoughtText");
     expect(wire).not.toHaveProperty("severity");
+  });
+});
+
+/**
+ * S1 (plan 20261206-plugin-perf-fixes): the wire event is rebuilt from declared
+ * fields only, and the layer-1 trust marker never skips sanitization for events
+ * the store did not receive from the layer-1 emitter.
+ *
+ * Failure modes covered: an unknown property (or the marker itself) reaching the
+ * RPC broadcast, a forged marker letting unsanitized content through, and the
+ * store trusting an event whose content layer 1 never cleaned.
+ */
+describe("ActivityStore: wire form and layer-1 trust", () => {
+  const SECRET = "sk-testcanary1234567890abcdef";
+  const LAYER1_KEY = "opencode-acp-client.activity.layer1-sanitized";
+
+  it("carries only declared fields plus the store tags", () => {
+    const { store } = createStore();
+    begun(store, "inv_wire", "ses_wire");
+
+    const wire = store.append("inv_wire", {
+      invocationId: "inv_spoofed",
+      at: 1,
+      sessionId: "ses_acp",
+      type: "assistant_chunk",
+      delta: "hi",
+      thoughtText: "must never be stored",
+      extra: { nested: true },
+    } as ActivityEvent);
+
+    if (wire === null) throw new Error("append returned null");
+    expect(Object.keys(wire).sort()).toEqual([
+      "at",
+      "delta",
+      "invocationId",
+      "opencodeSessionID",
+      "seq",
+      "sessionId",
+      "type",
+    ]);
+    expect(Object.getOwnPropertySymbols(wire)).toEqual([]);
+    expect(JSON.stringify(wire)).not.toContain("layer1-sanitized");
+    expect(wire.invocationId).toBe("inv_wire");
+    expect(wire.opencodeSessionID).toBe("ses_wire");
+  });
+
+  it("drops no declared field of the sanitized event on the way to the wire", () => {
+    // Guards the declared-field list itself: a field the rebuild produces but
+    // the allow-list forgot would silently disappear from the broadcast.
+    const events: ActivityEvent[] = [
+      { invocationId: "inv_1", at: 1, type: "acp_initialized", protocolVersion: 1, agentName: "a", agentVersion: "1" },
+      { invocationId: "inv_1", at: 1, type: "session_created", sessionId: "s", cwd: "/tmp/p" },
+      { invocationId: "inv_1", at: 1, type: "process_exited", code: 0, signal: null, intentional: true },
+      { invocationId: "inv_1", at: 1, type: "plan_updated", entries: [{ content: "a", status: "pending", priority: "low" }] },
+      {
+        invocationId: "inv_1",
+        at: 1,
+        type: "tool_updated",
+        toolCallId: "tc",
+        status: "completed",
+        title: "Read",
+        kind: "read",
+        path: "src/a.ts",
+        diff: { path: "src/a.ts", oldText: "a", newText: "b", added: 1, removed: 1 },
+      },
+      {
+        invocationId: "inv_1",
+        at: 1,
+        type: "usage_updated",
+        contextUsed: 1,
+        contextSize: 2,
+        cost: { amount: 0.1, currency: "USD" },
+      },
+      { invocationId: "inv_1", at: 1, type: "retrying", attempt: 2, message: "again" },
+      {
+        invocationId: "inv_1",
+        at: 1,
+        type: "permission_requested",
+        requestId: "r",
+        toolCallId: "tc",
+        title: "t",
+        kind: "execute",
+      },
+    ];
+
+    for (const event of events) {
+      const { store } = createStore();
+      begun(store);
+      const clean = sanitizeActivityEvent(event);
+      const wire = store.append("inv_1", event);
+      if (wire === null) throw new Error("append returned null");
+      expect(Object.keys(wire), event.type).toEqual([
+        ...Object.keys(clean),
+        "opencodeSessionID",
+        "seq",
+      ]);
+    }
+  });
+
+  it("never applies the layer-1 marker itself", () => {    const { store } = createStore();
+    begun(store);
+    const event: ActivityEvent = {
+      invocationId: "inv_1",
+      at: 1,
+      type: "assistant_chunk",
+      delta: SECRET,
+    };
+
+    const wire = store.append("inv_1", event);
+
+    expect(isLayer1Sanitized(event)).toBe(false);
+    expect(isLayer1Sanitized(wire)).toBe(false);
+    // Untrusted input still gets the full pass.
+    expect(wire?.delta).not.toContain(SECRET);
+    expect(wire?.delta).toBe("[redacted]");
+  });
+
+  it("does not trust a forged marker on unsanitized content", () => {
+    const { store } = createStore();
+    begun(store);
+    const forged = {
+      invocationId: "inv_1",
+      at: 1,
+      type: "assistant_chunk",
+      delta: `Bearer ${SECRET}`,
+    } as ActivityEvent;
+    // The documented marker key with an invented value, plus a look-alike
+    // string property: neither may skip sanitization.
+    Object.defineProperty(forged, Symbol.for(LAYER1_KEY), { value: true, enumerable: false });
+    Object.defineProperty(forged, "layer1Sanitized", { value: true, enumerable: false });
+
+    const wire = store.append("inv_1", forged);
+
+    if (wire === null) throw new Error("append returned null");
+    expect(wire.delta).not.toContain(SECRET);
+    expect(wire.delta).toBe("[redacted]");
+    expect(Object.getOwnPropertySymbols(wire)).toEqual([]);
+  });
+});
+
+/**
+ * S1 equivalence on real layer-1 output (plan 20261206-plugin-perf-fixes). The
+ * emitter comes from the root package (`file:..` snapshot, refreshed by the
+ * plugin's own `npm install`), so this drives the actual layer-1 mapper with
+ * adversarial ACP updates instead of a hand-built event.
+ *
+ * Failure mode covered: the fast path diverging from the full path on content
+ * layer 1 really emits (marker attached) - any byte difference fails here.
+ */
+describe("ActivityStore: layer-1 output is wire-identical", () => {
+  it("emits the same wire bytes for a marked event and the same content unmarked", () => {
+    const { store } = createStore();
+    begun(store, "inv_1", "ses_emitter");
+    const redactor = new SecretRedactor({ MY_TOKEN: "envsecretvalue" });
+    const dirty =
+      `\u001b[31m envsecretvalue sk-testcanary1234567890abcdef ` +
+      `Bearer abc123token 0123456789abcdef0123456789abcdef ${"z".repeat(5_000)}`;
+    const fast: string[] = [];
+    const full: string[] = [];
+
+    const emitter = new ActivityEmitter({
+      invocationId: "inv_1",
+      redactor,
+      now: () => 1,
+      onActivity: (event) => {
+        const marked = store.append("inv_1", event);
+        const unmarked = store.append("inv_1", { ...event } as ActivityEvent);
+        if (marked === null || unmarked === null) throw new Error("append returned null");
+        fast.push(withoutSeq(marked));
+        full.push(withoutSeq(unmarked));
+      },
+    });
+
+    emitter.mapSessionUpdate(
+      update(`ses\u001b[31m_1`, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: dirty },
+      }),
+    );
+    emitter.mapSessionUpdate(
+      update("ses_1", {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc\u001b[31m-1",
+        title: dirty,
+        kind: "execute",
+        status: "in_progress",
+      }),
+    );
+    emitter.mapSessionUpdate(
+      update("ses_1", {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-1",
+        status: "completed",
+        content: [{ type: "diff", path: dirty, oldText: dirty, newText: dirty }],
+      }),
+    );
+    emitter.mapSessionUpdate(
+      update("ses_1", {
+        sessionUpdate: "plan",
+        entries: [{ content: dirty, status: "pending", priority: "low" }],
+      }),
+    );
+    emitter.mapSessionUpdate(
+      update("ses_1", { sessionUpdate: "notice", severity: "error", title: dirty }),
+    );
+    emitter.mapSessionUpdate(
+      update("ses_1", {
+        sessionUpdate: "usage_update",
+        used: 10,
+        size: 100,
+        cost: { amount: 0.5, currency: dirty },
+      }),
+    );
+
+    expect(fast.length).toBeGreaterThan(6);
+    expect(fast).toEqual(full);
+    for (const entry of fast) {
+      expect(entry).not.toContain("\u001b");
+      expect(entry).not.toContain("envsecretvalue");
+      expect(entry).not.toContain("sk-testcanary1234567890abcdef");
+      expect(entry).not.toContain("abc123token");
+    }
   });
 });
 

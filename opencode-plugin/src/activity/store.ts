@@ -212,14 +212,7 @@ export class ActivityStore {
       this.redactor === undefined ? {} : { redactor: this.redactor },
     );
     const seq = record.lastSeq + 1;
-    const wire: WireActivityEvent = {
-      ...clean,
-      // The record's own tags are authoritative, so an event cannot spoof
-      // another invocation or session on the broadcast bus.
-      invocationId: record.invocationId,
-      opencodeSessionID: record.opencodeSessionID,
-      seq,
-    };
+    const wire = taggedWire(clean, record, seq);
     record.lastSeq = seq;
     record.updatedAt = this.clock();
     if (wire.type === "session_created" && wire.sessionId !== undefined) {
@@ -406,6 +399,63 @@ function summarize(record: InvocationRecord): InvocationSummary {
     lastSeq: record.lastSeq,
     closed: record.closed,
   };
+}
+
+/**
+ * Every declared activity field (the wire schema minus the store tags). The
+ * wire event is built by copying exactly these keys off the sanitized event, in
+ * its own key order, so an undeclared property can never reach the broadcast -
+ * not even one a future sanitize change let through - and the layer-1 trust
+ * marker (a symbol, invisible to `Object.entries`) can never be copied.
+ */
+const DECLARED_WIRE_FIELDS: ReadonlySet<string> = new Set([
+  "invocationId",
+  "at",
+  "sessionId",
+  "type",
+  "pid",
+  "protocolVersion",
+  "agentName",
+  "agentVersion",
+  "cwd",
+  "stopReason",
+  "message",
+  "code",
+  "signal",
+  "intentional",
+  "delta",
+  "text",
+  "active",
+  "entries",
+  "toolCallId",
+  "title",
+  "kind",
+  "status",
+  "path",
+  "diff",
+  "requestId",
+  "contextUsed",
+  "contextSize",
+  "cost",
+  "attempt",
+]);
+
+/** The sanitized event plus the store's tags, declared fields only. */
+function taggedWire(
+  clean: ActivityEvent,
+  record: InvocationRecord,
+  seq: number,
+): WireActivityEvent {
+  const wire: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(clean)) {
+    if (DECLARED_WIRE_FIELDS.has(key)) wire[key] = value;
+  }
+  // The record's own tags are authoritative, so an event cannot spoof another
+  // invocation or session on the broadcast bus.
+  wire["invocationId"] = record.invocationId;
+  wire["opencodeSessionID"] = record.opencodeSessionID;
+  wire["seq"] = seq;
+  return wire as unknown as WireActivityEvent;
 }
 
 /**

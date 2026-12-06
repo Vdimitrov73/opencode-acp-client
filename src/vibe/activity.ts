@@ -33,6 +33,11 @@ export const ACTIVITY_CAPS = {
   planEntries: 100,
   /** characters per plan entry content. */
   planEntryChars: 500,
+  /**
+   * ACP session id (agent-provided, so it is untrusted text). Equal to the
+   * layer-2 cap, so the second sanitize pass stays a no-op.
+   */
+  sessionId: 256,
 } as const;
 
 /** Upper bound on tool content items inspected per update (bounded work). */
@@ -219,6 +224,40 @@ function redactString(redactor: Redactor, value: string): string {
   return typeof result === "string" ? result : value;
 }
 
+/**
+ * Cross-package marker for an event that already passed layer-1 sanitization
+ * (plan 20261206-plugin-perf-fixes, S1).
+ *
+ * Attached in exactly one place, `ActivityEmitter.emit()`, and only as a
+ * non-enumerable symbol property: object spread, `Object.assign` and
+ * `JSON.stringify` all drop it, so a copy of an event is never trusted. Layer 2
+ * (`opencode-plugin/src/activity/sanitize.ts`) rebuilds the wire event from its
+ * declared fields and never copies symbol keys, so the marker cannot reach the
+ * RPC broadcast. Plugin-synthesized terminal events (`session.ts terminalEvent`)
+ * are built outside this module and never carry it, so they always take the full
+ * layer-2 path. The key string is duplicated there by contract, not imported.
+ */
+export const LAYER1_SANITIZED_KEY = "opencode-acp-client.activity.layer1-sanitized";
+
+const LAYER1_SANITIZED = Symbol.for(LAYER1_SANITIZED_KEY);
+/**
+ * The marker's value is a distinct registry symbol, not `true`, so a payload
+ * that merely carries `Symbol.for(LAYER1_SANITIZED_KEY)` (an injected fake
+ * marker, or an accidental look-alike) is not trusted by layer 2.
+ */
+const LAYER1_TOKEN = Symbol.for(`${LAYER1_SANITIZED_KEY}.token`);
+
+/** Tags one event as layer-1 sanitized (non-enumerable, never on the wire). */
+function markLayer1Sanitized(event: ActivityEvent): ActivityEvent {
+  Object.defineProperty(event, LAYER1_SANITIZED, {
+    value: LAYER1_TOKEN,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  });
+  return event;
+}
+
 export interface ActivityEmitterOptions {
   readonly invocationId: string;
   readonly onActivity?: (event: ActivityEvent) => void;
@@ -296,13 +335,19 @@ export class ActivityEmitter {
   }
 
   sessionCreated(handle: { readonly sessionId: string; readonly cwd: string }): void {
-    this.sessionId = handle.sessionId;
+    // The id is agent-provided, so it is untrusted text like everything else.
+    const sessionId = sanitizeActivityText(
+      handle.sessionId,
+      ACTIVITY_CAPS.sessionId,
+      this.redactor,
+    );
+    this.sessionId = sessionId;
     this.terminal = false;
     this.turnActive = false;
     this.emit({
       ...this.base(),
       type: "session_created",
-      sessionId: handle.sessionId,
+      sessionId,
       cwd: sanitizeActivityText(handle.cwd, ACTIVITY_CAPS.message, this.redactor),
     });
   }
@@ -345,7 +390,11 @@ export class ActivityEmitter {
       this.emit({ ...this.base(), type: "cancelled" });
       return;
     }
-    this.emit({ ...this.base(), type: "completed", stopReason });
+    this.emit({
+      ...this.base(),
+      type: "completed",
+      stopReason: sanitizeActivityText(stopReason, ACTIVITY_CAPS.title, this.redactor),
+    });
   }
 
   fail(message: string): void {
@@ -373,7 +422,10 @@ export class ActivityEmitter {
       ...this.base(),
       type: "process_exited",
       code: info.code,
-      signal: info.signal,
+      signal:
+        info.signal === null
+          ? null
+          : sanitizeActivityText(info.signal, ACTIVITY_CAPS.title, this.redactor),
       intentional: info.intentional,
     });
   }
@@ -384,17 +436,26 @@ export class ActivityEmitter {
     if (event.type === "request") {
       const request = event.request;
       const summary: PendingPermissionSummary = {
-        sessionId: request.sessionId,
-        toolCallId: request.toolCall.toolCallId,
+        sessionId: sanitizeActivityText(
+          request.sessionId,
+          ACTIVITY_CAPS.sessionId,
+          this.redactor,
+        ),
+        toolCallId: sanitizeActivityText(
+          request.toolCall.toolCallId,
+          ACTIVITY_CAPS.title,
+          this.redactor,
+        ),
         title: sanitizeActivityText(request.toolCall.title, ACTIVITY_CAPS.title, this.redactor),
         kind: sanitizeActivityText(request.toolCall.kind, ACTIVITY_CAPS.title, this.redactor),
       };
+      // The raw request id stays the lookup key; only the emitted copy is cleaned.
       this.rememberPermission(request.id, summary);
       this.emit({
         ...this.base(),
         sessionId: summary.sessionId,
         type: "permission_requested",
-        requestId: request.id,
+        requestId: sanitizeActivityText(request.id, ACTIVITY_CAPS.title, this.redactor),
         toolCallId: summary.toolCallId,
         title: summary.title,
         kind: summary.kind,
@@ -431,7 +492,11 @@ export class ActivityEmitter {
     const rawTag = update["sessionUpdate"];
     if (typeof rawTag !== "string" || rawTag.length === 0) return;
     const tag = rawTag as SessionUpdateTag;
-    const sessionId = event.sessionId;
+    const sessionId = sanitizeActivityText(
+      event.sessionId,
+      ACTIVITY_CAPS.sessionId,
+      this.redactor,
+    );
 
     switch (tag) {
       case "user_message_chunk":
@@ -452,7 +517,11 @@ export class ActivityEmitter {
         this.emit({ ...this.base(), sessionId, type: "reasoning_activity", active: true });
         return;
       case "tool_call": {
-        const toolCallId = readString(update, "toolCallId") ?? "";
+        const toolCallId = sanitizeActivityText(
+          readString(update, "toolCallId") ?? "",
+          ACTIVITY_CAPS.title,
+          this.redactor,
+        );
         const title = sanitizeActivityText(
           readString(update, "title") ?? "Tool call",
           ACTIVITY_CAPS.title,
@@ -563,7 +632,11 @@ export class ActivityEmitter {
   }
 
   private mapToolUpdate(update: Record<string, unknown>, sessionId: string): void {
-    const toolCallId = readString(update, "toolCallId") ?? "";
+    const toolCallId = sanitizeActivityText(
+      readString(update, "toolCallId") ?? "",
+      ACTIVITY_CAPS.title,
+      this.redactor,
+    );
     const title = readString(update, "title");
     const kind = readString(update, "kind");
     const rawStatus = readString(update, "status");
@@ -680,7 +753,7 @@ export class ActivityEmitter {
       ...this.base(),
       sessionId: summary.sessionId,
       type,
-      requestId,
+      requestId: sanitizeActivityText(requestId, ACTIVITY_CAPS.title, this.redactor),
       toolCallId: summary.toolCallId,
       title: summary.title,
       kind: summary.kind,
@@ -699,7 +772,7 @@ export class ActivityEmitter {
     const sink = this.sink;
     if (sink === undefined) return;
     try {
-      sink(event);
+      sink(markLayer1Sanitized(event));
     } catch (error) {
       // A broken consumer must never break the prompt or the mapping.
       this.logger?.error("onActivity handler failed", {
