@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ActivityEvent } from "opencode-acp-client/vibe";
 import {
   LAYER2_CAPS,
+  REDACTED,
   SecretRedactor,
   isLayer1Sanitized,
   sanitizeActivityEvent,
@@ -780,6 +781,45 @@ describe("layer-2 fast path: equivalence with the full path", () => {
     if (clean.type !== "assistant_chunk") throw new Error("wrong variant");
     expect(clean.delta.length).toBeLessThanOrEqual(LAYER2_CAPS.text);
     expect(clean.delta.endsWith("[truncated]")).toBe(true);
+  });
+
+  /**
+   * Cross-chunk reassembly (P07 finding F1, task P08): two assistant deltas that
+   * are benign alone form a secret when joined, so layer 1 re-redacts the join
+   * (`src/vibe/activity.ts` flushAssistant). The cap-only fast path must keep
+   * that redaction on the wire instead of re-expanding or truncating it.
+   */
+  it("keeps a cross-chunk reassembled secret redacted on the wire", () => {
+    const splits: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ["sk-key", ["sk-", "abcdefgh12"]],
+      ["bearer", ["Bearer ", "abc.def.ghi"]],
+      ["env-secret", ["envsec", "retvalue"]],
+      ["hex", ["0123456789abcdef", "0123456789abcdef"]],
+    ];
+    for (const [label, parts] of splits) {
+      const joined = parts.join("");
+      // Layer 1 sanitizes each delta alone, then the joined text again.
+      for (const part of parts) {
+        expect(sanitizeActivityText(part, LAYER1_FIELD_CAPS["delta"] ?? 4_000, layer1Redactor), label)
+          .toBe(part);
+      }
+      const layer1 = sanitizeActivityText(joined, LAYER1_FIELD_CAPS["delta"] ?? 4_000, layer1Redactor);
+      expect(layer1, label).not.toContain(joined);
+      expect(layer1, label).toContain(REDACTED);
+
+      const fast = sanitizeActivityEvent(
+        asLayer1({ ...base(), type: "assistant_completed", text: layer1 }),
+      );
+      const full = sanitizeActivityEvent({
+        ...base(),
+        type: "assistant_completed",
+        text: layer1,
+      });
+      expect(JSON.stringify(fast), label).toBe(JSON.stringify(full));
+      if (fast.type !== "assistant_completed") throw new Error("wrong variant");
+      expect(fast.text, label).not.toContain(joined);
+      expect(fast.text, label).toBe(layer1);
+    }
   });
 });
 

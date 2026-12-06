@@ -716,11 +716,16 @@ export class ActivityEmitter {
     this.assistantParts = [];
     this.assistantChars = 0;
     if (parts.length === 0) return;
+    // Every part was sanitized on its own, so a secret split across two chunks
+    // ("sk-" + "abcdefgh12") is only visible in the join. Re-sanitizing the
+    // joined text keeps what the pre-plan layer-2 full pass redacted (P07
+    // finding F1); the layer-2 cap-only fast path trusts layer-1 output.
+    const text = sanitizeActivityText(parts.join(""), ACTIVITY_CAPS.text, this.redactor);
     this.emit({
       ...this.base(),
       ...(this.sessionId === null ? {} : { sessionId: this.sessionId }),
       type: "assistant_completed",
-      text: parts.join(""),
+      text,
     });
   }
 

@@ -16,6 +16,7 @@
  *   rejection on the bus cannot break the tool call.
  */
 
+import { sanitizeActivityText } from "./sanitize.js";
 import type { WireActivityEvent } from "./store.js";
 import { nodeTimers, type Timers } from "../timers.js";
 
@@ -51,6 +52,26 @@ interface PendingUsage {
 }
 
 type PendingItem = PendingText | PendingUsage;
+
+/**
+ * Re-redacts the merged text of a coalesced group (P07 finding F1). Each delta
+ * was sanitized on its own at store append, so a secret split across two chunks
+ * ("sk-" + "abcdefgh12") is only visible in the concatenation.
+ *
+ * The cap is passed as the current length on purpose: only redaction is needed
+ * here, and the merged-delta `MAX_TEXT` cap is a separate recorded follow-up
+ * (F3), so this pass must never truncate.
+ */
+function withRedactedText(item: PendingItem): WireActivityEvent {
+  if (item.kind !== "text") return item.event;
+  const delta = sanitizeActivityText(item.text, item.text.length);
+  if (delta === item.text) return item.event;
+  const merged: WireActivityEvent & { readonly delta: string } = {
+    ...item.event,
+    delta,
+  };
+  return merged;
+}
 
 export class ActivityPublisher {
   private readonly emitFn: (event: WireActivityEvent) => void | Promise<void>;
@@ -108,7 +129,7 @@ export class ActivityPublisher {
       const items = this.pending.get(invocationId);
       this.pending.delete(invocationId);
       if (items === undefined) continue;
-      for (const item of items) this.emit(item.event);
+      for (const item of items) this.emit(withRedactedText(item));
     }
   }
 

@@ -440,3 +440,100 @@ describe("layer-1 trust marker", () => {
     );
   });
 });
+
+/**
+ * P07 finding F1 (plan 20261206-plugin-perf-fixes, task P08): a secret split
+ * across two assistant chunks.
+ *
+ * Failure mode covered: every delta is sanitized on its own, so "sk-" and
+ * "abcdefgh12" both pass layer 1 untouched while their concatenation is an
+ * `sk-` key. The layer-2 fast path trusts layer-1 output, so without a
+ * re-sanitize of the join the reassembled secret reaches the RPC broadcast
+ * inside `assistant_completed.text`, which is exactly what the pre-plan
+ * double-sanitize path used to redact.
+ */
+describe("layer-1 sanitization: cross-chunk reassembly", () => {
+  const ENV_SECRET = "envsecretvalue";
+  const redactor = new SecretRedactor({ MY_TOKEN: ENV_SECRET }, DEFAULT_REDACTION_PATTERNS);
+
+  interface Split {
+    readonly label: string;
+    readonly parts: readonly string[];
+  }
+
+  /** Each part is benign alone; only the join is secret-shaped. */
+  const SPLITS: readonly Split[] = [
+    { label: "sk-key", parts: ["sk-", "abcdefgh12"] },
+    { label: "bearer", parts: ["Bearer ", "abc.def.ghi"] },
+    { label: "env-secret", parts: ["envsec", "retvalue"] },
+    { label: "hex", parts: ["0123456789abcdef", "0123456789abcdef"] },
+  ];
+
+  function run(parts: readonly string[]): ActivityEvent[] {
+    const events: ActivityEvent[] = [];
+    const emitter = new ActivityEmitter({
+      invocationId: INVOCATION,
+      onActivity: (event) => events.push(event),
+      redactor,
+      now: () => 1,
+    });
+    for (const part of parts) {
+      emitter.mapSessionUpdate(
+        update({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: part },
+        }),
+      );
+    }
+    // Settles the turn, which flushes the buffered assistant text.
+    emitter.settleCompleted("end_turn");
+    return events;
+  }
+
+  function completedText(events: readonly ActivityEvent[]): string {
+    const completed = events.find((event) => event.type === "assistant_completed");
+    if (completed === undefined || completed.type !== "assistant_completed") {
+      throw new Error("expected an assistant_completed event");
+    }
+    return completed.text;
+  }
+
+  function streamedText(events: readonly ActivityEvent[]): string {
+    return events
+      .filter(
+        (event): event is ActivityEvent & { readonly type: "assistant_chunk" } =>
+          event.type === "assistant_chunk",
+      )
+      .map((event) => event.delta)
+      .join("");
+  }
+
+  it("re-sanitizes the joined text of an event boundary split secret", () => {
+    for (const split of SPLITS) {
+      const joined = split.parts.join("");
+      const events = run(split.parts);
+
+      // The per-chunk pass cannot see the secret, so the input really is dirty.
+      expect(streamedText(events), split.label).toBe(joined);
+
+      const text = completedText(events);
+      // Byte-identical to the pre-plan layer-2 full pass over the same join.
+      expect(text, split.label).toBe(
+        sanitizeActivityText(joined, ACTIVITY_CAPS.text, redactor),
+      );
+      expect(text, split.label).not.toContain(joined);
+      expect(text, split.label).toContain(REDACTED);
+    }
+  });
+
+  it("leaves a non-secret split byte-identical", () => {
+    const events = run(["hello ", "wor", "ld"]);
+    expect(streamedText(events)).toBe("hello world");
+    expect(completedText(events)).toBe("hello world");
+  });
+
+  it("keeps the reassembled text inside the text cap", () => {
+    const events = run(["a".repeat(3_000), "b".repeat(3_000)]);
+    expect(completedText(events).length).toBeLessThanOrEqual(ACTIVITY_CAPS.text);
+  });
+});

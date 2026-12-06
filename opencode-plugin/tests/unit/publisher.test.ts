@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import {
   ActivityPublisher,
   DEFAULT_COALESCE_MS,
 } from "../../src/activity/publisher.js";
+import { REDACTED } from "../../src/activity/sanitize.js";
 import type { WireActivityEvent } from "../../src/activity/store.js";
 import { createManualTimers } from "../helpers/manual-timers.js";
 import { chunk, wire } from "../helpers/activity-wire.js";
@@ -337,5 +338,80 @@ describe("ActivityPublisher: lifecycle", () => {
 
     publisher.publish(toolStarted(2));
     expect(emitted).toHaveLength(1);
+  });
+});
+
+/**
+ * P07 finding F1 (plan 20261206-plugin-perf-fixes, task P08): a secret split
+ * across two coalesced assistant chunks.
+ *
+ * Failure mode covered: each delta is sanitized on its own at store append, so
+ * "sk-" and "abcdefgh12" both pass while their concatenation is a key; without
+ * a redaction pass over the merged delta at flush the broadcast carries the
+ * reassembled secret. The merged delta is re-redacted, not re-capped: the
+ * MAX_TEXT oversize case is a separate recorded follow-up (F3).
+ */
+describe("ActivityPublisher: cross-chunk reassembly redaction", () => {
+  /**
+   * The publisher redacts through the process-wide shared redactor, which
+   * collects sensitive-looking env values when it is first constructed, so the
+   * value has to be in place before the first flush of this file.
+   */
+  const ENV_KEY = "P08_REASSEMBLY_TOKEN";
+  const ENV_SECRET = "envsecretvalue";
+  process.env[ENV_KEY] = ENV_SECRET;
+  afterAll(() => {
+    delete process.env[ENV_KEY];
+  });
+
+  interface Split {
+    readonly label: string;
+    readonly parts: readonly string[];
+  }
+
+  /** Each part is benign alone; only the merge is secret-shaped. */
+  const SPLITS: readonly Split[] = [
+    { label: "sk-key", parts: ["sk-", "abcdefgh12"] },
+    { label: "bearer", parts: ["Bearer ", "abc.def.ghi"] },
+    { label: "env-secret", parts: ["envsec", "retvalue"] },
+    { label: "hex", parts: ["0123456789abcdef", "0123456789abcdef"] },
+  ];
+
+  it("re-redacts a secret that only appears when two deltas are merged", () => {
+    for (const split of SPLITS) {
+      const merged = split.parts.join("");
+      const { publisher, manual, emitted } = createPublisher();
+      split.parts.forEach((part, index) => publisher.publish(chunk(part, index + 1)));
+      manual.fireDelay(DEFAULT_COALESCE_MS);
+
+      expect(emitted, split.label).toHaveLength(1);
+      const event = emitted[0] as { readonly type: string; readonly delta: string };
+      expect(event.type, split.label).toBe("assistant_chunk");
+      expect(event.delta, split.label).not.toContain(merged);
+      expect(event.delta, split.label).toContain(REDACTED);
+    }
+  });
+
+  it("leaves a non-secret merge byte-identical", () => {
+    const { publisher, manual, emitted } = createPublisher();
+    publisher.publish(chunk("hello ", 1));
+    publisher.publish(chunk("wor", 2));
+    publisher.publish(chunk("ld", 3));
+    manual.fireDelay(DEFAULT_COALESCE_MS);
+
+    expect(emitted).toHaveLength(1);
+    expect((emitted[0] as { readonly delta: string }).delta).toBe("hello world");
+  });
+
+  it("does not re-cap the merged delta (F3 stays a recorded follow-up)", () => {
+    const { publisher, manual, emitted } = createPublisher();
+    publisher.publish(chunk("x".repeat(3_000), 1));
+    publisher.publish(chunk("y".repeat(3_000), 2));
+    manual.fireDelay(DEFAULT_COALESCE_MS);
+
+    expect(emitted).toHaveLength(1);
+    expect((emitted[0] as { readonly delta: string }).delta).toBe(
+      `${"x".repeat(3_000)}${"y".repeat(3_000)}`,
+    );
   });
 });
