@@ -1,0 +1,619 @@
+plan_id: 20261125-vibe-live-activity
+status: pending
+tldr: |
+  "Vibe Live Activity": real-time visibility into Mistral Vibe while it runs
+  tasks delegated through delegate_to_mistral_vibe, rendered in the OpenCode
+  TUI. The existing opencode-plugin/ server entry keeps owning the tool,
+  subprocess, ACP sessions, permissions, cancellation, result and cleanup;
+  a shared typed RPC contract (portable JSON-Schema definition, ctx.rpc.register
+  server-side, context.client.rpc client-side - all live-proven in
+  @opencode/plugin@2.4.1, no package.json rpc/tui fields needed) carries
+  normalized activity events emitted by an additive core mapper in src/vibe
+  (onActivity; agent_thought_chunk reduces to a text-less reasoning_activity
+  indicator, GLOBAL per adjudication incl. the progress.ts fix); a bounded
+  in-memory store (200 events/invocation ring, 15 min completed retention,
+  max 50 invocations, 32 MiB total budget, self-capped payloads, nothing to
+  disk) behind RPC methods listInvocations/getSnapshot/getEventsAfter/
+  getLatestState/handshake plus an "activity" event with race-safe
+  subscribe-then-snapshot replay (seq assigned at append before emit); and a
+  new TUI entry via package.json exports["./tui"] (proven 2.4.1 resolver)
+  claiming the session.panel slot with /vibe-activity and ctrl+shift+v.
+  Revision 2 (W2 consolidation gate): all four W1 research files are in,
+  every probe and critic finding is closed, architecture.md rev 2 is CONFIRMED
+  with zero TBDs; W1-W2 are completed, W3-W10 are locked and concrete.
+created_at: "2026-11-25T12:00:00Z"
+created_by: gem-planner
+revision: 2
+replan_count: 0
+planner_revision_used: true
+
+definition_of_done:
+  - "(1) delegate_to_mistral_vibe works unchanged: real opencode v2.4.1 loads the server entry and registers exactly delegate_to_mistral_vibe (loading test + verify script), result/cancel/permission behavior identical to plan 20261124 review"
+  - "(2) The standalone TUI entry loads in opencode v2.4.1 via package.json exports['./tui'] (pty/probe recipe locked in architecture.md rev 2 section 2.6) and renders without the server plugin's help; server plugin and tool keep working when the TUI entry throws (proven failure-isolation pattern, w7 test)"
+  - "(3) The reusable ACP core (src/vibe) emits normalized activity events via an additive onActivity callback with no behavior change to onEvent/consumer A: lifecycle invocation_started/process_started/acp_initialized/session_created/prompt_submitted/completed/cancelled/failed/process_exited; assistant assistant_chunk/assistant_completed/reasoning_activity (NO raw thought text)/plan_updated; tools tool_started/tool_updated/tool_completed/tool_failed with title/kind/status/path/diff; permission requested/approved/rejected/timed_out informational only; usage_updated/retrying/warning/error"
+  - "(4) The server plugin publishes those events through the typed RPC contract id 'opencode-acp-client.vibe-activity' (ctx.rpc.register + registration.events.emit), no package.json rpc field required"
+  - "(5) The TUI plugin receives them (context.client.rpc(def).events.on / getSnapshot / getEventsAfter / listInvocations / getLatestState) and displays them in the session.panel panel named opencode-acp-client.vibe-activity"
+  - "(6) Assistant text chunks render incrementally (coalesced 50-100 ms, final text never lost)"
+  - "(7) Plan updates render in real time, updated in place, no duplicates"
+  - "(8) Tool activity and diffs (path/oldText/newText, capped) are displayed with title/kind/status"
+  - "(9) Permission approval stays in the existing OpenCode bridge; the panel shows permissions as informational only"
+  - "(10) Usage renders as a single deduped indicator"
+  - "(11) /vibe-activity slash command (keymap.layer command, asserted headlessly via keymap.commands()) opens/toggles the panel; user's /vibe untouched; ctrl+shift+v bind used when free with slash+palette+dispatch fallback"
+  - "(12) The panel auto-opens by default once per invocation when the TUI session matches the event's opencodeSessionID (ui.router.current()); config-disableable (options.autoOpen=false); never steals focus (never focus()); closing the panel does NOT cancel Vibe (close = input.close() only)"
+  - "(13) Active invocations are recoverable after TUI reload: snapshot+replay, race-safe (monotonic per-invocation seq assigned at append before emit, subscribe-then-snapshot, dedupe by (invocationId, seq), events emitted before subscribe are lost and covered by replay, expired history -> latest snapshot); bounded buffer 200 events/invocation, 15 min completed retention, max 50 invocations, 32 MiB total budget, self-capped payloads, nothing to disk (no storage.store/fs writes, no transcripts)"
+  - "(14) Multiple invocations are isolated: unique invocationId per call, every event tagged invocationId+opencodeSessionID (render filters, not access control - broadcast is documented honestly), no global singleton merging, concurrency semaphore respected, TUI shows a selector"
+  - "(15) Cancellation/completion are correctly represented: cancelling status on abort, terminal event closes the invocation so late notifications cannot reopen it, d18b70b turn-closed gate preserved, emitter-side post-terminal drop flag, no stale running"
+  - "(16) GLOBAL (orchestrator adjudication): NO raw agent_thought_chunk content is displayed, persisted or forwarded ANYWHERE in the client - core mapper discards it (reasoning_activity {active} only, schema-enforceable via additionalProperties:false), opencode-plugin/src/progress.ts:117-120 is replaced with a neutral 'Reasoning' indicator (progress.test.ts updated), no bypass option, no LLM-generated reasoning summaries; enforced by mapper + RPC schema + grep tests + e2e canary"
+  - "(17) No credentials/secrets in RPC events (SecretRedactor redaction applied to every payload string at BOTH sanitize layers + ANSI strip + control-char removal + caps); broadcast honesty documented (any client on the serve instance receives sanitized events)"
+  - "(18) Responsive, bounded memory, throttled publishing: text coalesced 50-100 ms, repetitive status throttled last-wins, transitions/tool/permission events immediate, never reorder, never lose final text; final tool result reliability unchanged"
+  - "(19) All automated tests and gates pass (fake-agent only, no billable inference): unit for mapping/accumulation/thought-exclusion/sequence/buffer/expiry/dedup/redaction/sanitization/isolation/cancel; RPC tests for register/publish/subscribe/snapshot/replay/race/dedup/disconnected/multi-session/unload/broken-tui-entry; TUI tests incl. real opencode v2.4.1 loading, panel registration, slash command, shortcut, auto-open, multi-invocation, live updates, scrolling, narrow fallback, close-without-cancel, mid-invocation recovery, cleanup; e2e fake-agent 'activity' full scenario sequence"
+  - "(20) No billable model inference without explicit authorization; the single live smoke test is manual, warned and documented"
+
+decisions:
+  - "Package layout CORRECTED and locked: opencode-plugin/package.json exports becomes { '.': './dist/index.js', './tui': './dist/tui/index.js' } - in 2.4.1 the TUI entry resolves via subpath exports (or root tui.* file), NOT via a top-level 'tui' field (feature flag only; proven by probe-field/probe-field2). NO top-level 'rpc' field either: nothing consumes features.rpc and the ./rpc entrypoint is never loaded by serve (proven 3 ways, research/rpc.md (a)). [critic item 5]"
+  - "JSX build locked: tsc with jsx=react-jsx + jsxImportSource '@opentui/solid' LOADS AND RENDERS in the 2.4.1 TUI host (proven, probe-sub2/c); source .tsx also works; jsx() at module scope throws 'No renderer found' and is banned - elements only inside render/setup"
+  - "Types-only devDependencies solid-js, @opentui/solid, @opentui/core are approved as devDependencies only (host provides the runtime via module rewriting): no runtime dep, no @opencode/plugin or opencode upgrade; per the user's concrete-requirement-plus-approval clause this plan is the approval record. [critic item 4]"
+  - "DoD(16) is GLOBAL per orchestrator adjudication from the unconditional spec: opencode-plugin/src/progress.ts:117-120 (capped thought text in the context.progress status) is replaced with a neutral 'Reasoning' indicator (offer(\"reasoning\", \"Reasoning\")); w5's byte-identical constraint is relaxed for progress.ts ONLY and progress.test.ts is updated in the same commit; enforcement = core mapper discard + RPC schema (reasoning_activity has only {active}, additionalProperties:false) + grep tests + e2e canary. [critic item 1]"
+  - "RPC broadcast honesty: 2.4.1 has NO per-session/per-location server-side scoping of rpc.* events (proven); method-call ?location= is routing, not authorization; invocationId/opencodeSessionID tags are render filters, not access control. Safety rests on content sanitization (no thoughts, no secrets, caps). Documented in architecture.md rev 2 section 11 and the w9 SECURITY.md append. [critic item 6]"
+  - "dispose() does not stop a retained registration's events.emit (proven): plugin cleanup sets its own closed flag, nulls the registration reference, then calls dispose(). Events emitted before subscribe are lost (proven): snapshot/replay is mandatory; seq assigned at append before emit makes subscribe-then-snapshot race-safe with dedupe by (invocationId, seq). [critic item 7]"
+  - "No host payload size limits (5 MB input / 1 MB event round-tripped): the plugin self-caps (text 4000, diff 20000 combined, title 200, message 1000, plan 100x500) and the store total budget is LOCKED at 32 MiB (DEFAULT_MAX_TOTAL_BYTES = 33554432) plus ring 200/invocation, 15 min completed retention with unref'd sweeper, max 50 invocations evict-oldest-completed-first"
+  - "Shared RPC contract src/rpc.ts is a pure JSON-Schema literal `as const satisfies Rpc.PortableDefinition` with a type-only SDK import: typecheck-proven on BOTH entries, zero runtime SDK imports in emitted js; plain JSON-Schema infers unknown so both entries narrow locally; the host validates input/output/emit payloads (emit rejections must be caught). TUI entry imports only '@opencode/plugin/tui'"
+  - "Normalized activity event model (25-type union, base {invocationId, at, sessionId?}; wire adds opencodeSessionID + seq) lives in the CORE (new src/vibe/activity.ts) emitted via additive onActivity - reusable, root-unit-testable; onEvent and consumer A stay behavior-identical except the adjudicated progress.ts thought line; tests/unit/vibe-imports.test.ts stays the sole tui/cli exclusion enforcement and stays green"
+  - "Store lives in the SERVER plugin process (long-running); TUI restarts recover via listInvocations + getSnapshot/getEventsAfter + events.on with seq dedupe; expired history -> latest snapshot"
+  - "Slash command via keymap.layer command { id: 'opencode-acp-client.vibe-activity.toggle', slash: { name: 'vibe-activity' }, palette: true, bind: options.keybind ?? 'ctrl+shift+v' }; asserted headlessly via keymap.commands()/shortcuts(id)/active(); duplicate binds never throw and the priority layer wins per key, so the slash+palette+dispatch(id) fallback is guaranteed; ctrl+shift+v has 0 matches in the stock 2.4.1 binary; /vibe untouched"
+  - "Panel semantics locked from live probes: ui.panel.open returns false during setup and on the home route (auto-open therefore runs from the event handler once router.current() is a session route); multiple claimants share PanelInput {name,width,presentation,focused}; close() = release only and never cancels; presentation is a host hint (fullscreen observed at 120 cols), width host-allocated; auto-open once per invocation when event opencodeSessionID matches the route session and options.autoOpen !== false, never focus()"
+  - "storage.store is durable to disk and is NEVER used for activity; storage.memory (sync, ephemeral) only for pure UI state; nothing activity-related to disk anywhere"
+  - "Throttling is publisher-side (plugin): 50-100 ms text coalescing with unref'd trailing flush, consecutive identical reasoning_activity collapsed, usage last-wins, lifecycle/tool/permission/error immediate, strict FIFO, final text flushed before terminal events; result.ts untouched"
+  - "SecretRedactor/DEFAULT_REDACTION_PATTERNS/REDACTED re-exported additively through the src/vibe facade; two-layer sanitization (core mapper + store append) so the store never holds unsanitized payloads and the wire cannot carry them even after a core regression"
+  - "Plugin ids must be unique per package (duplicate Plugin.define id skips the second target entirely - observed live)"
+  - "Doc/plan write boundary reworded: plan artifacts may be written ONLY inside docs/plan/20261125-vibe-live-activity/ (w1/w2/w10); every other task never writes under docs/plan/** (outside this dir) and never docs/review/**. [critic item 3]"
+  - "Failure isolation is proven, not assumed: a throwing exports['./tui'] entry logs WARN stage=read/setup while the same package's server entry loads and ctx.tool.list() works - w7 carries this as an explicit AC with a throwaway package copy. [critic item 2]"
+  - "W1 research was read-only wrt src/, opencode-plugin/, tests/, docs/ elsewhere and the user's opencode config (md5 7a8b27348638b9421dbc9bb6e0f1707a before==after, all probes in /tmp/opencode with env isolation); W2 is this consolidation gate (rev 2); no implementation task starts before it"
+  - "Root eslint . lints opencode-plugin/** incl. src/tui/**, so TUI code passes the same mandate rules; grep tests additionally assert src/tui/** has no opencode-acp-client import, no child_process/spawn/exec, no listen, no thought-content field names outside src/vibe/activity.ts, and no storage.store/writeFile in src/activity/** or src/tui/**"
+
+assumptions:
+  - "Verified 20261124 facts hold at dfd9316: opencode v2.4.1 at /home/vlad/.opencode/bin/opencode (V2 API only), global config has the plugins entry with options {concurrency:1} and backup .bak-20261124-202101; 'opencode serve --port N' for headless checks; never 'opencode run --prompt'; env isolation OPENCODE_CONFIG_DIR/OPENCODE_DB/XDG_*; /api/plugin returns data:[] for config-declared plugins so probe logs are the proof; raw curl to serve gets 401 - use 'opencode api' or @opencode/client"
+  - "@opencode/plugin@2.4.1 typings in opencode-plugin/node_modules match the host's bundled SDK behavior for the APIs used - now backed by live probes, not assumed (research/tui-api.md, research/rpc.md)"
+  - "RPC events are broadcast to all connected clients of the serve instance (proven); tags are render filters only and this is documented, not hidden"
+  - "The installed global config is not modified by any plan task; new options (autoOpen, keybind) are read from the existing plugins entry options verbatim (ctx.options)"
+  - "fake-agent can express the needed activity stream with a new 'activity' scenario (14-step wire spec in research/security-testing.md section 3, THOUGHT_MARKER + sk- canary); no billable vibe-acp call anywhere"
+  - "Vibe 3.1.2 F2 (local builtin tools run under OS permissions, not sandboxed by the ACP jail) still holds and is restated, never weakened"
+  - "tsc-built JSX output (react-jsx + @opentui/solid) loads in the real TUI host (proven in pty); the source-.tsx fallback is also proven if the build ever regresses"
+
+review_findings_resolved:
+  - "critic 1 (DoD(16)/HARD PRIVACY scope): adjudicated GLOBAL by the orchestrator; mechanism recorded in decisions item 4, DoD(16) text, architecture.md rev 2 sections 9.2/9.3/11, and w5's ownership (progress.ts thought-line fix ONLY + progress.test.ts update); enforcement = core mapper discard + RPC schema + grep tests + e2e canary; also recorded for w9 in docs/vibe-live-activity.md"
+  - "critic 2 (DoD(2) failure isolation untested): w7-loading-integration gains an explicit AC - throwaway package copy whose exports['./tui'] entry throws; assert server entry loads and probe ctx.tool.list() shows exactly delegate_to_mistral_vibe (recipe research/tui-api.md (h)); architecture.md rev 2 section 2.8 locks the proven behavior"
+  - "critic 3 (docs/plan write boundary reworded): decision item 17 + w9 AC now read: plan artifacts only inside docs/plan/20261125-vibe-live-activity/ (w1/w2/w10); nothing outside it; never docs/review/**"
+  - "critic 4 (types-only devDeps): solid-js, @opentui/solid, @opentui/core as devDependencies for JSX typecheck - concrete requirement identified; this plan (decisions item 3) is the approval record; devDeps only, no runtime dep, no opencode/@opencode/plugin upgrade; w6 owns package.json accordingly"
+  - "critic 5 (TUI entry correction): locked in decisions item 1 and architecture.md rev 2 sections 2.1/3 - exports { '.': './dist/index.js', './tui': './dist/tui/index.js' }; NO top-level 'tui' field needed for loading (may not be added as an entrypoint); NO 'rpc' field"
+  - "critic 6 (RPC broadcast honesty): decisions item 5 + DoD(14)/(17) + architecture.md rev 2 section 11 - no server-side scoping in 2.4.1; tags filter rendering, not delivery; safety rests on content sanitization; w9 appends this honestly to SECURITY.md"
+  - "critic 7 (kill-criteria): rpc register/events are PROVEN usable from config-declared plugins in 2.4.1 (research/rpc.md) so no redesign; recorded consequence: dispose() does not stop a retained registration's events.emit - plugin cleanup sets a closed flag and stops emitting itself (decisions item 6, architecture.md 2.8/7.5); pre-subscribe events are lost -> snapshot/replay mandatory (DoD(13), architecture 7.4)"
+
+shared_context:
+  opencode-241-tui-rpc:
+    - "LIVE-PROVEN 2.4.1 facts (research/tui-api.md + rpc.md, raw *-probes.jsonl): TUI entry resolves via exports['./tui'] (or root tui.*); top-level 'tui' field is a feature flag only, NOT an entrypoint; NO 'rpc' field needed - ctx.rpc.register works from any config-declared server plugin; host rewrites @opencode/plugin/tui* and @opentui/solid* + solid-js imports to bundled chunks; tsc react-jsx + jsxImportSource '@opentui/solid' LOADS AND RENDERS; jsx() at module scope throws; ui.panel.open false during setup/home route, works in session route; close()=release never cancels; presentation host-decided; multiple claimants share PanelInput; keymap slash via layer commands asserted via keymap.commands(); duplicate binds don't throw, priority wins, fallback slash+palette+dispatch(id); storage.store durable to disk (never for activity), storage.memory ephemeral; non-billable TUI recipe: isolated env + 'opencode serve --port' + 'opencode api --server' + pty via 'timeout 45 script -qec \"opencode --server ... --session <sid>\" pty.log' with OTUI_DUMP_CAPTURES=true, assert JSONL markers + pty strings + client.server.info()==2.4.1 + client.rpc(def).ping round-trip; router.current() = {type:'home'}|{type:'session',sessionID}; throwing tui entry -> WARN stage=read/setup, server entry + ctx.tool.list() unaffected"
+    - "LIVE-PROVEN RPC facts (research/rpc.md): PortableDefinition = {id, methods:{name:{input,output,errors?}}, events:{name:{schema: JSON-Schema type object}}}; 'as const satisfies Rpc.PortableDefinition' with type-only import typechecks on BOTH entries, zero runtime SDK imports in emitted js; plain JSON-Schema infers unknown -> narrow locally; host validates input (rpc.invalid_input), output (rpc.invalid_output), and EMIT payloads (SchemaError - must catch); events emitted before subscribe are LOST -> snapshot/replay mandatory; broadcast to ALL concurrent clients, NO per-session/location scoping (tags are render filters, ?location= is routing not authz); disconnect mid-emit cannot throw; dispose() stops methods but a retained registration's events.emit STILL broadcasts -> cleanup must stop emitting itself; no host payload size limits (5MB/1MB round-tripped) -> self-caps text 4000 / diff 20000 / title 200 / message 1000 / plan 100x500; client.rpc(def).events.on/.subscribe filter the shared SSE stream; event type 'rpc.<id>.<name>'"
+    - "Installed opencode v2.4.1 + @opencode/plugin@2.4.1 facts from plan 20261124 shared_context.opencode-install still hold; do not re-derive; user config md5 7a8b27348638b9421dbc9bb6e0f1707a unchanged by all probes"
+  repo-activity-surface:
+    - "HEAD dfd9316, clean tree except untracked docs/plan/; root gates green (unit 254, integration 43, audit:mandate clean); plugin suite 94 tests green incl. live loading.test.ts; review-final critic proceed 19/19"
+    - "src/vibe/index.ts facade: VibeCoreOptions { projectDir, executablePath?, args?, env?, clientInfo?, logger?, config?, permissionTimeoutMs?, cancelTimeoutMs?, permissionHandler?, onEvent?, onDisconnect? }; VibeAgent { ..., createSession(), runTask(prompt,{signal}?) -> PromptResult, cancel(), close(), dispose() }; exports installReapOnlyGuard; SecretRedactor/DEFAULT_REDACTION_PATTERNS/REDACTED in src/logging/redact.ts, exported from src/logging/index.ts, NOT yet re-exported by the facade (w3 adds it additively)"
+    - "src/acp/client.ts: SessionUpdateEvent { sessionId, update, raw } at :75, onUpdate listeners :205, dispatch :439-452; src/state/reducer.ts:987-1054 variant switch, diff content :541-557, applyChunk :428-459 (thought :441-447); src/core/state.ts PlanEntry/ContextUsage; SDK v1 union 19 variants types.gen.d.ts:2455-2493"
+    - "opencode-plugin/src: index.ts (Plugin.define id opencode-vibe-delegate, installReapOnlyGuard once, semaphore from ctx.options.concurrency, tool delegate_to_mistral_vibe), execute.ts (createVibeAgent({permissionHandler, onEvent}) :164-180), progress.ts:117-120 (thought case forwards capped text - THE adjudicated fix), permission-bridge.ts (save:[] fail-closed), result.ts (sanitize caps, ANSI strip :432-434, surrogate-safe truncation :445-453), cwd.ts, semaphore.ts, timers.ts (nodeTimers unref)"
+    - "opencode-plugin/package.json at dfd9316: exports { '.': './dist/index.js' } only; deps @opencode/plugin 2.4.1 exact + opencode-acp-client file:..; devDeps @types/node, typescript, vitest; tsconfig include src/**/*.ts, rootDir src, outDir dist, strict NodeNext"
+    - "d18b70b turn-closed gate: src/state/store.ts:87-88,127,140,178,190-194 (untouched, authoritative); facade onEvent forwards post-cancel updates (documented) -> emitter-side post-terminal drop flag (reset at prompt_submitted/session_created)"
+    - "tests/fake-agent/fake-agent.mjs scenarios + modifiers (README table); FAKE_AGENT_LOG/FAKE_AGENT_EVENTS JSONL; root vitest 30 s; plugin vitest fileParallelism false, temp dirs /tmp/opencode; plugin tests live under opencode-plugin/tests (never picked up by root vitest or audit:mandate SCAN_DIRS=src/tests/scripts/bin); root eslint . lints opencode-plugin/**"
+    - "Hard rules: spawn arg array shell:false; no listen()/net/http/exec*; logs via src/logging (redacted); ASCII only; one conventional commit per task with full gates; never send model prompts from tests; import-direction enforced solely by tests/unit/vibe-imports.test.ts (BFS from src/vibe/index.ts)"
+  w2-locked-architecture:
+    - "architecture.md rev 2 (same dir) is CONFIRMED zero-TBD: locked package layout (exports '.': dist/index.js + './tui': dist/tui/index.js, no tui/rpc fields, types-only devDeps, tsconfig jsx react-jsx + jsxImportSource @opentui/solid + include src/**/*.tsx), locked 25-type ActivityEvent union + wire fields (opencodeSessionID, seq) + JSON schema with caps, locked store bounds (ring 200, 15 min, max 50 invocations, 32 MiB DEFAULT_MAX_TOTAL_BYTES, caps 4000/20000/200/1000/100x500, closed flag, seq before emit, zero disk), locked RPC id 'opencode-acp-client.vibe-activity' with methods listInvocations/getSnapshot/getEventsAfter/getLatestState/handshake + event 'activity', race-safe subscribe-then-snapshot replay, server wiring rules (closed flag + null registration + dispose; emit errors caught), publisher rules (50-100 ms coalescing, immediate lifecycle/tool/permission, FIFO, final flush), TUI panel design (header/selector/feed/plan/tools+diffs/permissions/usage/summary, responsive via panel.width, panel-scoped scroll layer, auto-open once per matching session, close=input.close() only), security model (two-layer sanitize, GLOBAL thought exclusion, broadcast honesty, no disk, F2, grep rules, DoS bounds)"
+    - "Locked test file names: root tests/unit/vibe-activity-{mapping,thought,sanitize,lifecycle}.test.ts + tests/integration/vibe-activity.test.ts; plugin tests/unit/{rpc,store,sanitize,publisher,session-wiring,execute-activity,index,execute,progress}.test.ts + tests/unit/tui/{client,panel,grep}.test.ts(x); plugin tests/integration/{loading-activity,rpc-serve-activity,publish-activity,e2e-activity}.test.ts; tests/fake-agent scenario 'activity' (14-step wire spec, THOUGHT_MARKER='thought-marker-7f3a9c', CANARY_SECRET='sk-testcanary1234567890abcdef')"
+    - "research/ files (read, do not re-derive): tui-api.md, rpc.md, acp-mapping.md, security-testing.md + raw tui-api-probes.jsonl, rpc-probes.jsonl"
+
+tasks:
+  - id: w1-tui-api
+    title: "Verify the opencode v2.4.1 TUI plugin surface (loading, session.panel, keymap/slash, JSX build, headless proof)"
+    description: |
+      Read-only research. OUTPUT (completed): research/tui-api.md +
+      research/tui-api-probes.jsonl. Key verdicts: TUI entry resolves via
+      exports['./tui'] (top-level 'tui' field is a feature flag only);
+      tsc react-jsx + jsxImportSource '@opentui/solid' loads and renders;
+      session.panel semantics, keymap slash/bind semantics, storage.memory vs
+      store, non-billable pty verification recipe, router.current() shape,
+      and throwing-tui-entry failure isolation all live-proven (section (h)).
+    wave: 1
+    depends_on: []
+    agent: gem-researcher
+    status: completed
+    retries_used: 0
+    context_cluster: opencode-241-tui-rpc
+    exploration_mode: deep
+    acceptance_criteria:
+      - "research/tui-api.md answers (a)-(h) with d.ts file:line citations and live probe outputs from /tmp/opencode throwaway projects"
+      - "The dual server+TUI package.json layout is proven live via exports['./tui'] (probe-field/probe-field2 prove the field alone does NOT register an entrypoint)"
+      - "A concrete non-billable TUI-load verification recipe exists (section (f)) usable by w7-loading-integration"
+      - "ctrl+shift+v conflict-check method specified (keymap.active()/shortcuts with priority-layer probe) with the slash+palette+dispatch fallback"
+      - "No file outside docs/plan/20261125-vibe-live-activity/ was modified; user config md5 unchanged (7a8b27348638b9421dbc9bb6e0f1707a); no billable call"
+    handoff:
+      constraints:
+        - "Read-only wrt src/, opencode-plugin/, tests/, docs/ elsewhere, user config; throwaway probes only in /tmp/opencode"
+        - "ASCII only; no billable inference; never 'opencode run --prompt'"
+      relevant_context:
+        - "shared_context.opencode-241-tui-rpc"
+      high_risk_signals: ["architecture", "cross_domain_impact"]
+      critic_signals: ["architecture"]
+
+  - id: w1-rpc
+    title: "Verify the 2.4.1 RPC contract end-to-end (register/emit/call/subscribe, package fields, race and disconnect behavior)"
+    description: |
+      Read-only research. OUTPUT (completed): research/rpc.md +
+      research/rpc-probes.jsonl. Key verdicts: NO package.json 'rpc' field
+      needed (probed 3 ways); PortableDefinition with `as const satisfies
+      Rpc.PortableDefinition` + type-only import typechecks on both entries
+      with zero runtime SDK imports; pre-subscribe events are LOST (snapshot/
+      replay mandatory); broadcast to all clients with NO scoping; disconnect
+      mid-emit cannot throw; dispose() does not stop a retained registration's
+      emit; no host payload size limits (self-cap); host validates
+      input/output/emit payloads.
+    wave: 1
+    depends_on: []
+    agent: gem-researcher
+    status: completed
+    retries_used: 0
+    context_cluster: opencode-241-tui-rpc
+    exploration_mode: question
+    acceptance_criteria:
+      - "research/rpc.md answers (a)-(g) with d.ts citations and live probe outputs"
+      - "The package.json field requirement is resolved with a live probe: add NO field"
+      - "A minimal register->emit->client.rpc().events.on round trip demonstrated non-billably against 'opencode serve', incl. disconnect and dispose cases"
+      - "The shared-definition-without-runtime-SDK-import pattern proven to typecheck on both entries"
+      - "No file outside docs/plan/20261125-vibe-live-activity/ modified; user config untouched; no billable inference"
+    handoff:
+      constraints:
+        - "Read-only wrt repo files; probes in /tmp/opencode only, full env isolation"
+        - "ASCII only; never 'opencode run --prompt'; raw curl gets 401 - use 'opencode api' or @opencode/client"
+      relevant_context:
+        - "shared_context.opencode-241-tui-rpc"
+      high_risk_signals: ["architecture", "shared_state"]
+      critic_signals: ["architecture", "cross_domain_impact"]
+
+  - id: w1-acp-mapping
+    title: "Inventory ACP session/update variants and lock the normalized activity event model for the core"
+    description: |
+      Read-only research over the repo. OUTPUT (completed):
+      research/acp-mapping.md. Total mapping: 19 SDK variants + facade
+      lifecycle points -> ActivityEvent union of 25 types (9 lifecycle /
+      4 assistant / 4 tool / 4 permission / 4 usage-diag; base {invocationId,
+      at, sessionId?}); agent_thought_chunk -> reasoning_activity {active}
+      with text discarded at the mapper; progress.ts:117-120 replacement
+      specified (neutral 'Reasoning', GLOBAL DoD 16); additive facade delta
+      (onActivity + invocationId randomUUID + redactor re-export + post-
+      terminal drop flag reset at prompt_submitted/session_created); TS union
+      + RPC JSON schema with caps.
+    wave: 1
+    depends_on: []
+    agent: gem-researcher
+    status: completed
+    retries_used: 0
+    context_cluster: repo-activity-surface
+    exploration_mode: trace
+    acceptance_criteria:
+      - "research/acp-mapping.md contains the total mapping table with reducer line citations and the exact ActivityEvent TS union + JSON schema"
+      - "The thought-exclusion point is specified precisely with the proving tests"
+      - "The additive facade delta is enumerated with no change to onEvent/consumer A"
+      - "No file outside docs/plan/20261125-vibe-live-activity/ modified"
+    handoff:
+      constraints:
+        - "Read-only; ASCII only; reuse existing reducer semantics"
+      relevant_context:
+        - "shared_context.repo-activity-surface"
+      high_risk_signals: ["security_sensitive", "shared_state"]
+      critic_signals: ["cross_domain_impact"]
+
+  - id: w1-security-tests
+    title: "Security model and test strategy for live activity (RPC payloads, TUI safety, loading/e2e tests)"
+    description: |
+      Read-only research. OUTPUT (completed): research/security-testing.md.
+      Two-layer sanitization (core mapper + store append), GLOBAL thought
+      exclusion incl. progress.ts, broadcast honesty note, nothing to disk,
+      TUI grep rules, close=input.close() only, permissions informational
+      only, F2 restated, DoS bounds (200 ring / 15 min / 50 invocations /
+      32 MiB locked / self-capped payloads), publisher throttle rules, full
+      test matrix mapping DoD items to concrete files, and the fake-agent
+      'activity' scenario 14-step wire spec with THOUGHT_MARKER and sk-
+      canary (section 3).
+    wave: 1
+    depends_on: []
+    agent: gem-researcher
+    status: completed
+    retries_used: 0
+    context_cluster: repo-activity-surface
+    exploration_mode: audit
+    acceptance_criteria:
+      - "research/security-testing.md contains the full security model with citations and the complete test matrix mapping DoD (3),(13)-(19) to concrete test files/scenarios"
+      - "The fake-agent 'activity' scenario wire spec is implementable as written (section 3)"
+      - "Grep-assertion list for src/tui/** and payload redaction enumerated (section 4)"
+      - "No file outside docs/plan/20261125-vibe-live-activity/ modified; user config untouched"
+    handoff:
+      constraints:
+        - "Read-only; ASCII only; treat handoff high_risk signals as authoritative; no billable inference in any proposed test"
+      relevant_context:
+        - "shared_context.repo-activity-surface"
+      high_risk_signals: ["security_sensitive", "shared_state", "cross_domain_impact"]
+      critic_signals: ["cross_domain_impact"]
+
+  - id: w2-architecture-gate
+    title: "Architecture consolidation gate (planner re-invocation, rev 2)"
+    description: |
+      OUTPUT (completed by this invocation): architecture.md revision 2
+      (CONFIRMED, zero TBDs) + plan.yaml revision 2 (this file). All four W1
+      research files reconciled preferring live-proven evidence; the seven
+      critic findings are closed and recorded in review_findings_resolved;
+      W3-W10 locked with exact files/interfaces/test names and
+      non-overlapping same-wave ownership.
+    wave: 2
+    depends_on: [w1-tui-api, w1-rpc, w1-acp-mapping, w1-security-tests]
+    agent: gem-planner
+    status: completed
+    retries_used: 0
+    acceptance_criteria:
+      - "architecture.md rev 2 has zero open TBDs; every API shape, file path, interface and test name is concrete and evidence-backed"
+      - "plan.yaml rev 2 emitted with revision: 2, planner_revision_used: true, W1+W2 completed with output files, W3-W10 concrete with disjoint wave ownership, and review_findings_resolved mapping all 7 critic items"
+      - "Only docs/plan/20261125-vibe-live-activity/ was written (architecture.md, plan.yaml)"
+    handoff:
+      constraints:
+        - "Planning only; write only under docs/plan/20261125-vibe-live-activity/"
+        - "ASCII only"
+      relevant_context:
+        - "research/tui-api.md, research/rpc.md, research/acp-mapping.md, research/security-testing.md; architecture.md rev 1"
+      high_risk_signals: ["architecture", "cross_domain_impact"]
+      critic_signals: ["architecture", "cross_domain_impact"]
+
+  - id: w3-core-activity
+    title: "Core: normalized activity emitter in src/vibe (additive onActivity) + redactor re-export + root unit/integration tests"
+    description: |
+      Implement the locked core delta per architecture.md rev 2 sections 5/9
+      and research/acp-mapping.md: new src/vibe/activity.ts with the 25-type
+      ActivityEvent union, the total SessionUpdate->ActivityEvent mapping
+      (agent_thought_chunk -> reasoning_activity {active:true}, NEVER reads
+      update.content), layer-1 sanitize (SecretRedactor + ANSI/OSC/CSI strip +
+      control-char removal + caps 4000/20000/200/1000/100x500, surrogate-safe
+      truncation), and lifecycle emission from createVibeAgent/createSession/
+      runTask/cancel/dispose (invocation_started, process_started,
+      acp_initialized, session_created, prompt_submitted,
+      completed/cancelled/failed, process_exited); VibeCoreOptions gains
+      optional onActivity wired next to onEvent (index.ts:334-342 pattern);
+      VibeAgent gains invocationId (crypto.randomUUID per instance); emitter-
+      side post-terminal drop flag (set at terminal, reset at
+      prompt_submitted/session_created; d18b70b gate store.ts stays
+      authoritative and untouched); re-export SecretRedactor/
+      DEFAULT_REDACTION_PATTERNS/REDACTED from the facade. onEvent, consumer A
+      (src/app.ts) and all existing behavior unchanged. Owns: src/vibe/**,
+      tests/unit/vibe-activity-{mapping,thought,sanitize,lifecycle}.test.ts,
+      tests/integration/vibe-activity.test.ts.
+    wave: 3
+    depends_on: [w2-architecture-gate]
+    agent: gem-implementer
+    status: pending
+    retries_used: 0
+    context_cluster: w2-locked-architecture
+    acceptance_criteria:
+      - "npm run build, typecheck, lint, unit, integration, audit:mandate all pass at root with the new tests (counts >= 254/43 plus new)"
+      - "tests/unit/vibe-imports.test.ts and vibe-facade.test.ts still pass (src/vibe/activity.ts imports no tui/cli; onEvent path unchanged)"
+      - "Unit tests prove: total variant mapping per acp-mapping.md section 2, agent_thought_chunk text (marker) absent from every emitted event field, lifecycle sequence incl. cancel and post-terminal drop, redaction/ANSI/caps at layer 1"
+      - "tests/integration/vibe-activity.test.ts drives createVibeAgent with onActivity over fake-agent stream/cancel+late-updates/permission/conn-loss and asserts the normalized sequence incl. reasoning_activity and no thought text (FAKE_AGENT_LOG/FAKE_AGENT_EVENTS cross-check)"
+      - "One conventional commit on main with full gates before commit"
+    handoff:
+      constraints:
+        - "Own src/vibe/** and tests/unit/vibe-activity*.test.ts + tests/integration/vibe-activity*.test.ts only; do not touch opencode-plugin/ or other src/ modules"
+        - "Additive only: no behavior change to onEvent/app.ts; ASCII; no new root dependencies; logs via src/logging; fake-agent only, no billable inference; never write under docs/plan/** or docs/review/**"
+      relevant_context:
+        - "architecture.md rev 2 sections 5/9; research/acp-mapping.md; shared_context.w2-locked-architecture; src/state/reducer.ts:987-1054; src/acp/client.ts:75,439-452; src/logging/redact.ts"
+      high_risk_signals: ["architecture", "security_sensitive", "shared_state"]
+      critic_signals: ["architecture"]
+
+  - id: w4-rpc-store
+    title: "Plugin: shared RPC contract + bounded activity store + sanitizer + throttled publisher (unit + contract tests)"
+    description: |
+      Implement per architecture.md rev 2 sections 5-8:
+      opencode-plugin/src/rpc.ts (shared literal `as const satisfies
+      Rpc.PortableDefinition`, type-only SDK import, id
+      'opencode-acp-client.vibe-activity', methods listInvocations/
+      getSnapshot/getEventsAfter/getLatestState/handshake, event 'activity'
+      with the wire JSON schema incl. seq/opencodeSessionID and
+      additionalProperties:false per variant; zero runtime SDK imports in
+      emitted js), src/activity/sanitize.ts (layer-2: facade-exported
+      SecretRedactor + ANSI strip + control chars + caps, surrogate-safe),
+      src/activity/store.ts (per-invocation records; seq assigned at append
+      BEFORE emit; ring 200; 15 min completed retention with unref'd sweeper
+      via timers.ts; max 50 invocations evict-oldest-completed-first;
+      DEFAULT_MAX_TOTAL_BYTES = 32 MiB byte-accounted eviction; closed flag at
+      terminal drops later appends; snapshot/eventsAfter/listInvocations/
+      latestState; zero disk), src/activity/publisher.ts (FIFO; 50-100 ms text
+      coalescing with unref'd trailing flush; consecutive identical
+      reasoning_activity collapsed; usage last-wins; lifecycle/tool/permission
+      immediate; final text flushed before terminal; emit errors caught).
+      Owns those files + tests/unit/{rpc,store,sanitize,publisher}.test.ts +
+      tests/helpers (manual timers, fake RpcRegistration). Contract tests
+      prove register/handler/emit shapes and emit-error tolerance.
+    wave: 4
+    depends_on: [w3-core-activity]
+    agent: gem-implementer
+    status: pending
+    retries_used: 0
+    context_cluster: w2-locked-architecture
+    acceptance_criteria:
+      - "Plugin builds/typechecks against @opencode/plugin@2.4.1; root lint (lints opencode-plugin/**) green"
+      - "Unit tests prove: seq monotonicity assigned before emit and dedupe, ring cap 200 with eviction, 15 min expiry with injected clock, closed-flag drops post-terminal appends, max-50 and 32 MiB eviction oldest-completed-first, sanitize redaction+ANSI+caps at layer 2, publisher coalescing/ordering/final-flush/immediate-transitions/emit-error tolerance, and rpc.ts typechecks as PortableDefinition on both entries with zero runtime SDK imports in dist"
+      - "Contract tests with a fake registration prove handler shapes, emit args, and that emit rejection does not propagate"
+      - "One conventional commit on main with full gates before commit"
+    handoff:
+      constraints:
+        - "Own opencode-plugin/src/rpc.ts, src/activity/{store,sanitize,publisher}.ts, tests/unit/{rpc,store,sanitize,publisher}.test.ts, tests/helpers (non-tui) only; do not touch index.ts/execute.ts/progress.ts (w5), src/tui/** or package.json/tsconfig (w6)"
+        - "ASCII; no disk writes for activity data; timers unref'd via timers.ts; no network; plugin passes root eslint mandate rules; never write under docs/plan/** or docs/review/**"
+      relevant_context:
+        - "architecture.md rev 2 sections 5-8; research/rpc.md; research/security-testing.md; shared_context.w2-locked-architecture"
+      high_risk_signals: ["architecture", "security_sensitive", "shared_state"]
+      critic_signals: ["architecture", "cross_domain_impact"]
+
+  - id: w5-server-publish
+    title: "Plugin server: register RPC in setup and wire onActivity -> sanitize -> store -> publisher -> events.emit in execute; progress.ts thought-line fix (GLOBAL DoD 16)"
+    description: |
+      Implement per architecture.md rev 2 sections 3/7.5/9.3:
+      src/index.ts setup additionally calls
+      ctx.rpc.register(VIBE_ACTIVITY_RPC, handlers) once (idempotent), handlers
+      backed by the store (listInvocations/getSnapshot/getEventsAfter/
+      getLatestState/handshake); cleanup sets the closed flag, nulls the
+      registration reference, then calls registration.dispose() (dispose alone
+      does not stop a retained registration's emit - proven).
+      src/activity/session.ts: per-invocation wiring (invocationId from
+      agent.invocationId, opencodeSessionID = tool context sessionID, status
+      transitions incl. 'cancelling' on abort before the terminal event).
+      src/execute.ts: passes onActivity into createVibeAgent (additive
+      alongside the existing onEvent -> runLog/progress) and routes events
+      through sanitize -> store.append -> publisher ->
+      registration.events.emit('activity', wireEvent) with emit rejections
+      caught; terminal event emitted from the result status in
+      try/catch/finally before dispose. src/progress.ts: ONLY the
+      agent_thought_chunk case at :117-120 changes - separate case offering the
+      neutral status 'Reasoning' (chunkText never called for thoughts); every
+      other line byte-identical; tests/unit/progress.test.ts updated in the
+      same commit. Tool id/result schema/semaphore/cwd/permission-bridge
+      unchanged. Owns: src/index.ts, src/execute.ts, src/progress.ts,
+      src/activity/session.ts, tests/unit/{index,execute,progress,
+      session-wiring,execute-activity}.test.ts,
+      tests/integration/publish-activity.test.ts.
+    wave: 5
+    depends_on: [w4-rpc-store]
+    agent: gem-implementer
+    status: pending
+    retries_used: 0
+    context_cluster: w2-locked-architecture
+    acceptance_criteria:
+      - "Plugin build/typecheck/test green; root gates green (lint covers opencode-plugin/**)"
+      - "Unit tests with mocked ctx.rpc prove: register called once in setup with the shared definition; cleanup sets closed flag + nulls reference + dispose; handlers serve the five methods from the store; emit called with seq-tagged sanitized wire events; emit rejection does not break execute"
+      - "execute-activity tests prove: onActivity wired additively (onEvent/runLog untouched), invocation_started carries invocationId + opencodeSessionID, cancelling emitted on abort before cancelled, terminal event closes the store record, late appends dropped, slot release + dispose in finally unchanged, tool id/result schema unchanged"
+      - "progress.test.ts proves the thought case sends only the neutral 'Reasoning' status and never 'Vibe: <thought text>'; all other progress cases byte-identical behavior"
+      - "tests/integration/publish-activity.test.ts (fake-agent driven) asserts the full published sequence for stream/permission/cancel scenarios and that no thought text is emitted"
+      - "One conventional commit on main with full gates before commit"
+    handoff:
+      constraints:
+        - "Own src/index.ts, src/execute.ts, src/progress.ts (thought-line fix ONLY), src/activity/session.ts and the named tests only; do NOT edit package.json/tsconfig (w6) or src/tui/** (w6) or src/rpc.ts/store/publisher/sanitize (w4); parallel with w6 in wave 5 on disjoint files"
+        - "Keep semaphore/cwd/permission-bridge/result behavior identical; ASCII; no new deps; no process.on outside the single guard call site; logs via core logger only; fake-agent only; never write under docs/plan/** or docs/review/**"
+      relevant_context:
+        - "architecture.md rev 2 sections 3/7.5/9.3; research/rpc.md; research/acp-mapping.md sections 3-6; shared_context.w2-locked-architecture; opencode-plugin/src/execute.ts:164-180; progress.ts:112-154"
+      high_risk_signals: ["architecture", "security_sensitive", "shared_state", "cross_domain_impact"]
+      critic_signals: ["architecture", "cross_domain_impact"]
+
+  - id: w6-tui-panel
+    title: "Plugin TUI: exports['./tui'] entry + types-only devDeps + jsx tsconfig, session.panel claim, panel component, /vibe-activity + ctrl+shift+v, auto-open, race-safe client"
+    description: |
+      Implement per architecture.md rev 2 sections 2/3/10 and the proven
+      tui-api verdicts. package.json: exports becomes { '.': './dist/index.js',
+      './tui': './dist/tui/index.js' } (NO top-level tui/rpc fields);
+      devDependencies ADD types-only solid-js, @opentui/solid, @opentui/core
+      (approval recorded in plan decisions; no runtime dep, no @opencode/plugin
+      upgrade; re-run npm install inside opencode-plugin/ after the root
+      rebuild because file:.. is a snapshot copy). tsconfig.json: ADD
+      "jsx": "react-jsx", "jsxImportSource": "@opentui/solid", include
+      "src/**/*.tsx". src/tui/index.ts: default export Plugin.define({ id:
+      'opencode-acp-client.vibe-activity', setup }) from
+      '@opencode/plugin/tui' (host-rewritten); per-registration try/catch;
+      ui.slot({ append: 'session.panel', render gated on input.name ===
+      PANEL_NAME }); keymap.layer global command { id:
+      'opencode-acp-client.vibe-activity.toggle', slash: { name:
+      'vibe-activity' }, palette: true, bind: options.keybind ??
+      'ctrl+shift+v', run toggles ui.panel.open/close }. Elements created only
+      inside render/setup (never module scope). src/tui/client.ts:
+      subscribe-then-snapshot (events.on FIRST, then listInvocations +
+      getSnapshot/getEventsAfter), dedupe by (invocationId, seq), per-
+      invocation models, auto-open ONCE per invocation when the event's
+      opencodeSessionID equals ui.router.current() session and
+      options.autoOpen !== false (never focus(); runs from the event handler
+      since ui.panel.open returns false during setup), expired history ->
+      latest snapshot + 'history expired' note. src/tui/panel.tsx: header
+      (short invocationId, status badge, opencode session), selector when >1
+      invocation, scrollbox feed with auto-scroll unless scrolled up, plan
+      updated in place, live assistant output, tools + collapsible capped
+      diffs, permissions informational, usage single deduped indicator,
+      summary; responsive via panel.width (compact < ~60 cols, hide diffs);
+      panel-scoped scroll keymap layer with target + priority. Close calls
+      only input.close(). Owns: package.json, tsconfig.json, src/tui/**,
+      tests/unit/tui/{client,panel,grep}.test.ts(x), tests/helpers/tui-*.
+    wave: 5
+    depends_on: [w4-rpc-store]
+    agent: gem-implementer
+    status: pending
+    retries_used: 0
+    context_cluster: w2-locked-architecture
+    acceptance_criteria:
+      - "Plugin build/typecheck/test green incl. new tui unit tests; root lint green over src/tui/**; server exports '.' unchanged (dist/index.js)"
+      - "Unit tests (mocked TUI Context) prove: subscribe+snapshot race safety and dedupe by (invocationId, seq), replay of pre-subscribe events via getSnapshot/getEventsAfter, auto-open once + session match + options.autoOpen===false disables + never focus(), selector isolation across invocations, close-without-cancel (no rpc/signal code runs on close), narrow rendering, scrolling, live updates, unload cleanup"
+      - "tests/unit/tui/grep.test.ts proves src/tui/** never imports opencode-acp-client/child_process/spawn/exec/net/http/listen and contains no thought-content field names; and src/activity/** + src/tui/** contain no storage.store/writeFile"
+      - "Package layout matches the locked verdict exactly (exports['./tui'] + dist/tui/index.js, jsx build settings, types-only devDeps) so w7 can load it in the real TUI"
+      - "One conventional commit on main with full gates before commit"
+    handoff:
+      constraints:
+        - "Own package.json, tsconfig.json, src/tui/**, tests/unit/tui/**, tests/helpers/tui-* only; do NOT edit src/index.ts/execute.ts/progress.ts/activity (w5/w4); keep server exports '.' byte-identical; parallel with w5 in wave 5 on disjoint files"
+        - "TUI code imports only '@opencode/plugin/tui', the shared ./rpc.js literal, the host-provided solid JSX runtime, and local files; never spawns anything; ASCII; devDeps types-only; never write under docs/plan/** or docs/review/**"
+      relevant_context:
+        - "research/tui-api.md (loading/JSX/slot/keymap/storage verdicts + headless recipe + failure isolation); architecture.md rev 2 sections 2/3/10; shared_context.w2-locked-architecture; src/rpc.ts from w4"
+      high_risk_signals: ["architecture", "cross_domain_impact", "shared_state"]
+      critic_signals: ["architecture", "cross_domain_impact"]
+
+  - id: w7-loading-integration
+    title: "Real opencode v2.4.1 loading + RPC round-trip integration tests (server and TUI entries, incl. broken-tui-entry isolation)"
+    description: |
+      Implement the loading/integration suite per the locked recipe
+      (architecture.md rev 2 section 2.6, research/tui-api.md (f)/(h),
+      research/rpc.md): in /tmp/opencode throwaway projects with full env
+      isolation, (a) boot 'opencode serve --port N' with the plugin configured
+      and drive client.rpc(VIBE_ACTIVITY_RPC) from a Node test using the
+      plugin's @opencode/client: handshake, register side effects, publish via
+      the store handlers, subscribe via events.on AND data.on('rpc.<id>.activity'),
+      snapshot/getEventsAfter replay, pre-subscribe-loss covered by replay,
+      race dedupe, disconnect mid-stream (server must not throw), dispose/
+      unload, multi-session broadcast (assert delivery; documented honestly);
+      (b) boot the real TUI under the pty recipe and assert the TUI entry
+      loaded (JSONL markers + pty strings + client.server.info()==2.4.1 +
+      client.rpc(def).ping round-trip), the panel claim and /vibe-activity
+      slash are registered (keymap.commands()), and the tool id is still
+      exactly delegate_to_mistral_vibe via probe ctx.tool.list(); (c)
+      BROKEN-TUI-ENTRY ISOLATION (critic item 2): throwaway package copy
+      whose exports['./tui'] entry throws; assert the server entry still
+      loads and probe ctx.tool.list() still shows exactly
+      delegate_to_mistral_vibe, plus the opencode.log WARN stage=read/setup
+      lines; (d) assert the user's global config md5 is unchanged. Never
+      'opencode run --prompt'; never plugin add/remove. Owns:
+      opencode-plugin/tests/integration/loading-activity.test.ts,
+      tests/integration/rpc-serve-activity.test.ts, and new serve-probe
+      helpers under tests/integration/helpers/ (new files only).
+    wave: 6
+    depends_on: [w5-server-publish, w6-tui-panel]
+    agent: gem-implementer
+    status: pending
+    retries_used: 0
+    context_cluster: w2-locked-architecture
+    acceptance_criteria:
+      - "All new integration tests pass against the real installed opencode v2.4.1 non-billably, with env isolation, temp dirs, bounded timeouts (raised only in the boot/loading file), and no orphan processes"
+      - "Assertions include: exact tool id delegate_to_mistral_vibe via probe; rpc round trip register->emit->events.on + data.on->snapshot->getEventsAfter->listInvocations->getLatestState->handshake incl. race dedupe, pre-subscribe replay, disconnected client, unload/dispose; TUI entry loaded + panel + /vibe-activity slash per the locked pty recipe; broken-tui-entry package: server entry loads, ctx.tool.list() shows exactly delegate_to_mistral_vibe, WARN stage=read/setup logged; global config md5 unchanged"
+      - "Plugin + root gates green"
+      - "One conventional commit on main with full gates before commit"
+    handoff:
+      constraints:
+        - "Own the named new integration tests + new helper files only; do not edit src/"
+        - "/tmp/opencode only; OPENCODE_CONFIG_DIR/OPENCODE_DB/XDG_* isolation; 'opencode serve' not '--standalone'; no billable prompts; raw curl gets 401 - use 'opencode api'/client; ASCII; assert cleanup; never write under docs/plan/** or docs/review/**"
+      relevant_context:
+        - "architecture.md rev 2 section 2.6/2.8; research/tui-api.md (f)/(h); research/rpc.md; shared_context.w2-locked-architecture; docs/plan/20261124-opencode-vibe-plugin/research/testing.md section 4; opencode-plugin/tests/integration/loading.test.ts patterns"
+      high_risk_signals: ["cross_domain_impact", "shared_state"]
+      critic_signals: ["cross_domain_impact"]
+
+  - id: w8-e2e-suites
+    title: "E2E fake-agent activity suites: 'activity' scenario, full sequence, concurrency/isolation, cancel, reload recovery"
+    description: |
+      Implement the e2e layer per research/security-testing.md sections 2-3:
+      new fake-agent prompt scenario 'activity' in tests/fake-agent/
+      fake-agent.mjs exactly per the 14-step wire spec (THOUGHT_MARKER
+      'thought-marker-7f3a9c' in two thought chunks + markdown plan_update,
+      CANARY_SECRET 'sk-testcanary1234567890abcdef' in tool content text and
+      notice description; tool_call + diff updates; plan/plan_update items;
+      usage x2; permission request; cancel tail with late-updates modifier),
+      README table updated in the same commit; plugin e2e tests driving the
+      real execute path asserting the emitted RPC sequence: coalesced chunks,
+      reasoning indicator only (marker in NO event/snapshot/log), plan in
+      place, tool diffs capped with [redacted] canary, usage deduped last-wins,
+      permission informational, info notice -> no event, markdown plan_update
+      -> no event; two concurrent invocations isolated (distinct
+      invocationIds, semaphore respected, separate store records); abort ->
+      cancelling -> cancelled with late updates dropped (cannot reopen);
+      mid-invocation subscriber reload recovery (re-subscribe -> snapshot+
+      replay exact, dedupe, expired-history fallback); buffer/expiry bounds at
+      integration level. Owns: tests/fake-agent/{fake-agent.mjs,README.md},
+      opencode-plugin/tests/integration/e2e-activity.test.ts.
+    wave: 7
+    depends_on: [w7-loading-integration]
+    agent: gem-implementer
+    status: pending
+    retries_used: 0
+    context_cluster: w2-locked-architecture
+    acceptance_criteria:
+      - "fake-agent 'activity' scenario implemented per the wire spec with README table updated; root unit+integration stay green"
+      - "All e2e tests pass: full normalized sequence, thought-marker exclusion at the RPC boundary, canary redaction on the wire, isolation, cancel representation, reload recovery, bounds"
+      - "No billable inference anywhere; no orphan processes; env isolation; 30 s timeouts"
+      - "Root + plugin gates all green"
+      - "One conventional commit on main with full gates before commit"
+    handoff:
+      constraints:
+        - "Own tests/fake-agent/{fake-agent.mjs,README.md} and opencode-plugin/tests/integration/e2e-activity.test.ts only"
+        - "Fake-agent only; never send a model prompt; ASCII; temp dirs; assert process cleanup; never write under docs/plan/** or docs/review/**"
+      relevant_context:
+        - "research/security-testing.md sections 2-3 (test matrix + wire spec); shared_context.w2-locked-architecture; tests/fake-agent/README.md; tests/fake-agent/fake-agent.mjs:51-63,214-216,278-282,733-758"
+      high_risk_signals: ["security_sensitive", "shared_state"]
+      critic_signals: ["cross_domain_impact"]
+
+  - id: w9-docs
+    title: "Docs: vibe-live-activity.md + updates to README, opencode-plugin.md, architecture.md, AGENTS.md, SECURITY.md (append-only)"
+    description: |
+      Write the documentation set per architecture.md rev 2 section 13: new
+      docs/vibe-live-activity.md (feature overview, panel layout,
+      /vibe-activity and ctrl+shift+v + options.keybind, options.autoOpen,
+      event model, bounds, security notes incl. the GLOBAL no-thought-content
+      guarantee, broadcast honesty (tags are render filters, not access
+      control; any client on the serve instance receives sanitized events),
+      F2, manual warned live smoke test procedure); update README.md,
+      docs/opencode-plugin.md, docs/architecture.md (component map incl.
+      exports '.' + './tui' entries and the RPC contract), AGENTS.md;
+      append-only new section in SECURITY.md. State supported version opencode
+      v2.4.1 V2 API only, that the TUI never spawns Vibe, and that panel close
+      never cancels.
+    wave: 8
+    depends_on: [w8-e2e-suites]
+    agent: gem-documentation-writer
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "docs/vibe-live-activity.md exists and matches implemented behavior; the five existing docs are updated accurately; SECURITY.md change is append-only (diff-verified)"
+      - "Zero modifications under docs/plan/** (the only allowed plan writes are inside docs/plan/20261125-vibe-live-activity/ by w1/w2/w10) and zero under docs/review/** (git diff --name-only)"
+      - "ASCII only; no credentials; supported-version statement present; manual live smoke test documented and referenced by no automated test; broadcast-honesty and no-thought-content statements present"
+      - "Root lint and audit:mandate still pass; one conventional commit with full gates"
+    handoff:
+      constraints:
+        - "Own docs/vibe-live-activity.md, README.md, docs/opencode-plugin.md, docs/architecture.md, AGENTS.md, SECURITY.md (append-only); never docs/plan/** or docs/review/**"
+        - "ASCII; docs must state limits honestly (F2, bounds, broadcast, no thought content, no billable tests)"
+      relevant_context:
+        - "architecture.md rev 2 (in docs/plan/20261125-vibe-live-activity/); implemented behavior from w3-w8; SECURITY.md current text; shared_context.w2-locked-architecture"
+      high_risk_signals: ["security_sensitive", "cross_domain_impact"]
+      critic_signals: ["cross_domain_impact"]
+
+  - id: w10-final-review
+    title: "Final independent critic review of all 20 DoD items + serial gates + grep assertions + review-final.md"
+    description: |
+      Independent review (never self-assessed). Audit the whole change against
+      the 20 definition_of_done items (DoD(16) GLOBAL); run all gates serially
+      and record true exit codes (root build/typecheck/lint/unit/integration/
+      audit:mandate; plugin build/typecheck/full test suite; headless loading
+      + docs/opencode-plugin-verify.sh); grep-assert: src/tui/** has no
+      opencode-acp-client/child_process/spawn/listen and no thought-content
+      field; no storage.store/writeFile in src/activity/** or src/tui/**; no
+      activity data to disk anywhere; redaction present on every RPC payload
+      path (both sanitize layers); tool id still exactly
+      delegate_to_mistral_vibe; user config md5 unchanged; no billable
+      inference in tests; broken-tui-entry isolation test present and green.
+      Record a PASS/FAIL verdict with evidence per DoD item; remediate or
+      adjudicate any blocking finding. Output: review-final.md.
+    wave: 9
+    depends_on: [w9-docs]
+    agent: gem-reviewer
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "review-final.md under docs/plan/20261125-vibe-live-activity/ records a PASS/FAIL verdict with evidence for each of the 20 DoD items and all serial gate outputs"
+      - "All grep/hard-constraint checks recorded with outputs; any finding either remediated with a follow-up commit (full gates) or adjudicated with justification"
+      - "Critic verdict (proceed / blocked) recorded; decision blockers listed if any"
+      - "The only files this task writes are inside docs/plan/20261125-vibe-live-activity/ (review-final.md, plus remediation only if an approved finding requires it)"
+    handoff:
+      constraints:
+        - "Write only under docs/plan/20261125-vibe-live-activity/ unless remediating an approved finding; read-only review otherwise; never docs/review/**"
+        - "ASCII; run gates serially with true exit codes; no billable calls"
+      relevant_context:
+        - "plan.yaml rev 2 definition_of_done + review_findings_resolved; architecture.md rev 2; docs/plan/20261124-opencode-vibe-plugin/review-final.md as the format precedent; shared_context.w2-locked-architecture"
+      high_risk_signals: ["architecture", "security_sensitive", "cross_domain_impact", "shared_state"]
+      critic_signals: ["architecture", "cross_domain_impact"]

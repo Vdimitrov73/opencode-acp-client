@@ -1,0 +1,4 @@
+# Vibe project configuration.
+# Written by gem-team-vibe-port so a fresh session in this repo starts as the gem-team
+# orchestrator. Delete this file (or change default_agent) to return to Vibe's default agent.
+default_agent = "gem-orchestrator"
