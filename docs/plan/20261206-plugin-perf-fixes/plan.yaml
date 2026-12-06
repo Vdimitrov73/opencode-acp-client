@@ -392,7 +392,7 @@ tasks:
     wave: 3
     depends_on: [P01]
     agent: gem-implementer
-    status: pending
+    status: completed
     retries_used: 0
     context_cluster: perf-research
     acceptance_criteria:
