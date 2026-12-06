@@ -431,7 +431,7 @@ tasks:
     wave: 4
     depends_on: [P01, P02, P03, P04, P05]
     agent: gem-documentation-writer
-    status: pending
+    status: completed
     retries_used: 0
     acceptance_criteria:
       - docs/architecture.md and docs/vibe-live-activity.md describe the implemented behavior (single sanitize with equivalence guarantee incl. layer-1 identifier fields, byte estimate, diff skip + hash, batched notify) and cross-reference the new tests as evidence; docs/plugin-security.md contains only an accurate cross-reference to the sanitize-layering docs (sanitize.ts header / architecture.md), not a duplicate section.
@@ -469,7 +469,7 @@ tasks:
     wave: 4
     depends_on: [P01, P05]
     agent: gem-reviewer
-    status: pending
+    status: completed (report written by orchestrator from reviewer verbatim output; sandbox denied writes)
     retries_used: 0
     acceptance_criteria:
       - docs/review/20261206-plugin-perf-sanitize-equivalence.md exists with an explicit verdict (pass / findings list), the equivalence test run output, git diff evidence that rpc.ts is unchanged and store.ts no longer spreads raw input into the wire event, and audit:mandate output.
