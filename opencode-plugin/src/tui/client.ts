@@ -22,6 +22,14 @@
  * non-selected invocation's feed, with the selection and the invocation list
  * unchanged) do not notify at all; their models stay current, so selecting such
  * an invocation renders its latest state.
+ *
+ * The replay is batched: invocations are hydrated HYDRATE_CONCURRENCY at a time
+ * and every completed hydration schedules a render through the same coalescer,
+ * so a cold panel paints progressively instead of after the last round trip. A
+ * closed invocation that nobody is looking at is not replayed at all - the panel
+ * only renders the selected invocation's feed and the selector list, and both
+ * come from its summary - but it is still marked hydrated and still merges its
+ * buffered live events, so later events keep applying to it.
  */
 
 import { VIBE_ACTIVITY_RPC, VIBE_ACTIVITY_RPC_ID } from "../rpc.js";
@@ -43,6 +51,14 @@ export const PANEL_NAME = VIBE_ACTIVITY_RPC_ID;
 
 const MAX_INVOCATIONS = 50;
 const MAX_PENDING_PER_INVOCATION = 200;
+
+/**
+ * Replay fan-out: the summaries are hydrated in batches of this size, so up to
+ * this many getSnapshot round trips overlap instead of one per invocation
+ * (research perf-tui.md finding 5). Small enough to stay a polite burst against
+ * the host's RPC surface, large enough that 50 invocations cost ~9 rounds.
+ */
+export const HYDRATE_CONCURRENCY = 6;
 
 export type ActivityClientContext = Pick<TuiContext, "client" | "ui">;
 
@@ -210,24 +226,33 @@ export function createActivityClient(
     }
   }
 
-  function pickDefaultSelection(): void {
-    const all = sortedModels();
-    if (all.length === 0) {
-      selectedId = undefined;
-      return;
-    }
+  /** The invocation a fresh client would select, without mutating the selection. */
+  function defaultSelectionId(all: readonly InvocationModel[]): string | undefined {
+    const first = all[0];
+    if (first === undefined) return undefined;
     const session = currentSessionID();
     const running = all.find(
       (model) => !model.closed && (session === undefined || model.opencodeSessionID === session),
     );
-    if (running !== undefined) {
-      selectedId = running.invocationId;
-      return;
-    }
+    if (running !== undefined) return running.invocationId;
     const sameSession = all.find(
       (model) => session !== undefined && model.opencodeSessionID === session,
     );
-    selectedId = (sameSession ?? all[0])?.invocationId;
+    return (sameSession ?? first).invocationId;
+  }
+
+  function pickDefaultSelection(): void {
+    selectedId = defaultSelectionId(sortedModels());
+  }
+
+  /**
+   * The invocation a full replay is owed to while the list is still hydrating:
+   * the manual selection when the user made one, otherwise the invocation
+   * pickDefaultSelection would choose. Live status changes are still buffered at
+   * this point, so the answer is stable within a batch.
+   */
+  function replayTargetId(): string | undefined {
+    return manualSelection ? selectedId : defaultSelectionId(sortedModels());
   }
 
   function maybeAutoOpen(model: InvocationModel, event: ActivityEvent): void {
@@ -308,9 +333,18 @@ export function createActivityClient(
     if (first.seq > 1 || last.seq < lastSeq) model.historyExpired = true;
   }
 
-  async function hydrateOne(rpc: ActivityRpc, summary: InvocationSummary): Promise<void> {
+  async function hydrateOne(
+    rpc: ActivityRpc,
+    summary: InvocationSummary,
+    replayTarget: string | undefined,
+  ): Promise<void> {
     const model = ensureModel(summary);
     try {
+      // Lazy skip: a closed invocation that is not the replay target needs no
+      // snapshot. Nothing renders its feed (the selector shows its summary
+      // status) and its buffered live events still merge in the finally block,
+      // so it stays current instead of stranding them behind a replay.
+      if (model.closed && model.invocationId !== replayTarget) return;
       const snapshot = parseSnapshot(await rpc.getSnapshot({ invocationId: summary.invocationId }));
       if (disposed) return;
       if (snapshot !== null) {
@@ -346,6 +380,9 @@ export function createActivityClient(
       if (!disposed) {
         hydrated.add(summary.invocationId);
         flushPending(model);
+        // Progressive paint: each landed invocation owes a render, coalesced
+        // with the other landings of the same task.
+        scheduleNotify();
       }
     }
   }
@@ -355,10 +392,15 @@ export function createActivityClient(
       const summaries = parseInvocationList(await rpc.listInvocations({}));
       if (disposed) return;
       for (const summary of summaries) ensureModel(summary);
-      for (const summary of summaries) {
+      for (let index = 0; index < summaries.length; index += HYDRATE_CONCURRENCY) {
         if (disposed) return;
-        await hydrateOne(rpc, summary);
+        const batch = summaries.slice(index, index + HYDRATE_CONCURRENCY);
+        // Evaluated once per batch: pickDefaultSelection reads the same models
+        // and live events are still buffered while a batch is in flight.
+        const replayTarget = replayTargetId();
+        await Promise.all(batch.map((summary) => hydrateOne(rpc, summary, replayTarget)));
       }
+      if (disposed) return;
       // Invocations that appeared live while the list was loading never made
       // it into the list; apply their buffered events now.
       for (const [invocationId, buffered] of [...pending]) {

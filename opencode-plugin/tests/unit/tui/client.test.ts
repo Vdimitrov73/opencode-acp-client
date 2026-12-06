@@ -1,13 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createActivityClient, type ActivityClient } from "../../../src/tui/client.js";
+import {
+  HYDRATE_CONCURRENCY,
+  createActivityClient,
+  type ActivityClient,
+} from "../../../src/tui/client.js";
+import { applyEvent, createInvocationModel, type InvocationModel } from "../../../src/tui/model.js";
 import { closePanel, buildPanelView } from "../../../src/tui/view.js";
 import {
   createTuiFixture,
   invocationSummary,
   wireEvent,
+  type TuiFixture,
 } from "../../helpers/tui-context.js";
-import type { ActivityEvent, InvocationSnapshot } from "../../../src/tui/types.js";
+import type {
+  ActivityEvent,
+  InvocationSnapshot,
+  InvocationSummary,
+} from "../../../src/tui/types.js";
 
 function snapshot(
   invocationId: string,
@@ -487,5 +497,494 @@ describe("activity client: coalesced notify (perf C7/C10)", () => {
     expect(batched.state().selected?.lastSeq).toBe(5);
     expect(batched.state().selected?.assistant).toBe("one two");
     expect(renderedState(batched)).toEqual(renderedState(sequential));
+  });
+});
+
+describe("activity client: bounded hydration (perf F7)", () => {
+  interface RpcLike {
+    getSnapshot(input: { invocationId: string }): Promise<unknown>;
+    getEventsAfter(input: { invocationId: string; afterSeq: number }): Promise<unknown>;
+  }
+
+  /** The rpc object the client captured, so a test can gate or count its reads. */
+  function rpcOf(fixture: TuiFixture): RpcLike {
+    const rpc = fixture.context.client.rpc as unknown as {
+      mock: { results: Array<{ value?: unknown }> };
+    };
+    const instance = rpc.mock.results[0]?.value;
+    if (instance === undefined) throw new Error("client.rpc() was never called");
+    return instance as RpcLike;
+  }
+
+  interface SnapshotGate {
+    inFlight(): number;
+    peak(): number;
+    waiting(): number;
+    releaseOne(): void;
+  }
+
+  /**
+   * Replaces getSnapshot with a gate the test releases by hand: a fixture that
+   * resolves immediately cannot show whether the replay fan-out is bounded.
+   */
+  function gateSnapshots(
+    fixture: TuiFixture,
+    snapshots: Readonly<Record<string, InvocationSnapshot>>,
+  ): SnapshotGate {
+    const rpc = rpcOf(fixture);
+    const waiting: Array<() => void> = [];
+    let inFlight = 0;
+    let peak = 0;
+    rpc.getSnapshot = (input) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      return new Promise<unknown>((resolve) => {
+        waiting.push(() => {
+          inFlight -= 1;
+          resolve(snapshots[input.invocationId]);
+        });
+      });
+    };
+    return {
+      inFlight: () => inFlight,
+      peak: () => peak,
+      waiting: () => waiting.length,
+      releaseOne: () => {
+        const next = waiting.shift();
+        if (next === undefined) throw new Error("no getSnapshot call is waiting");
+        next();
+      },
+    };
+  }
+
+  function manySummaries(count: number): InvocationSummary[] {
+    return Array.from({ length: count }, (_unused, index) =>
+      invocationSummary({
+        invocationId: `inv-${index}`,
+        startedAt: 1_000 + index,
+        lastSeq: 1,
+      }),
+    );
+  }
+
+  function snapshotsFor(
+    summaries: readonly InvocationSummary[],
+  ): Record<string, InvocationSnapshot> {
+    const out: Record<string, InvocationSnapshot> = {};
+    for (const summary of summaries) {
+      out[summary.invocationId] = snapshot(summary.invocationId, 1, [
+        wireEvent({
+          invocationId: summary.invocationId,
+          seq: 1,
+          type: "assistant_chunk",
+          delta: summary.invocationId,
+        }),
+      ]);
+    }
+    return out;
+  }
+
+  /**
+   * The serial reference: one invocation replayed on its own, exactly as the
+   * pre-F7 loop did it (snapshot fields, seq-sorted apply, dedupe by applied
+   * seq, then the getEventsAfter catch-up).
+   */
+  function serialReference(
+    summary: InvocationSummary,
+    snap: InvocationSnapshot | undefined,
+    after: readonly ActivityEvent[],
+  ): InvocationModel {
+    const model = createInvocationModel(summary);
+    if (snap === undefined) return model;
+    model.status = snap.invocation.status;
+    model.closed = snap.invocation.closed;
+    const apply = (events: readonly ActivityEvent[]): void => {
+      for (const event of [...events].sort((a, b) => a.seq - b.seq)) {
+        if (event.seq <= model.lastSeq) continue;
+        applyEvent(model, event);
+      }
+    };
+    const sorted = [...snap.events].sort((a, b) => a.seq - b.seq);
+    if (isTailOnly(sorted, snap.invocation.lastSeq)) model.historyExpired = true;
+    apply(snap.events);
+    if (snap.invocation.lastSeq > model.lastSeq) apply(after);
+    return model;
+  }
+
+  /** A snapshot page that does not span [1, lastSeq] is a retained tail. */
+  function isTailOnly(sorted: readonly ActivityEvent[], lastSeq: number): boolean {
+    if (lastSeq === 0) return false;
+    const first = sorted[0];
+    const last = sorted[sorted.length - 1];
+    if (first === undefined || last === undefined) return true;
+    return first.seq > 1 || last.seq < lastSeq;
+  }
+
+  /** Everything a render reads, flattened for a whole-model comparison. */
+  function comparableModel(model: InvocationModel): unknown {
+    return JSON.parse(
+      JSON.stringify({
+        invocationId: model.invocationId,
+        opencodeSessionID: model.opencodeSessionID,
+        status: model.status,
+        closed: model.closed,
+        lastSeq: model.lastSeq,
+        assistant: model.assistant,
+        finalText: model.finalText,
+        activity: model.activity,
+        plan: model.plan,
+        tools: model.tools,
+        permissions: model.permissions,
+        files: model.files,
+        errors: model.errors,
+        usage: model.usage,
+        historyExpired: model.historyExpired,
+        updatedAt: model.updatedAt,
+        lines: buildPanelView(model, {
+          width: 100,
+          now: 5_000,
+          invocations: [model],
+          historyExpired: model.historyExpired,
+          keybindConflict: false,
+        }).lines,
+      }),
+    );
+  }
+
+  it("caps the overlapping getSnapshot calls at HYDRATE_CONCURRENCY", async () => {
+    // A serial loop peaks at 1 here; an unbounded fan-out peaks at twice the limit.
+    const summaries = manySummaries(HYDRATE_CONCURRENCY * 2);
+    const snapshots = snapshotsFor(summaries);
+    const fixture = createTuiFixture({
+      route: { type: "session", sessionID: "ses-1" },
+      summaries,
+      snapshots,
+    });
+    const client = createActivityClient(fixture.context);
+    const gate = gateSnapshots(fixture, snapshots);
+
+    await flushNotify();
+    expect(gate.inFlight()).toBe(HYDRATE_CONCURRENCY);
+    expect(gate.waiting()).toBe(HYDRATE_CONCURRENCY);
+
+    while (gate.waiting() > 0) {
+      gate.releaseOne();
+      await flushNotify();
+      expect(gate.inFlight()).toBeLessThanOrEqual(HYDRATE_CONCURRENCY);
+    }
+    await client.ready;
+
+    expect(gate.peak()).toBe(HYDRATE_CONCURRENCY);
+    expect(client.state().invocations).toHaveLength(summaries.length);
+  });
+
+  it("notifies incrementally as invocations hydrate, not once at the end", async () => {
+    const summaries = manySummaries(HYDRATE_CONCURRENCY + 2);
+    const snapshots = snapshotsFor(summaries);
+    const fixture = createTuiFixture({
+      route: { type: "session", sessionID: "ses-1" },
+      summaries,
+      snapshots,
+    });
+    const client = createActivityClient(fixture.context);
+    const gate = gateSnapshots(fixture, snapshots);
+    const listener = vi.fn();
+    client.subscribe(listener);
+    let readySettled = false;
+    void client.ready.then(() => {
+      readySettled = true;
+    });
+
+    await flushNotify();
+    expect(listener).toHaveBeenCalledTimes(0);
+
+    // One invocation lands while the rest of its batch is still in flight.
+    gate.releaseOne();
+    await flushNotify();
+    expect(readySettled).toBe(false);
+    const afterFirstLanding = listener.mock.calls.length;
+    expect(afterFirstLanding).toBeGreaterThan(0);
+
+    while (gate.waiting() > 0) {
+      gate.releaseOne();
+      await flushNotify();
+    }
+    await client.ready;
+    expect(listener.mock.calls.length).toBeGreaterThan(afterFirstLanding);
+  });
+
+  it("skips the replay of a closed invocation nobody selected, but keeps it live", async () => {
+    const fixture = createTuiFixture({
+      route: { type: "session", sessionID: "ses-1" },
+      summaries: [
+        invocationSummary({ invocationId: "inv-run", startedAt: 2_000, lastSeq: 1 }),
+        invocationSummary({
+          invocationId: "inv-done",
+          startedAt: 1_000,
+          lastSeq: 2,
+          status: "completed",
+          closed: true,
+        }),
+      ],
+      snapshots: {
+        "inv-run": snapshot("inv-run", 1, [
+          wireEvent({ invocationId: "inv-run", seq: 1, type: "assistant_chunk", delta: "run" }),
+        ]),
+        "inv-done": snapshot(
+          "inv-done",
+          2,
+          [
+            wireEvent({ invocationId: "inv-done", seq: 1, type: "assistant_chunk", delta: "old" }),
+            wireEvent({ invocationId: "inv-done", seq: 2, type: "assistant_chunk", delta: "er" }),
+          ],
+          { closed: true },
+        ),
+      },
+    });
+    const client = createActivityClient(fixture.context);
+    await client.ready;
+
+    expect(fixture.calls).toContain("getSnapshot:inv-run");
+    expect(fixture.calls.filter((call) => call.startsWith("getSnapshot:inv-done"))).toHaveLength(0);
+    expect(fixture.calls.filter((call) => call.startsWith("getEventsAfter:inv-done"))).toHaveLength(
+      0,
+    );
+
+    const state = client.state();
+    expect(state.selected?.invocationId).toBe("inv-run");
+    expect(state.invocations.map((model) => model.invocationId)).toEqual(["inv-run", "inv-done"]);
+
+    // The skipped invocation is still hydrated, so later live events land on it.
+    fixture.emit(
+      wireEvent({ invocationId: "inv-done", seq: 3, type: "assistant_chunk", delta: "late" }),
+    );
+    const done = client.state().invocations.find((model) => model.invocationId === "inv-done");
+    expect(done?.lastSeq).toBe(3);
+    expect(done?.assistant).toBe("late");
+  });
+
+  it("always replays the selected invocation, even when it is closed", async () => {
+    const fixture = createTuiFixture({
+      route: { type: "session", sessionID: "ses-1" },
+      summaries: [
+        // Newest closed invocation of the route session: the default selection.
+        invocationSummary({
+          invocationId: "inv-new",
+          startedAt: 2_000,
+          lastSeq: 1,
+          status: "completed",
+          closed: true,
+        }),
+        invocationSummary({
+          invocationId: "inv-old",
+          startedAt: 1_000,
+          lastSeq: 1,
+          status: "failed",
+          closed: true,
+        }),
+        // Running but in another session: never the default selection, still replayed.
+        invocationSummary({
+          invocationId: "inv-other",
+          opencodeSessionID: "ses-2",
+          startedAt: 3_000,
+          lastSeq: 1,
+        }),
+      ],
+      snapshots: {
+        "inv-new": snapshot(
+          "inv-new",
+          1,
+          [wireEvent({ invocationId: "inv-new", seq: 1, type: "assistant_chunk", delta: "new" })],
+          { closed: true },
+        ),
+        "inv-old": snapshot(
+          "inv-old",
+          1,
+          [wireEvent({ invocationId: "inv-old", seq: 1, type: "assistant_chunk", delta: "old" })],
+          { closed: true },
+        ),
+        "inv-other": snapshot("inv-other", 1, [
+          wireEvent({
+            invocationId: "inv-other",
+            opencodeSessionID: "ses-2",
+            seq: 1,
+            type: "assistant_chunk",
+            delta: "other",
+          }),
+        ]),
+      },
+    });
+    const client = createActivityClient(fixture.context);
+    await client.ready;
+
+    expect(fixture.calls).toContain("getSnapshot:inv-new");
+    expect(fixture.calls).toContain("getSnapshot:inv-other");
+    expect(fixture.calls.filter((call) => call.startsWith("getSnapshot:inv-old"))).toHaveLength(0);
+
+    const state = client.state();
+    expect(state.selected?.invocationId).toBe("inv-new");
+    expect(state.selected?.assistant).toBe("new");
+    expect(state.invocations.find((model) => model.invocationId === "inv-other")?.assistant).toBe(
+      "other",
+    );
+  });
+
+  it("reaches the serial implementation's state for the same summaries and events", async () => {
+    const firstEvents: ActivityEvent[] = [
+      wireEvent({ invocationId: "inv-a", seq: 1, type: "invocation_started" }),
+      wireEvent({ invocationId: "inv-a", seq: 2, type: "assistant_chunk", delta: "one " }),
+      wireEvent({ invocationId: "inv-a", seq: 2, type: "assistant_chunk", delta: "DUPLICATE" }),
+      wireEvent({
+        invocationId: "inv-a",
+        seq: 3,
+        type: "plan_updated",
+        entries: [{ content: "step", status: "in_progress", priority: "medium" }],
+      }),
+      wireEvent({ invocationId: "inv-a", seq: 4, type: "tool_started", toolCallId: "t1", title: "edit" }),
+    ];
+    const afterEvents: ActivityEvent[] = [
+      wireEvent({ invocationId: "inv-a", seq: 6, type: "assistant_chunk", delta: "six" }),
+      wireEvent({ invocationId: "inv-a", seq: 5, type: "assistant_chunk", delta: "five" }),
+    ];
+    const secondEvents: ActivityEvent[] = [
+      wireEvent({ invocationId: "inv-b", seq: 1, type: "assistant_chunk", delta: "b1" }),
+      wireEvent({ invocationId: "inv-b", seq: 2, type: "assistant_chunk", delta: "b2" }),
+    ];
+    const firstSnapshot = snapshot("inv-a", 6, firstEvents);
+    const secondSnapshot = snapshot("inv-b", 2, secondEvents);
+    const fixture = createTuiFixture({
+      route: { type: "session", sessionID: "ses-1" },
+      summaries: [
+        invocationSummary({ invocationId: "inv-a", startedAt: 3_000, lastSeq: 6 }),
+        invocationSummary({ invocationId: "inv-b", startedAt: 2_000, lastSeq: 2 }),
+        invocationSummary({
+          invocationId: "inv-c",
+          startedAt: 1_000,
+          lastSeq: 2,
+          status: "completed",
+          closed: true,
+        }),
+      ],
+      snapshots: {
+        "inv-a": firstSnapshot,
+        "inv-b": secondSnapshot,
+        "inv-c": snapshot(
+          "inv-c",
+          2,
+          [
+            wireEvent({ invocationId: "inv-c", seq: 1, type: "assistant_chunk", delta: "c1" }),
+            wireEvent({ invocationId: "inv-c", seq: 2, type: "assistant_chunk", delta: "c2" }),
+          ],
+          { closed: true },
+        ),
+      },
+      // Deliberately short of lastSeq, so getEventsAfter has to catch up.
+      eventsAfter: { "inv-a": afterEvents },
+    });
+    const client = createActivityClient(fixture.context);
+    await client.ready;
+
+    const invocations = client.state().invocations;
+    expect(invocations.map((model) => model.invocationId)).toEqual(["inv-a", "inv-b", "inv-c"]);
+
+    // Replayed invocations match the serial reference event for event.
+    const references = [
+      serialReference(
+        invocationSummary({ invocationId: "inv-a", startedAt: 3_000, lastSeq: 6 }),
+        firstSnapshot,
+        afterEvents,
+      ),
+      serialReference(
+        invocationSummary({ invocationId: "inv-b", startedAt: 2_000, lastSeq: 2 }),
+        secondSnapshot,
+        [],
+      ),
+    ];
+    for (const reference of references) {
+      const actual = invocations.find(
+        (model) => model.invocationId === reference.invocationId,
+      );
+      if (actual === undefined) throw new Error(`${reference.invocationId} missing from the model`);
+      expect(comparableModel(actual)).toEqual(comparableModel(reference));
+    }
+    expect(invocations[0]?.lastSeq).toBe(6);
+    expect(invocations[0]?.assistant).toBe("one fivesix");
+
+    // The skipped closed invocation keeps its summary state only.
+    const skipped = invocations.find((model) => model.invocationId === "inv-c");
+    expect(skipped?.lastSeq).toBe(0);
+    expect(skipped?.status).toBe("completed");
+    expect(skipped?.assistant).toBe("");
+  });
+
+  it("merges live events buffered during a batched hydration in seq order", async () => {
+    const summaries = manySummaries(3);
+    const snapshots = snapshotsFor(summaries);
+    const fixture = createTuiFixture({
+      route: { type: "session", sessionID: "ses-1" },
+      summaries,
+      snapshots,
+    });
+    const client = createActivityClient(fixture.context);
+    const gate = gateSnapshots(fixture, snapshots);
+
+    await flushNotify();
+    expect(gate.inFlight()).toBe(3);
+    // Out of order plus a seq the replay already carries: both must be resolved
+    // by the seq-sorted, deduped flush that runs when the snapshot lands.
+    for (const summary of summaries) {
+      const invocationId = summary.invocationId;
+      fixture.emit(wireEvent({ invocationId, seq: 3, type: "assistant_chunk", delta: "L3" }));
+      fixture.emit(wireEvent({ invocationId, seq: 1, type: "assistant_chunk", delta: "DUP" }));
+      fixture.emit(wireEvent({ invocationId, seq: 2, type: "assistant_chunk", delta: "L2" }));
+    }
+
+    while (gate.waiting() > 0) {
+      gate.releaseOne();
+      await flushNotify();
+    }
+    await client.ready;
+
+    const invocations = client.state().invocations;
+    for (const summary of summaries) {
+      const model = invocations.find((entry) => entry.invocationId === summary.invocationId);
+      expect(model?.lastSeq).toBe(3);
+      expect(model?.assistant).toBe(`${summary.invocationId}L2L3`);
+    }
+  });
+
+  it("stays safe when disposed mid-hydration and unsubscribes exactly once", async () => {
+    const summaries = manySummaries(4);
+    const snapshots = snapshotsFor(summaries);
+    const fixture = createTuiFixture({
+      route: { type: "session", sessionID: "ses-1" },
+      summaries,
+      snapshots,
+    });
+    const client = createActivityClient(fixture.context);
+    const gate = gateSnapshots(fixture, snapshots);
+    const listener = vi.fn();
+    client.subscribe(listener);
+
+    await flushNotify();
+    expect(gate.inFlight()).toBe(4);
+
+    client.dispose();
+    expect(fixture.unsubscribed()).toBe(1);
+    const notifiedBeforeDispose = listener.mock.calls.length;
+
+    // In-flight replays resolve after dispose: they must not throw, mutate or notify.
+    while (gate.waiting() > 0) {
+      gate.releaseOne();
+      await flushNotify();
+    }
+    await client.ready;
+    expect(client.state().invocations).toHaveLength(0);
+    expect(listener.mock.calls.length).toBe(notifiedBeforeDispose);
+
+    fixture.emit(wireEvent({ seq: 9, type: "assistant_chunk", delta: "after dispose" }));
+    expect(client.state().invocations).toHaveLength(0);
+    client.dispose();
+    expect(fixture.unsubscribed()).toBe(1);
   });
 });
