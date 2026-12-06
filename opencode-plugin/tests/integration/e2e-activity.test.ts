@@ -6,8 +6,9 @@
  * credentials, no model).
  *
  * Failure modes covered: the normalized wire sequence drifting (coalesced text,
- * plan replacement, usage dedupe, tool diffs, permission and notice mapping);
- * thought text or the secret canary reaching an emitted payload, a store
+ * plan replacement, usage dedupe, the per-update tool diffs versus the
+ * last-wins coalesced tail the publisher broadcasts, permission and notice
+ * mapping); thought text or the secret canary reaching an emitted payload, a store
  * snapshot or the fake agent's request log; concurrent invocations sharing an
  * invocationId or a store record; the concurrency slot not serializing; a
  * cancel that reports anything but `cancelling` -> `cancelled`, publishes late
@@ -54,7 +55,10 @@ const THOUGHT_MARKER = "thought-marker-7f3a9c";
 /** sk-shaped canary in tool content and a notice; must be redacted or absent. */
 const CANARY_SECRET = "sk-testcanary1234567890abcdef";
 
-/** The normalized sequence the `activity` scenario must publish, in order. */
+/**
+ * The normalized sequence the `activity` scenario must publish, in order, with
+ * consecutive `tool_updated` events of one tool call collapsed to one entry.
+ */
 const EXPECTED_SEQUENCE = [
   "invocation_started",
   "process_started",
@@ -64,7 +68,6 @@ const EXPECTED_SEQUENCE = [
   "reasoning_activity",
   "assistant_chunk",
   "tool_started",
-  "tool_updated",
   "tool_updated",
   "tool_completed",
   "plan_updated",
@@ -375,6 +378,41 @@ function count(types: readonly string[], type: string): number {
   return types.filter((entry) => entry === type).length;
 }
 
+/**
+ * Event types with consecutive `tool_updated` events of the SAME tool call
+ * collapsed onto one entry: the publisher merges those last-wins inside its
+ * 75 ms window (F4b), so the broadcast carries one to N emissions for such a
+ * run, and only the store keeps the full per-update flood.
+ */
+function coalescedTypes(events: readonly WireActivityEvent[]): string[] {
+  const collapsed: string[] = [];
+  let pendingCall: string | undefined;
+  for (const event of events) {
+    if (event.type !== "tool_updated") {
+      pendingCall = undefined;
+      collapsed.push(event.type);
+      continue;
+    }
+    const toolCallId = (event as unknown as { toolCallId: string }).toolCallId;
+    if (toolCallId === pendingCall) continue;
+    pendingCall = toolCallId;
+    collapsed.push(event.type);
+  }
+  return collapsed;
+}
+
+/** The store's uncoalesced per-update `tool_updated` flood, in seq order. */
+function storedUpdates(
+  events: readonly WireActivityEvent[],
+  toolCallId: string,
+): WireActivityEvent[] {
+  return events.filter(
+    (event) =>
+      event.type === "tool_updated" &&
+      (event as unknown as { toolCallId: string }).toolCallId === toolCallId,
+  );
+}
+
 function payloadsOf(
   events: readonly WireActivityEvent[],
   invocationId: string,
@@ -402,8 +440,10 @@ describe("activity e2e: full normalized sequence", () => {
 
     // 1. Exact order and coalescing: the two thoughts collapse to one marker,
     //    the three deltas become one chunk, markdown plan_update and the info
-    //    notice map to nothing, and the terminal event is last.
-    expect(typesOf(published)).toEqual([...EXPECTED_SEQUENCE]);
+    //    notice map to nothing, and the terminal event is last. Consecutive
+    //    tool_updated events of one call may also merge (F4b), so the run is
+    //    collapsed before the comparison; section 6 pins that tail.
+    expect(coalescedTypes(published)).toEqual([...EXPECTED_SEQUENCE]);
     expect(published.filter((event) => event.type === "cancelled")).toEqual([]);
     expect(published.filter((event) => event.type === "failed")).toEqual([]);
 
@@ -447,7 +487,10 @@ describe("activity e2e: full normalized sequence", () => {
     const completion = published.find((event) => event.type === "assistant_completed");
     expect(completion).toMatchObject({ text: "Activity alpha beta. Done." });
 
-    // 6. Two tool calls, two diff-bearing updates before tool_completed.
+    // 6. Two tool calls. The two tc-act-1 diff updates arrive 5 ms apart, so
+    //    they coalesce last-wins inside the 75 ms window (F4b): the broadcast
+    //    carries at least one and at most both, all for tc-act-1, and the last
+    //    one is the completed update carrying the final cumulative diff.
     const started = published.filter((event) => event.type === "tool_started");
     expect(started.map((event) => (event as unknown as { toolCallId: string }).toolCallId)).toEqual([
       "tc-act-1",
@@ -457,18 +500,52 @@ describe("activity e2e: full normalized sequence", () => {
       published.indexOf(published.find((event) => event.type === "permission_approved") as WireActivityEvent),
     );
     const updates = published.filter((event) => event.type === "tool_updated");
-    expect(updates).toHaveLength(2);
-    expect(updates[0]).toMatchObject({
-      toolCallId: "tc-act-1",
-      status: "in_progress",
-      diff: {
+    expect(updates.length).toBeGreaterThanOrEqual(1);
+    expect(updates.length).toBeLessThanOrEqual(2);
+    expect(
+      updates.every(
+        (event) => (event as unknown as { toolCallId: string }).toolCallId === "tc-act-1",
+      ),
+    ).toBe(true);
+    const lastUpdate = updates.at(-1) as WireActivityEvent;
+
+    // Coalescing loses nothing: the store keeps the uncoalesced flood, so both
+    // per-update diffs are still there in order, and the emitted tail is a
+    // strictly rising subsequence of it that ends on the final update.
+    const storedRecord = harness.server.store.snapshot(invocationId) as NonNullable<
+      ReturnType<typeof harness.server.store.snapshot>
+    >;
+    const flood = storedUpdates(storedRecord.events, "tc-act-1");
+    expect(flood.map((event) => (event as unknown as { diff: unknown }).diff)).toEqual([
+      {
+        path: expect.any(String),
         oldText: "const value = 1;\n",
         newText: "const value = 2;\nconst extra = 3;\n",
         added: 2,
         removed: 1,
       },
-    });
-    expect(updates[1]).toMatchObject({
+      {
+        path: expect.any(String),
+        oldText: "const value = 2;\nconst extra = 3;\n",
+        newText: "const value = 2;\nconst extra = 4;\n",
+        added: 1,
+        removed: 1,
+      },
+    ]);
+    const floodSeqs = flood.map((event) => event.seq);
+    // The flood keeps both per-update statuses, so the coalesced tail is the
+    // completed update rather than the in-progress one.
+    expect(flood.map((event) => (event as unknown as { status?: string }).status)).toEqual([
+      "in_progress",
+      "completed",
+    ]);
+    for (const event of updates) expect(floodSeqs).toContain(event.seq);
+    for (let index = 1; index < updates.length; index += 1) {
+      expect(updates[index]?.seq).toBeGreaterThan(updates[index - 1]?.seq as number);
+    }
+    expect(lastUpdate.seq).toBe(floodSeqs.at(-1));
+    expect(JSON.stringify(lastUpdate)).toBe(JSON.stringify(flood.at(-1)));
+    expect(lastUpdate).toMatchObject({
       toolCallId: "tc-act-1",
       diff: {
         oldText: "const value = 2;\nconst extra = 3;\n",
@@ -477,9 +554,9 @@ describe("activity e2e: full normalized sequence", () => {
         removed: 1,
       },
     });
-    expect(updates[0]).toMatchObject({ path: expect.stringMatching(/src\/hello\.ts$/) });
+    expect(lastUpdate).toMatchObject({ path: expect.stringMatching(/src\/hello\.ts$/) });
     expect(published.indexOf(published.filter((event) => event.type === "tool_completed")[0] as WireActivityEvent)).toBeGreaterThan(
-      published.indexOf(updates[1] as WireActivityEvent),
+      published.indexOf(lastUpdate),
     );
 
     // 7. Plan replaced in place: three entries, then the updated statuses.
@@ -712,8 +789,10 @@ describe("activity e2e: concurrency isolation", () => {
     expect(published.every((event) => ids.includes(event.invocationId))).toBe(true);
     for (const id of ids) {
       const mine = payloadsOf(published, id);
-      const record = harness.server.store.snapshot(id);
-      const expectedSession = record?.invocation.opencodeSessionID;
+      const record = harness.server.store.snapshot(id) as NonNullable<
+        ReturnType<typeof harness.server.store.snapshot>
+      >;
+      const expectedSession = record.invocation.opencodeSessionID;
       expect([firstSession, secondSession]).toContain(expectedSession);
       for (const event of mine) expect(event.opencodeSessionID).toBe(expectedSession);
 
@@ -730,7 +809,21 @@ describe("activity e2e: concurrency isolation", () => {
       expect(count(types, "assistant_chunk")).toBeGreaterThanOrEqual(2);
       expect(count(types, "plan_updated")).toBe(2);
       expect(count(types, "tool_started")).toBe(2);
-      expect(count(types, "tool_updated")).toBe(2);
+      // The two tc-act-1 updates coalesce last-wins inside one window, so the
+      // broadcast carries one or both; the store keeps both either way.
+      const updateCount = count(types, "tool_updated");
+      expect(updateCount).toBeGreaterThanOrEqual(1);
+      expect(updateCount).toBeLessThanOrEqual(2);
+      expect(storedUpdates(record.events, "tc-act-1")).toHaveLength(2);
+      expect(mine.filter((event) => event.type === "tool_updated").at(-1)).toMatchObject({
+        toolCallId: "tc-act-1",
+        diff: {
+          oldText: "const value = 2;\nconst extra = 3;\n",
+          newText: "const value = 2;\nconst extra = 4;\n",
+          added: 1,
+          removed: 1,
+        },
+      });
       expect(count(types, "tool_completed")).toBe(2);
       expect(count(types, "permission_requested")).toBe(1);
       expect(count(types, "permission_approved")).toBe(1);
@@ -945,14 +1038,40 @@ describe("activity e2e: tool_call_update diff storm", () => {
     const agent = harness.agents()[0];
     if (agent === undefined) throw new Error("the fake agent was never spawned");
     const published = harness.published();
+    const snapshot = harness.server.store.snapshot(agent.invocationId);
+    expect(snapshot).not.toBeNull();
+    const stormSnapshot = snapshot as NonNullable<typeof snapshot>;
+
+    // The store keeps the uncoalesced flood - 40 in-progress updates plus the
+    // completed one - so coalescing can be checked against it; the broadcast
+    // carries that run merged last-wins into one to 41 emissions (F4b).
+    const flood = storedUpdates(stormSnapshot.events, "tc-storm-1");
+    expect(flood).toHaveLength(41);
+    const diffs = flood.map(
+      (event) => (event as unknown as { diff: Record<string, unknown> }).diff,
+    );
     const updates = published.filter((event) => event.type === "tool_updated");
     const completed = published.filter((event) => event.type === "tool_completed");
-    // 40 in-progress updates plus the completed one, which carries the diff and
-    // is followed by the tool_completed terminal event.
-    expect(updates).toHaveLength(41);
+    expect(updates.length).toBeGreaterThanOrEqual(1);
+    expect(updates.length).toBeLessThanOrEqual(41);
     expect(completed).toHaveLength(1);
 
-    // 1. Every update reached the broadcast, in order, tagged and never dropped.
+    // Last-wins: the final broadcast update is byte-identical to the store's
+    // last per-update event, so the panel still ends on the final cumulative
+    // diff; only the superseded intermediate payloads are dropped.
+    const lastUpdate = updates.at(-1) as WireActivityEvent;
+    const floodSeqs = flood.map((event) => event.seq);
+    expect(lastUpdate.seq).toBe(floodSeqs.at(-1));
+    expect(JSON.stringify(lastUpdate)).toBe(JSON.stringify(flood.at(-1)));
+    let cursor = -1;
+    for (const event of updates) {
+      const found = floodSeqs.indexOf(event.seq, cursor + 1);
+      expect(found).toBeGreaterThan(-1);
+      cursor = found;
+    }
+
+    // 1. The broadcast is seq-ordered and tagged, and the coalesced tail is an
+    //    ascending subsequence of the store flood, so nothing is reordered.
     expect(published[0]?.seq).toBe(1);
     for (let index = 1; index < published.length; index += 1) {
       expect(published[index]?.seq).toBeGreaterThan(published[index - 1]?.seq as number);
@@ -962,14 +1081,14 @@ describe("activity e2e: tool_call_update diff storm", () => {
       expect(event.opencodeSessionID).toBe(sessionID);
     }
 
-    // 2. Every diff names the same tool call and path (separator-agnostic).
-    const diffs = updates.map((event) => (event as unknown as { diff: Record<string, unknown> }).diff);
+    // 2. Every per-update diff names the same tool call and path
+    //    (separator-agnostic).
     for (const diff of diffs) {
       expect(typeof diff["path"]).toBe("string");
       expect(String(diff["path"]).endsWith("storm.ts")).toBe(true);
     }
     expect(
-      updates.every((event) => (event as unknown as { toolCallId: string }).toolCallId === "tc-storm-1"),
+      flood.every((event) => (event as unknown as { toolCallId: string }).toolCallId === "tc-storm-1"),
     ).toBe(true);
 
     // 3. The unchanged pairs (every fourth update) report 0/0 and carry the same
@@ -1001,9 +1120,6 @@ describe("activity e2e: tool_call_update diff storm", () => {
 
     // 5. The store kept the storm without evicting the turn's own events, and the
     //    fake agent recorded the scenario it ran.
-    const snapshot = harness.server.store.snapshot(agent.invocationId);
-    expect(snapshot).not.toBeNull();
-    const stormSnapshot = snapshot as NonNullable<typeof snapshot>;
     expect(stormSnapshot.invocation).toMatchObject({ status: "completed", closed: true });
     expect(stormSnapshot.events.length).toBeLessThan(DEFAULT_MAX_EVENTS);
     expect(stormSnapshot.events.at(-1)?.type).toBe("completed");
