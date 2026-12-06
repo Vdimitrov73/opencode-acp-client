@@ -112,7 +112,50 @@ export function appendReasoningSegment(
   ];
 }
 
-/** Line-level added/removed counts for a diff tool-call content block. */
+const FNV_OFFSET_BASIS = 0x811c9dc5;
+const FNV_PRIME = 0x01000193;
+
+/**
+ * 32-bit FNV-1a over UTF-16 code units (plan 20261206-plugin-perf-fixes, S3).
+ *
+ * Why this hash: one forward pass, no allocation, no dependency, and
+ * deterministic everywhere (`Math.imul` keeps the multiply in 32-bit integer
+ * math, so the value does not depend on the platform or the engine).
+ *
+ * Collision behaviour: different texts can share a 32-bit hash. The hash is
+ * only a pre-filter for "is this the same text"; `sameText` still requires
+ * exact string equality, which is the only authority. A collision therefore
+ * costs one extra comparison and can never skip counting for a changed text.
+ */
+export function hashText(text: string): number {
+  let hash = FNV_OFFSET_BASIS;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, FNV_PRIME);
+  }
+  return hash >>> 0;
+}
+
+/**
+ * True only when both sides hold the same text, cheapest test first: length,
+ * then a 32-bit hash pre-filter, then exact string equality. A same-length pair
+ * of different texts is usually rejected without the full comparison, and a
+ * hash collision only adds work.
+ */
+export function sameText(left: string, right: string): boolean {
+  if (left.length !== right.length) return false;
+  if (left.length === 0) return true;
+  if (hashText(left) !== hashText(right)) return false;
+  return left === right;
+}
+
+/**
+ * Line-level added/removed counts for a diff tool-call content block.
+ *
+ * An unchanged pair (the common case for an edit tool that re-sends one
+ * cumulative diff per update) returns 0/0 without running the Myers diff;
+ * `sameText` proves the texts are identical before the counting is skipped.
+ */
 export function countChangedLines(
   oldText: string | null,
   newText: string,
@@ -120,7 +163,7 @@ export function countChangedLines(
   if (oldText === null || oldText.length === 0) {
     return { added: newText.length === 0 ? 0 : newText.split("\n").length, removed: 0 };
   }
-  if (oldText === newText) {
+  if (sameText(oldText, newText)) {
     return { added: 0, removed: 0 };
   }
   let added = 0;

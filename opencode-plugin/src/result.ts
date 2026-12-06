@@ -117,7 +117,12 @@ export function createRunLog(): RunLog {
       const newText = readString(record["newText"]);
       if (path === null || newText === null) continue;
       const oldText = readString(record["oldText"]);
-      const counts = countLineDelta(oldText, newText);
+      // A re-sent cumulative diff with the same text on both sides costs two
+      // line maps to conclude 0/0; skip that work only when the texts are
+      // proven identical. The stored fields are unchanged either way.
+      const counts = sameDiffText(oldText, newText)
+        ? ZERO_DELTA
+        : countLineDelta(oldText, newText);
       const key = `${toolCallId}:${path}`;
       if (!diffs.has(key) && diffs.size >= MAX_DIFFS) continue;
       diffs.set(key, {
@@ -500,6 +505,47 @@ function mergeLocations(base: readonly string[], extra: readonly string[]): stri
   const merged = [...base];
   for (const path of extra) if (!merged.includes(path)) merged.push(path);
   return merged;
+}
+
+/** A diff whose newText did not change contributes no line delta. */
+const ZERO_DELTA = { added: 0, removed: 0 } as const;
+
+const FNV_OFFSET_BASIS = 0x811c9dc5;
+const FNV_PRIME = 0x01000193;
+
+/**
+ * 32-bit FNV-1a over UTF-16 code units (plan 20261206-plugin-perf-fixes, S3).
+ *
+ * Why this hash: one forward pass, no allocation, no dependency, and
+ * deterministic everywhere (`Math.imul` keeps the multiply in 32-bit integer
+ * math). Duplicated from `src/state/segments.ts` (`hashText`) because the root
+ * package exposes only its `./vibe` entry and this module stays
+ * dependency-free; both copies are pinned by their own tests.
+ *
+ * Collision behaviour: the hash is only a pre-filter for "is this the same
+ * text". `sameDiffText` still requires exact string equality, so a collision
+ * costs one extra comparison and can never skip counting a changed text.
+ */
+function hashText(text: string): number {
+  let hash = FNV_OFFSET_BASIS;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, FNV_PRIME);
+  }
+  return hash >>> 0;
+}
+
+/**
+ * True only when the diff content did not change the text, cheapest test first:
+ * length, then the hash pre-filter, then exact equality. An absent oldText is
+ * the empty text, which matches `countLineDelta`'s own `oldText ?? ""`.
+ */
+function sameDiffText(oldText: string | null, newText: string): boolean {
+  const before = oldText ?? "";
+  if (before.length !== newText.length) return false;
+  if (before.length === 0) return true;
+  if (hashText(before) !== hashText(newText)) return false;
+  return before === newText;
 }
 
 /**

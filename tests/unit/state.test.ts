@@ -1,7 +1,32 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
 import type { Segment, ViewState } from "../../src/core/index.js";
 import { createStateStore, type StateStore } from "../../src/state/index.js";
+import { hashText, sameText } from "../../src/state/segments.js";
+
+// Instrumentation for "no Myers diff on an unchanged pair" (plan
+// 20261206-plugin-perf-fixes, S3): every diffLines call in this file's module
+// graph is counted, so a skip is proven instead of assumed.
+const diffLineCalls = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock("diff", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("diff")>();
+  return {
+    ...actual,
+    diffLines: (...args: Parameters<typeof actual.diffLines>) => {
+      diffLineCalls.count += 1;
+      return actual.diffLines(...args);
+    },
+  };
+});
+
+/**
+ * Same length, different content, identical 32-bit FNV-1a hash (found by
+ * enumerating four-character suffixes below "const value = "). It pins that a
+ * hash match alone never skips counting while the exact comparison still runs.
+ */
+const HASH_COLLISION_OLD = "const value = yA_S";
+const HASH_COLLISION_NEW = "const value = Acka";
 
 const PROJECT = "/project";
 
@@ -819,5 +844,82 @@ describe("SDK v1 SessionUpdate coverage", () => {
     expect(state.errors).toEqual([]);
     expect(state.unknownUpdates).toEqual([]);
     expect(() => JSON.stringify(state)).not.toThrow();
+  });
+});
+
+function manyLines(count: number): string {
+  const parts: string[] = [];
+  for (let index = 0; index < count; index += 1) {
+    parts.push(`export const value${index} = ${index};`);
+  }
+  return `${parts.join("\n")}\n`;
+}
+
+function diffUpdate(id: string, oldText: string | null, newText: string): SessionUpdate {
+  return {
+    sessionUpdate: "tool_call_update",
+    toolCallId: id,
+    status: "in_progress",
+    content: [{ type: "diff", path: `${PROJECT}/src/b.ts`, oldText, newText }],
+  } as unknown as SessionUpdate;
+}
+
+function diffCounts(store: StateStore, id: string): { added: number; removed: number } {
+  const segment = segmentById(store.getState(), `diff:${id}:${PROJECT}/src/b.ts`);
+  if (segment?.kind !== "diff") throw new Error("expected a diff segment");
+  return { added: segment.added, removed: segment.removed };
+}
+
+describe("diff line counting", () => {
+  beforeEach(() => {
+    diffLineCalls.count = 0;
+  });
+
+  it("skips the Myers diff for an unchanged pair and reports 0/0", () => {
+    const text = manyLines(200);
+    const store = freshStore();
+    store.applyUpdate("s1", toolCall("t1"));
+    store.applyUpdate("s1", diffUpdate("t1", text, text));
+
+    expect(diffCounts(store, "t1")).toEqual({ added: 0, removed: 0 });
+    expect(diffLineCalls.count).toBe(0);
+  });
+
+  it("counts a same-length changed pair instead of trusting the length", () => {
+    const store = freshStore();
+    store.applyUpdate("s1", toolCall("t1"));
+    store.applyUpdate(
+      "s1",
+      diffUpdate("t1", "const a = 1;\nconst keep = 2;\n", "const a = 9;\nconst keep = 2;\n"),
+    );
+
+    expect(diffCounts(store, "t1")).toEqual({ added: 1, removed: 1 });
+    expect(diffLineCalls.count).toBe(1);
+  });
+
+  it("counts a hash-colliding pair exactly instead of skipping on the hash", () => {
+    // The fixture is self-verifying: if the hash or its inputs ever change, this
+    // test fails loudly instead of silently losing the collision coverage.
+    expect(HASH_COLLISION_OLD).not.toBe(HASH_COLLISION_NEW);
+    expect(HASH_COLLISION_OLD.length).toBe(HASH_COLLISION_NEW.length);
+    expect(hashText(HASH_COLLISION_OLD)).toBe(hashText(HASH_COLLISION_NEW));
+
+    const store = freshStore();
+    store.applyUpdate("s1", toolCall("t1"));
+    store.applyUpdate(
+      "s1",
+      diffUpdate("t1", `${HASH_COLLISION_OLD};\n`, `${HASH_COLLISION_NEW};\n`),
+    );
+
+    expect(diffCounts(store, "t1")).toEqual({ added: 1, removed: 1 });
+    expect(diffLineCalls.count).toBe(1);
+  });
+
+  it("treats only exactly equal texts as unchanged", () => {
+    expect(sameText("a\nb", "a\nb")).toBe(true);
+    expect(sameText("", "")).toBe(true);
+    expect(sameText("a\nb", "a\nc")).toBe(false);
+    expect(sameText("a\nb", "a\nbc")).toBe(false);
+    expect(sameText(HASH_COLLISION_OLD, HASH_COLLISION_NEW)).toBe(false);
   });
 });

@@ -932,6 +932,96 @@ describe("activity e2e: subscriber reload recovery", () => {
   });
 });
 
+describe("activity e2e: tool_call_update diff storm", () => {
+  it("keeps a cumulative diff flood ordered, correct and bounded", async () => {
+    const harness = await startHarness({ scenarios: ["storm"] });
+    const sessionID = "ses_e2e_storm";
+    const result = await harness.execute(
+      { task: "run the storm scenario" },
+      harness.context(sessionID),
+    );
+    expect(result.metadata).toMatchObject({ status: "completed" });
+
+    const agent = harness.agents()[0];
+    if (agent === undefined) throw new Error("the fake agent was never spawned");
+    const published = harness.published();
+    const updates = published.filter((event) => event.type === "tool_updated");
+    const completed = published.filter((event) => event.type === "tool_completed");
+    // 40 in-progress updates plus the completed one, which carries the diff and
+    // is followed by the tool_completed terminal event.
+    expect(updates).toHaveLength(41);
+    expect(completed).toHaveLength(1);
+
+    // 1. Every update reached the broadcast, in order, tagged and never dropped.
+    expect(published[0]?.seq).toBe(1);
+    for (let index = 1; index < published.length; index += 1) {
+      expect(published[index]?.seq).toBeGreaterThan(published[index - 1]?.seq as number);
+    }
+    for (const event of published) {
+      expect(event.invocationId).toBe(agent.invocationId);
+      expect(event.opencodeSessionID).toBe(sessionID);
+    }
+
+    // 2. Every diff names the same tool call and path (separator-agnostic).
+    const diffs = updates.map((event) => (event as unknown as { diff: Record<string, unknown> }).diff);
+    for (const diff of diffs) {
+      expect(typeof diff["path"]).toBe("string");
+      expect(String(diff["path"]).endsWith("storm.ts")).toBe(true);
+    }
+    expect(
+      updates.every((event) => (event as unknown as { toolCallId: string }).toolCallId === "tc-storm-1"),
+    ).toBe(true);
+
+    // 3. The unchanged pairs (every fourth update) report 0/0 and carry the same
+    //    text on both sides; the cumulative pairs add exactly one line each (the
+    //    first one appends to an empty file, which counts every line).
+    let unchanged = 0;
+    let added = 0;
+    diffs.forEach((diff, index) => {
+      const oldText = diff["oldText"] as string | null;
+      const newText = diff["newText"] as string;
+      if (oldText === newText) {
+        unchanged += 1;
+        expect(diff).toMatchObject({ added: 0, removed: 0 });
+        return;
+      }
+      const expectedAdded = index === 0 ? 2 : 1;
+      expect(diff).toMatchObject({ added: expectedAdded, removed: 0 });
+      added += expectedAdded;
+    });
+    expect(unchanged).toBe(10);
+    // 41 diffs - 10 unchanged = 31 counted, one of which counts 2 lines.
+    expect(added).toBe(32);
+
+    // 4. The completed update is the last diff and adds one real line, so both
+    //    counting paths (Myers in the mapper, line maps in the run log) agree.
+    const terminalDiff = diffs[diffs.length - 1] as Record<string, unknown>;
+    expect(terminalDiff).toMatchObject({ added: 1, removed: 0 });
+    expect(String(terminalDiff["newText"]).startsWith(String(terminalDiff["oldText"]))).toBe(true);
+
+    // 5. The store kept the storm without evicting the turn's own events, and the
+    //    fake agent recorded the scenario it ran.
+    const snapshot = harness.server.store.snapshot(agent.invocationId);
+    expect(snapshot).not.toBeNull();
+    const stormSnapshot = snapshot as NonNullable<typeof snapshot>;
+    expect(stormSnapshot.invocation).toMatchObject({ status: "completed", closed: true });
+    expect(stormSnapshot.events.length).toBeLessThan(DEFAULT_MAX_EVENTS);
+    expect(stormSnapshot.events.at(-1)?.type).toBe("completed");
+    const fakeEvents = readJsonl<FakeEvent>(harness.logs()[0]?.eventsPath as string);
+    expect(fakeEvents).toContainEqual(
+      expect.objectContaining({ event: "storm_sent", updates: 41, unchangedPairs: 10, lines: 30 }),
+    );
+
+    // 6. The delegation report shows the final verified delta for the file.
+    const report = typeof result.content === "string" ? result.content : "";
+    expect(report).toContain("verified by ACP diff content: 1");
+    expect(report).toContain("approx +1 -0");
+
+    // 7. No orphan fake agent.
+    await waitFor(() => !isAlive(logsPid(harness)), "fake-agent exit");
+  });
+});
+
 describe("activity e2e: bounds", () => {
   it("keeps the locked defaults and applies them to the real server store", async () => {
     expect(DEFAULT_MAX_EVENTS).toBe(200);

@@ -933,8 +933,15 @@ function buildDiff(
   newText: string,
   redactor: Redactor,
 ): ActivityToolDiff {
-  // Counts describe the agent's diff, not the sanitized copy.
-  const counts = countChangedLines(oldText, newText);
+  // Counts describe the agent's diff, not the sanitized copy, but they are
+  // taken over the capped sides: an edit tool re-sends a cumulative diff on
+  // every update, so Myers over the raw pair would be unbounded work. Both
+  // sides use the same cap as the rendered text, and an unchanged pair is
+  // confirmed equal (length, hash, exact) before any line counting runs.
+  const counts = countChangedLines(
+    oldText === null ? null : truncateSurrogateSafe(oldText, ACTIVITY_CAPS.diff),
+    truncateSurrogateSafe(newText, ACTIVITY_CAPS.diff),
+  );
   const cleanOld =
     oldText === null
       ? null

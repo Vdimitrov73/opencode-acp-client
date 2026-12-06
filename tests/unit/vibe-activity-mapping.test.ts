@@ -7,14 +7,40 @@
  * usage/cost shape drift; notice and compaction severity mapping.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SessionUpdateEvent } from "../../src/acp/index.js";
 import { SecretRedactor } from "../../src/logging/index.js";
 import {
   ACTIVITY_CAPS,
   ActivityEmitter,
+  truncateSurrogateSafe,
   type ActivityEvent,
+  type ActivityToolDiff,
 } from "../../src/vibe/index.js";
+import { hashText } from "../../src/state/segments.js";
+
+// Instrumentation for "no Myers diff on an unchanged pair" (plan
+// 20261206-plugin-perf-fixes, S3): every diffLines call in this file's module
+// graph is counted, so a skip is proven instead of assumed.
+const diffLineCalls = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock("diff", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("diff")>();
+  return {
+    ...actual,
+    diffLines: (...args: Parameters<typeof actual.diffLines>) => {
+      diffLineCalls.count += 1;
+      return actual.diffLines(...args);
+    },
+  };
+});
+
+/**
+ * Same length, different content, identical 32-bit FNV-1a hash (see the same
+ * fixture in tests/unit/state.test.ts). A hash match must never skip counting.
+ */
+const HASH_COLLISION_OLD = "const value = yA_S";
+const HASH_COLLISION_NEW = "const value = Acka";
 
 const INVOCATION = "inv-mapping-1";
 const SESSION = "sess-mapping-1";
@@ -377,5 +403,153 @@ describe("SessionUpdate -> ActivityEvent mapping", () => {
     feed({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "late" } });
     feed({ sessionUpdate: "usage_update", used: 1, size: 2 });
     expect(events).toHaveLength(before);
+  });
+});
+
+function manyLines(count: number): string {
+  const parts: string[] = [];
+  for (let index = 0; index < count; index += 1) {
+    parts.push(`export const value${index} = ${index};`);
+  }
+  return `${parts.join("\n")}\n`;
+}
+
+function diffOf(events: readonly ActivityEvent[], index = 0): ActivityToolDiff {
+  const mapped = events.filter((event) => event.type === "tool_updated");
+  const event = mapped[index];
+  if (event === undefined || event.diff === null || event.diff === undefined) {
+    throw new Error("expected a mapped diff");
+  }
+  return event.diff;
+}
+
+function feedDiff(
+  feed: (raw: Record<string, unknown>) => void,
+  toolCallId: string,
+  oldText: string | null,
+  newText: string,
+): void {
+  feed({
+    sessionUpdate: "tool_call_update",
+    toolCallId,
+    status: "in_progress",
+    content: [{ type: "diff", path: "/tmp/project/src/seq.ts", oldText, newText }],
+  });
+}
+
+describe("tool diff counting (S3)", () => {
+  it("skips the Myers diff for an unchanged cumulative update", () => {
+    const text = manyLines(200);
+    const { events, feed } = harness();
+    diffLineCalls.count = 0;
+    feedDiff(feed, "tc-diff", text, text);
+
+    expect(diffOf(events)).toMatchObject({ added: 0, removed: 0, newText: text });
+    expect(diffLineCalls.count).toBe(0);
+  });
+
+  it("counts a same-length changed update instead of trusting the length", () => {
+    const { events, feed } = harness();
+    diffLineCalls.count = 0;
+    feedDiff(feed, "tc-diff", "export const a = 1;\n", "export const a = 2;\n");
+
+    expect(diffOf(events)).toMatchObject({ added: 1, removed: 1 });
+    expect(diffLineCalls.count).toBe(1);
+  });
+
+  it("counts a hash-colliding update exactly instead of skipping on the hash", () => {
+    expect(HASH_COLLISION_OLD).not.toBe(HASH_COLLISION_NEW);
+    expect(HASH_COLLISION_OLD.length).toBe(HASH_COLLISION_NEW.length);
+    expect(hashText(HASH_COLLISION_OLD)).toBe(hashText(HASH_COLLISION_NEW));
+
+    const { events, feed } = harness();
+    diffLineCalls.count = 0;
+    feedDiff(feed, "tc-diff", `${HASH_COLLISION_OLD};\n`, `${HASH_COLLISION_NEW};\n`);
+
+    expect(diffOf(events)).toMatchObject({ added: 1, removed: 1 });
+    expect(diffLineCalls.count).toBe(1);
+  });
+
+  it("caps the diff sides before counting the lines", () => {
+    const raw = manyLines(4000);
+    const capped = truncateSurrogateSafe(raw, ACTIVITY_CAPS.diff);
+    const { events, feed } = harness();
+    feedDiff(feed, "tc-diff", null, raw);
+
+    // The old behaviour counted all 4000 lines; the counts now follow the
+    // capped text, and the rendered text is the same capped string.
+    const diff = diffOf(events);
+    expect(diff.newText).toBe(capped);
+    expect(diff.added).toBe(capped.split("\n").length);
+    expect(diff.added).toBeLessThan(raw.split("\n").length);
+    expect(diff.removed).toBe(0);
+  });
+
+  it("reports 0/0 when the capped sides are identical but the raw texts differ", () => {
+    // Difference only past the cap: the rendered pair is identical, so the
+    // counts follow the capped text and the Myers diff is skipped.
+    const before = `${manyLines(4000).trimEnd()}\nexport const tail = 1;\n`;
+    const after = `${manyLines(4000).trimEnd()}\nexport const tail = 2;\n`;
+    expect(before).not.toBe(after);
+    expect(truncateSurrogateSafe(before, ACTIVITY_CAPS.diff)).toBe(
+      truncateSurrogateSafe(after, ACTIVITY_CAPS.diff),
+    );
+
+    const { events, feed } = harness();
+    diffLineCalls.count = 0;
+    feedDiff(feed, "tc-diff", before, after);
+    expect(diffOf(events)).toMatchObject({ added: 0, removed: 0 });
+    expect(diffLineCalls.count).toBe(0);
+  });
+
+  it("keeps rendered diff output identical across a cumulative update sequence", () => {
+    const { events, feed } = harness();
+    const steps: ReadonlyArray<{ oldText: string | null; newText: string }> = [
+      { oldText: null, newText: "export const a = 1;\n" },
+      { oldText: "export const a = 1;\n", newText: "export const a = 1;\nexport const b = 2;\n" },
+      // A re-sent unchanged pair: same text on both sides.
+      {
+        oldText: "export const a = 1;\nexport const b = 2;\n",
+        newText: "export const a = 1;\nexport const b = 2;\n",
+      },
+      {
+        oldText: "export const a = 1;\nexport const b = 2;\n",
+        newText: "export const a = 1;\nexport const b = 3;\n",
+      },
+    ];
+    for (const step of steps) feedDiff(feed, "tc-seq", step.oldText, step.newText);
+
+    expect(events.filter((event) => event.type === "tool_updated")).toHaveLength(steps.length);
+    expect(steps.map((_step, index) => diffOf(events, index))).toEqual([
+      {
+        path: "/tmp/project/src/seq.ts",
+        oldText: null,
+        // Creation counts the trailing empty line: unchanged from before S3.
+        newText: "export const a = 1;\n",
+        added: 2,
+        removed: 0,
+      },
+      {
+        path: "/tmp/project/src/seq.ts",
+        oldText: "export const a = 1;\n",
+        newText: "export const a = 1;\nexport const b = 2;\n",
+        added: 1,
+        removed: 0,
+      },
+      {
+        path: "/tmp/project/src/seq.ts",
+        oldText: "export const a = 1;\nexport const b = 2;\n",
+        newText: "export const a = 1;\nexport const b = 2;\n",
+        added: 0,
+        removed: 0,
+      },
+      {
+        path: "/tmp/project/src/seq.ts",
+        oldText: "export const a = 1;\nexport const b = 2;\n",
+        newText: "export const a = 1;\nexport const b = 3;\n",
+        added: 1,
+        removed: 1,
+      },
+    ]);
   });
 });

@@ -58,6 +58,7 @@ let sessionCounter = 0;
 const PROMPT_SCENARIOS = new Set([
   "stream",
   "activity",
+  "storm",
   "permission",
   "fs",
   "fs-escape",
@@ -334,6 +335,79 @@ async function runStream(ctx, sessionId, cwd) {
   });
   await delay(5);
   await sendUpdate(ctx, sessionId, textChunk("msg-stream-1", " Done."));
+  return { stopReason: "end_turn" };
+}
+
+// The `storm` scenario (plan 20261206-plugin-perf-fixes, S3): the cumulative
+// diff flood an edit tool produces. One `tool_call` then STORM_UPDATES
+// `tool_call_update` notifications, each re-sending the whole file text, so the
+// client re-counts the same lines on every update. Every fourth update re-sends
+// the text on BOTH sides (an unchanged pair), which is the case a client may
+// skip without counting. Deterministic: no timing, fixed ids and text.
+const STORM_UPDATES = 40;
+const STORM_TOOL_CALL_ID = "tc-storm-1";
+
+async function runDiffStorm(ctx, sessionId, cwd) {
+  const toolPath = join(cwd, "src", "storm.ts");
+  await sendUpdate(ctx, sessionId, {
+    sessionUpdate: "tool_call",
+    toolCallId: STORM_TOOL_CALL_ID,
+    title: "Edit src/storm.ts",
+    name: "edit",
+    kind: "edit",
+    status: "in_progress",
+    locations: [{ path: toolPath }],
+    rawInput: { path: toolPath },
+  });
+
+  let text = "";
+  let unchangedPairs = 0;
+  for (let index = 0; index < STORM_UPDATES; index += 1) {
+    const previous = text;
+    const unchanged = index % 4 === 3;
+    if (unchanged) {
+      unchangedPairs += 1;
+    } else {
+      text = `${text}export const line${index} = ${index};\n`;
+    }
+    await sendUpdate(ctx, sessionId, {
+      sessionUpdate: "tool_call_update",
+      toolCallId: STORM_TOOL_CALL_ID,
+      status: "in_progress",
+      content: [
+        {
+          type: "diff",
+          path: toolPath,
+          oldText: unchanged ? text : previous,
+          newText: text,
+        },
+      ],
+    });
+  }
+
+  // The terminal update carries one real added line, so the final counts are a
+  // positive control for both counting paths.
+  await sendUpdate(ctx, sessionId, {
+    sessionUpdate: "tool_call_update",
+    toolCallId: STORM_TOOL_CALL_ID,
+    status: "completed",
+    content: [
+      {
+        type: "diff",
+        path: toolPath,
+        oldText: text,
+        newText: `${text}export const done = true;\n`,
+      },
+    ],
+    rawOutput: { ok: true },
+  });
+  recordEvent("storm_sent", {
+    updates: STORM_UPDATES + 1,
+    unchangedPairs,
+    lines: text.split("\n").length - 1,
+  });
+
+  await sendUpdate(ctx, sessionId, textChunk("msg-storm-1", "Storm done."));
   return { stopReason: "end_turn" };
 }
 
@@ -984,6 +1058,8 @@ handleRequest(methods.agent.session.prompt, async (ctx) => {
       return runStream(ctx, sessionId, cwd);
     case "activity":
       return runActivity(ctx, sessionId, cwd, session);
+    case "storm":
+      return runDiffStorm(ctx, sessionId, cwd);
     case "permission":
       return runPermission(ctx, sessionId, session);
     case "fs":

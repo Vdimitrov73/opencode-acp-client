@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PromptResult, SessionUpdateEvent } from "opencode-acp-client/vibe";
 import {
   createRunLog,
@@ -259,5 +259,108 @@ describe("formatFailure", () => {
     expect(formatted.content).not.toContain("\u001B");
     expect(formatted.content).not.toContain("\u0007");
     expect(formatted.content).toContain("red ok");
+  });
+});
+
+/**
+ * Same length, different content, identical 32-bit FNV-1a hash (the fixture is
+ * shared with tests/unit/state.test.ts). `referenceFnv1a` is the algorithm the
+ * run log documents, kept here so the fixture proves itself: a hash match must
+ * never skip counting while the exact comparison still runs.
+ */
+const HASH_COLLISION_OLD = "const value = yA_S";
+const HASH_COLLISION_NEW = "const value = Acka";
+
+function referenceFnv1a(text: string): number {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+function manyLines(count: number): string {
+  const parts: string[] = [];
+  for (let index = 0; index < count; index += 1) {
+    parts.push(`export const value${index} = ${index};`);
+  }
+  return `${parts.join("\n")}\n`;
+}
+
+function diffEvent(toolCallId: string, oldText: string | null, newText: string): SessionUpdateEvent {
+  return event({
+    sessionUpdate: "tool_call_update",
+    toolCallId,
+    status: "in_progress",
+    content: [{ type: "diff", path: "/project/src/a.ts", oldText, newText }],
+  });
+}
+
+/** `countLineDelta` is module-private; it splits both sides on "\n" to count. */
+function newlineSplits(spy: { mock: { calls: unknown[][] } }): number {
+  return spy.mock.calls.filter((call) => call[0] === "\n").length;
+}
+
+describe("createRunLog diff line deltas (S3)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("skips the line maps for a diff whose text did not change", () => {
+    const text = manyLines(50);
+    const spy = vi.spyOn(String.prototype, "split");
+    const log = createRunLog();
+    log.onEvent(diffEvent("tc-1", text, text));
+    const splits = newlineSplits(spy);
+    spy.mockRestore();
+
+    expect(splits).toBe(0);
+    expect(log.snapshot().diffs).toEqual([
+      { path: "/project/src/a.ts", oldText: text, newText: text, added: 0, removed: 0 },
+    ]);
+  });
+
+  it("counts a same-length changed diff instead of trusting the length", () => {
+    const spy = vi.spyOn(String.prototype, "split");
+    const log = createRunLog();
+    log.onEvent(diffEvent("tc-1", "const a = 1;\n", "const a = 2;\n"));
+    const splits = newlineSplits(spy);
+    spy.mockRestore();
+
+    expect(splits).toBe(2);
+    expect(log.snapshot().diffs[0]).toMatchObject({ added: 1, removed: 1 });
+  });
+
+  it("counts a hash-colliding diff exactly instead of skipping on the hash", () => {
+    expect(HASH_COLLISION_OLD).not.toBe(HASH_COLLISION_NEW);
+    expect(HASH_COLLISION_OLD.length).toBe(HASH_COLLISION_NEW.length);
+    expect(referenceFnv1a(HASH_COLLISION_OLD)).toBe(referenceFnv1a(HASH_COLLISION_NEW));
+
+    const log = createRunLog();
+    log.onEvent(diffEvent("tc-1", `${HASH_COLLISION_OLD};\n`, `${HASH_COLLISION_NEW};\n`));
+    expect(log.snapshot().diffs[0]).toMatchObject({ added: 1, removed: 1 });
+  });
+
+  it("keeps the 0/0 skip across repeated updates and still counts a later change", () => {
+    const log = createRunLog();
+    const same = "export const a = 1;\n";
+    log.onEvent(diffEvent("tc-1", same, same));
+    log.onEvent(diffEvent("tc-1", same, same));
+    expect(log.snapshot().diffs[0]).toMatchObject({ added: 0, removed: 0 });
+
+    log.onEvent(diffEvent("tc-1", same, "export const a = 2;\n"));
+    expect(log.snapshot().diffs[0]).toMatchObject({ added: 1, removed: 1 });
+  });
+
+  it("keeps the empty file case at 0/0 with an absent oldText", () => {
+    const log = createRunLog();
+    log.onEvent(diffEvent("tc-1", null, ""));
+    expect(log.snapshot().diffs[0]).toMatchObject({
+      oldText: null,
+      newText: "",
+      added: 0,
+      removed: 0,
+    });
   });
 });
