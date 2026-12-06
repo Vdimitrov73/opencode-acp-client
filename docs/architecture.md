@@ -87,10 +87,11 @@ status line in `opencode-plugin/src/progress.ts`).
 | Core activity emitter | `src/vibe/activity.ts`, wired in `src/vibe/index.ts` (`onActivity`, `invocationId`) | ACP `session/update` -> 25-type `ActivityEvent` union, sanitize layer 1, post-terminal drop flag |
 | Plugin dual entries | `opencode-plugin/package.json` `exports { ".": "./dist/index.js", "./tui": "./dist/tui/index.js" }` | server entry: tool + RPC registration; TUI entry: slot, keymap layer, RPC client, panel |
 | RPC contract | `opencode-plugin/src/rpc.ts` | id `opencode-acp-client.vibe-activity`: `listInvocations`, `getSnapshot`, `getEventsAfter`, `getLatestState`, `handshake`, event `activity`; plain JSON-Schema literal, type-only SDK import, zero runtime imports |
-| Bounded store + publisher | `opencode-plugin/src/activity/` (`store.ts`, `publisher.ts`, `sanitize.ts`, `session.ts`) | 200 events/invocation, 15 min closed retention, 50 invocations, 32 MiB, layer-2 sanitize, 75 ms coalescing, FIFO with final flush |
+| Bounded store + publisher | `opencode-plugin/src/activity/` (`store.ts`, `publisher.ts`, `sanitize.ts`, `session.ts`) | 200 events/invocation, 15 min closed retention, 50 invocations, 32 MiB (estimate-based accounting, section 2.3), layer-2 sanitize, 75 ms coalescing, FIFO with final flush |
 | TUI panel | `opencode-plugin/src/tui/` (`index.ts`, `client.ts`, `model.ts`, `view.ts`, `panel.tsx`) | subscribe-then-snapshot replay, dedupe by `(invocationId, seq)`, auto-open once per matching session, read-only rendering |
 
-Data flow: facade `onActivity` -> plugin wiring (tags) -> layer-2 sanitize ->
+Data flow: facade `onActivity` -> plugin wiring (tags) -> layer-2 sanitize
+(full pass, or rebuild plus caps for an event the facade marked) ->
 store append (`seq` before emit) -> publisher -> `registration.events.emit` ->
 bus type `rpc.opencode-acp-client.vibe-activity.activity` -> TUI client ->
 `session.panel`. The store lives in the server plugin process; a TUI reload
@@ -103,6 +104,112 @@ acp and state only, and `tests/unit/vibe-imports.test.ts` (BFS from
 `src/vibe/index.ts`) remains the sole automated enforcement of the
 TUI/CLI-free direction for `src/vibe/**`. Operator documentation:
 `docs/vibe-live-activity.md`; security: section 9.6 and `SECURITY.md`.
+
+### 2.3 Activity pipeline: one sanitize pass and bounded work (added 2026-12-06)
+
+Plan `docs/plan/20261206-plugin-perf-fixes/plan.yaml` (S1-S3). The broadcast
+contract is unchanged: `opencode-plugin/src/rpc.ts` and its `EVENT_VARIANTS`
+schema are untouched, and every string on the wire is still stripped, redacted
+and capped before `emit`.
+
+**Layer 1 covers the identifier fields.**
+
+- Layer 1 (`src/vibe/activity.ts`) now sanitizes the fields it used to pass
+  through raw: the ACP `sessionId` at `ACTIVITY_CAPS.sessionId` (256 chars,
+  `activity.ts:23-41`, used at `:338-345` for `session_created` and `:495-499`
+  for mapped updates), `stopReason` (`:396`), `signal` (`:422-432`),
+  `requestId` (`:458`, `:756`) and `toolCallId` (`:520-524`, `:635-639`), the
+  latter four at the 200-character title cap. Those caps are the layer-2 caps
+  for the same fields (`LAYER2_CAPS`,
+  `opencode-plugin/src/activity/sanitize.ts:34-58`), so re-applying layer 2 to
+  that output changes nothing; `tests/unit/vibe-activity-sanitize.test.ts`
+  asserts each identifier field equals what layer 2 computes from the same raw
+  value over an adversarial corpus (ANSI/OSC/CSI, CRLF, C0/C1, secrets,
+  300-character ids, surrogate pairs) and leaves benign ids byte-identical.
+- `ActivityEmitter.emit()` tags the event it sinks with one non-enumerable
+  symbol property (`LAYER1_SANITIZED_KEY`, `activity.ts:240-262`). The value is
+  a second registry symbol, not `true`, so an injected look-alike marker is not
+  trusted; spread, `Object.assign` and `JSON.stringify` drop the marker, so a
+  copy of an event is never trusted either.
+- The marker is attached in exactly one place: the root facade's `emit()`.
+  `store.append` never sets it, and the plugin-synthesized terminal events of
+  `opencode-plugin/src/activity/session.ts` never carry it, so those always take
+  the full layer-2 pass.
+- Layer 2 (`opencode-plugin/src/activity/sanitize.ts`) rebuilds every event
+  field by field from the declared union, never from a spread of the input
+  (`rebuildActivityEvent`, `:182`). A marked event with no caller-supplied
+  redactor only runs the caps (`capOnlyText`, `:152`); an unmarked event, and
+  any call with a custom redactor, runs the full strip/redact/cap pass
+  (`sanitizeActivityEvent`, `:161`).
+- The wire event is rebuilt once more from declared fields only: `taggedWire`
+  (`store.ts:529`) copies the members of `DECLARED_WIRE_FIELDS` (`:496`) and
+  then the record's own `invocationId`, `opencodeSessionID` and `seq`, so an
+  unknown property or the marker cannot reach the broadcast.
+- Equivalence guarantee, by tests not by comments:
+  `opencode-plugin/tests/unit/sanitize.test.ts` runs a per event type x wire
+  field adversarial corpus (ANSI/OSC/CSI, CRLF, C0/C1 controls, env secrets,
+  `Bearer`, `sk-` keys, long hex, surrogate pairs at the caps, oversized
+  fields, unknown properties and a forged marker) through both paths and
+  asserts byte-identical output plus "no escape sequence or secret fragment";
+  `tests/unit/vibe-activity-sanitize.test.ts` covers layer 1 and the marker;
+  `opencode-plugin/tests/unit/store.test.ts` pins that the store applies no
+  marker itself, rejects a forged one on unsanitized content, and emits the
+  same wire bytes for a marked and an unmarked event. The marker never appears
+  on the wire.
+- Redaction cost (`src/logging/redact.ts:14-32` for the rules and `:57-59` for
+  the cache bounds): the four default patterns are
+  combined into one alternation used as a match gate (one scan when nothing
+  matches), the env-secret pass is skipped when no secret was collected and
+  probes with `includes` before allocating, and short strings (<= 256 chars) are
+  memoized in a cache capped at 512 entries with oldest-first eviction
+  (`REDACTION_CACHE_MAX_ENTRIES`). `tests/unit/logging.test.ts` pins identical
+  output, the empty-env short circuit, cache hits and the entry cap.
+
+**Store byte accounting (S2).**
+
+- The 32 MiB budget (`DEFAULT_MAX_TOTAL_BYTES`) is accounted by
+  `estimateWireBytes` (`store.ts:569`), an O(fields) upper bound with no
+  serialization: keys, quotes, separators, numbers, booleans and `null` are
+  exact, a printable-ASCII string is exact (length + 2), and any other string is
+  bounded by 3 bytes per UTF-16 unit, or 6 when a unit serializes as `\uXXXX`.
+- The estimate is never below the serialized size (test-pinned), so the budget
+  is never exceeded in exact terms. `Buffer.byteLength(JSON.stringify(event))`
+  runs only at or above a quarter of the budget (8 MiB): crossing that threshold
+  re-measures the retained events, accounting stays exact until evictions bring
+  the total below half of it (the band stops a flapping switch), and then
+  estimates take over again (`settleAccountingMode`, `store.ts:419`).
+  `exactMeasurementCount` (`:173`) stays 0 while the total is below the
+  threshold, and `store.test.ts` pins that, the upper bound over the corpus, and
+  a full recomputation after forced evictions.
+
+**Diff line counting (S3).**
+
+- `countChangedLines` (`src/state/segments.ts:159`) returns 0/0 for an unchanged
+  pair without running the Myers diff, after `sameText` (`:139`) proves
+  equality: length, then a 32-bit FNV-1a pre-filter over UTF-16 code units
+  (`hashText`, `:118`), then exact string equality. An edit tool re-sends one
+  cumulative diff per update, so an unchanged pair is the common case.
+- The hash choice is documented at `hashText`: one forward pass, no allocation,
+  no dependency, and `Math.imul` keeps the multiply in 32-bit integer math so
+  the value is engine- and platform-independent. A collision only costs the
+  exact comparison, so a changed text is never treated as unchanged;
+  `tests/unit/state.test.ts` pins a self-verifying collision fixture (same
+  length, different content, equal hash) that is still counted.
+- `buildDiff` (`src/vibe/activity.ts:930`) caps both diff sides at
+  `ACTIVITY_CAPS.diff` before any line counting, so counting is bounded on an
+  oversized cumulative diff. The rendered (already capped) text is unchanged;
+  when two raw texts differ only past the cap, the counts follow the capped text
+  that is displayed.
+- The plugin run log applies the same gate before `countLineDelta`
+  (`sameDiffText`, `opencode-plugin/src/result.ts:543`; an absent `oldText` is
+  the empty text). Stored line-delta fields are identical whenever counting ran
+  and 0/0 when `newText` did not change. `opencode-plugin/tests/unit/result.test.ts`
+  pins the skip, the same-length changed case and the collision case.
+- Coverage of the whole path: the `storm` scenario of
+  `tests/fake-agent/fake-agent.mjs` (one `tool_call` plus 40 cumulative
+  `tool_call_update` diffs, every fourth unchanged) drives the fake-agent e2e
+  test "activity e2e: tool_call_update diff storm" in
+  `opencode-plugin/tests/integration/e2e-activity.test.ts`.
 
 ## 3. Architecture diagram
 
@@ -1018,7 +1125,13 @@ The activity path is display-only and adds no authority:
   RPC payload or disk write carries it.
 - **Two sanitize layers.** Layer 1 in the core mapper, layer 2 at store append;
   `SecretRedactor` plus ANSI/OSC/CSI and control-character removal plus caps on
-  every string. The store never holds unsanitized payloads.
+  every string, identifier fields (`sessionId`, `toolCallId`, `requestId`,
+  `stopReason`, `signal`) included. Layer 2 rebuilds each event from its
+  declared fields and applies the full pass to anything the core did not mark,
+  so it never trusts an unmarked payload; for a marked event only the caps are
+  left to do. The store never holds unsanitized payloads, the wire form is
+  declared fields plus the store tags, and byte-identical output of both paths is
+  pinned by tests (section 2.3).
 - **Broadcast honesty.** `rpc.*` events reach every client on the same
   `opencode serve` instance; 2.4.1 has no per-session scoping and `?location=`
   is routing, not authorization. `invocationId`/`opencodeSessionID` are render

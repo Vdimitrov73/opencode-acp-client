@@ -166,6 +166,50 @@ nothing is persisted on the client side. The TUI therefore:
 recent invocations this way. When the retained window no longer covers the
 beginning, the panel says `history expired - showing the latest snapshot`.
 
+## Render cost
+
+Panel-side per-frame work (plan `20261206-plugin-perf-fixes`, C7, C9, C10):
+
+- **One render per task.** Stream events mark the client dirty and a single
+  microtask delivers at most one listener notification (`scheduleNotify`,
+  `opencode-plugin/src/tui/client.ts:140`), so a burst of broadcast frames
+  rebuilds the panel once instead of once per frame. Listeners read `state()`
+  at flush time, so a flushed panel equals sequential application; selection
+  and keybind changes still notify immediately.
+- **No render for off-screen work.** An event that changes neither the selected
+  invocation's render nor the shared invocation list does not notify
+  (`applyLive`, `client.ts:249`). Its model stays current, so switching the
+  selection to such an invocation renders its latest state.
+- **Cached route session.** `context.ui.router.current()` is read once and
+  re-read only when an event's `opencodeSessionID` differs from the cached one
+  (`sessionIDFor`, `client.ts:173`), i.e. once per route change instead of once
+  per event. On the home route (no cached session) the lookup stays per event,
+  which keeps auto-open correct after navigating back into a session.
+- **Unchanged scroll offset means no host relayout.** `syncScroll`
+  (`opencode-plugin/src/tui/panel.tsx:54`) pushes the offset only when it
+  changed since the last push and remembers it per renderable, so a freshly
+  mounted element is still positioned.
+- **Assistant text.** Deltas go into a bounded chunk ring
+  (`opencode-plugin/src/tui/model.ts:103,140,149`): an append costs O(delta),
+  small deltas merge so the ring stays near 20000/64 entries, and the capped
+  string is materialized once per read, so a reader observes exactly the string
+  the previous implementation produced.
+- **Tail scan.** `tail()` (`view.ts:128`) locates the rendered tail with
+  `lastIndexOf` plus a bounded backward content scan and splits only that
+  slice, instead of splitting the whole (up to 20000 character) buffer on every
+  render.
+- **`plain()` identity fast path.** `plain()` (`view.ts:45`) returns the input
+  reference when one regex finds nothing to strip, so `<For>` keeps row
+  identity for clean lines instead of re-rendering them.
+
+Equivalence is pinned by tests: `opencode-plugin/tests/unit/tui/view.test.ts`
+compares `plain()`, `tail()` and the rendered assistant lines against the
+previous implementations (empty, small, 20000, over-cap, surrogate split at the
+cap, trailing spaces, CRLF, escapes); `model.test.ts` pins the capped assistant
+string the same way, including 25000 single-character deltas; `client.test.ts`
+and `panel.test.ts` pin the notification count per burst, the selection switch
+re-render, the route-session read count and the `scrollTo` skip.
+
 ## Bounds
 
 | Bound | Value |
@@ -185,6 +229,27 @@ coalesced over a 75 ms window (inside the locked 50-100 ms); consecutive
 identical reasoning indicators are collapsed; usage is last-wins in the window;
 lifecycle, tool, permission and error events are immediate and stay in FIFO
 order, with the final text flushed before any terminal event.
+
+The 32 MiB budget is accounted with an upper-bound estimate of each event's
+serialized size (`estimateWireBytes`,
+`opencode-plugin/src/activity/store.ts:569`) instead of serializing every event
+on append: keys, separators, numbers, booleans and `null` are exact, a printable
+ASCII string is exact, and any other string is bounded by 3 bytes per UTF-16
+unit (6 when JSON escapes the unit as `\uXXXX`). The exact
+`Buffer.byteLength(JSON.stringify(event))` runs only once the accounted total
+reaches a quarter of the budget (8 MiB) and stays in use until evictions bring
+it below half of that, so the budget is enforced on real serialized bytes near
+the limit and the estimate can never let it be exceeded in exact terms.
+
+Diff counting is skipped when the text did not change. An edit tool re-sends one
+cumulative diff per update, so an unchanged pair is the common case:
+`countChangedLines` in the root mapper (`src/state/segments.ts:159`) and
+`countLineDelta` in the run log (`opencode-plugin/src/result.ts:543`) return
+0/0 without their line work once the pair is proven equal by length, a 32-bit
+FNV-1a hash pre-filter and exact string equality. The hash is only a pre-filter,
+so a collision costs one comparison and never hides a change; the mapper also
+caps both diff sides before counting, so counting stays bounded on an oversized
+cumulative diff and describes the text that is displayed.
 
 Nothing activity-related is written to disk: no `storage.store`, no file
 writes, no transcripts. `storage.memory` is used only for ephemeral UI state.
@@ -216,12 +281,33 @@ snapshot or log line).
 
 1. Core mapper (`src/vibe/activity.ts`), before `onActivity`: strips
    ANSI/OSC/CSI escapes, normalizes CRLF, removes control characters, applies
-   `SecretRedactor` to every string and caps it surrogate-safely.
-2. Store append (`opencode-plugin/src/activity/sanitize.ts`): the same pipeline
-   again before an event enters the ring or is emitted.
+   `SecretRedactor` to every string and caps it surrogate-safely. That includes
+   the identifier fields the agent supplies (`sessionId`, `toolCallId`,
+   `requestId`, `stopReason`, `signal`) at the same caps layer 2 uses for them.
+2. Store append (`opencode-plugin/src/activity/sanitize.ts`): rebuilds the event
+   from its declared fields only and runs the full pipeline on anything the
+   core did not mark. An event the facade marked as layer-1 output only needs
+   the caps, because both layers use the same redaction rules and the same caps
+   for those fields (256 characters for the ACP `sessionId`, 200 for
+   `toolCallId`, `requestId`, `stopReason` and `signal`). The marker is a
+   non-enumerable symbol that only `ActivityEmitter.emit()` attaches, that a
+   copy, a spread or a JSON round trip drops, and that carries a registry token
+   so a look-alike property is not trusted; plugin-synthesized terminal events
+   (`activity/session.ts`) are never marked and always get the full pass.
 
-The store never holds unsanitized payloads, and a future core regression still
-cannot put unsanitized content on the wire. `SecretRedactor` patterns include
+The store never holds unsanitized payloads, and a core regression still cannot
+put unsanitized content on the wire: an event without the exact marker goes
+through the full pipeline, the wire object is rebuilt from declared fields plus
+the store's own `invocationId`, `opencodeSessionID` and `seq`, and the marker
+cannot be serialized, so it never reaches a client. Both paths are pinned to
+byte-identical output over a per event type x wire field adversarial corpus
+(`opencode-plugin/tests/unit/sanitize.test.ts`,
+`tests/unit/vibe-activity-sanitize.test.ts`,
+`opencode-plugin/tests/unit/store.test.ts`). The RPC schema
+(`opencode-plugin/src/rpc.ts`) is unchanged, so clients see the same events and
+fields as before.
+
+`SecretRedactor` patterns include
 Bearer/Authorization headers, `key=value` secrets, `sk-` keys, 32+ hex blobs and
 literal values of sensitive-looking environment variables (collected in memory
 only).

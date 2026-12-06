@@ -168,6 +168,19 @@ entries) is untrusted:
 - verified file changes come only from real ACP diff content; Vibe's claims
   are reported separately and never promoted to verified.
 
+Scope: this section covers untrusted output in the tool result and the progress
+line. The `activity` events broadcast over RPC are a separate path; their
+sanitize layering is documented in the header of
+`opencode-plugin/src/activity/sanitize.ts` and in
+[architecture.md](architecture.md) sections 2.3 and 9.6. Those events reach
+every client on the same `opencode serve` instance and are fully stripped,
+redacted and capped by layer 1 (core mapper) and layer 2 (store append) before
+`emit`; the layer-2 fast path only skips a repeat strip/redact pass for an event
+the core facade marked, and the result is pinned byte-identical to the full pass
+by the equivalence tests. See also
+[vibe-live-activity.md](vibe-live-activity.md) ("Two sanitization layers",
+"Broadcast honesty").
+
 ## 7. Build-time enforcement placement
 
 - `scripts/audit-mandate.mjs` scans `src`, `tests`, `scripts` and `bin`
