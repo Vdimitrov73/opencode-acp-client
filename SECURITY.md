@@ -265,13 +265,20 @@ documentation: `docs/vibe-live-activity.md`.
   plugin. The only place thought text is still rendered is the pre-existing
   standalone Ink client's own conversation view, which predates this feature
   and is outside the OpenCode activity surface.
-- **Two sanitization layers.** Layer 1 in the core mapper, before `onActivity`;
-  layer 2 in the plugin store at append, before the ring and before emit. Both
-  apply `SecretRedactor` (Bearer/Authorization headers, `key=value` secrets,
+- **Two sanitization layers.** Layer 1 in the core mapper, before `onActivity`,
+  applies `SecretRedactor` (Bearer/Authorization headers, `key=value` secrets,
   `sk-` keys, 32+ hex blobs, sensitive environment values held in memory only),
-  strip ANSI/OSC/CSI and control characters, and cap every string
-  surrogate-safely. The store never holds unsanitized payloads, so a future
-  core regression cannot put unsanitized content on the wire.
+  strips ANSI/OSC/CSI and control characters, and caps every string
+  surrogate-safely, the agent-supplied identifier fields included. Layer 2 in
+  the plugin store at append, before the ring and before emit, rebuilds each
+  event from its declared fields and applies that full pass to anything layer 1
+  did not mark; for an event carrying the facade's non-enumerable marker it
+  re-applies only the caps, because the marker means layer 1 already did the
+  rest. The store never holds unsanitized payloads and the marker cannot be
+  serialized onto the wire, so a future core regression cannot put unsanitized
+  content on the wire: an unmarked event always takes the full layer-2 pass.
+  Both paths are pinned to byte-identical output by the equivalence tests
+  (`docs/architecture.md` section 2.3).
 - **Broadcast honesty.** RPC events in OpenCode 2.4.1 are delivered to every
   client connected to the same `opencode serve` instance. There is no
   per-session or per-location server-side scoping of `rpc.*` events, and the
