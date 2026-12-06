@@ -224,7 +224,7 @@ tasks:
     wave: 1
     depends_on: []
     agent: gem-implementer
-    status: pending
+    status: completed
     retries_used: 0
     context_cluster: perf-research
     acceptance_criteria:
@@ -274,7 +274,7 @@ tasks:
     wave: 1
     depends_on: []
     agent: gem-implementer
-    status: pending
+    status: completed
     retries_used: 0
     context_cluster: perf-research
     acceptance_criteria:
