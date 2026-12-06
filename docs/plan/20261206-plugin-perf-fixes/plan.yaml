@@ -1,5 +1,5 @@
 plan_id: 20261206-plugin-perf-fixes
-status: pending
+status: completed
 tldr: |
   Implement the user-approved top performance fixes from research plan
   20261206-plugin-perf-review: server-side S1 (single sanitize + cheap redaction),
