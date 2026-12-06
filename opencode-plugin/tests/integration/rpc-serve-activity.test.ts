@@ -2,7 +2,7 @@
  * Real-transport RPC round trip for the live activity contract (w7,
  * architecture.md rev 2 sections 7 and 2.8; research/rpc.md).
  *
- * What is real here: `opencode serve` v2.4.1, HTTP + SSE, the host's input /
+ * What is real here: `opencode serve` (any v2 release), HTTP + SSE, the host's input /
  * output / emit schema validation, and the plugin's compiled `dist/rpc.js`,
  * `dist/activity/store.js`, `dist/activity/publisher.js` and
  * `dist/activity/sanitize.js`. The only piece that is test-owned is the
@@ -20,7 +20,7 @@
  * unknown method); events reaching one subscription surface but not the other;
  * pre-subscribe loss without a usable replay; subscribe/snapshot overlap
  * double-applying a seq; a disconnected SSE consumer breaking emit; per-session
- * scoping that does not exist in 2.4.1 (asserted as delivery, not denial); a
+ * scoping that does not exist in v2 (asserted as delivery, not denial); a
  * canary or ANSI escape reaching the wire; dispose leaving methods or emits
  * alive. No model prompt is sent and no process survives the file.
  */
@@ -155,7 +155,7 @@ afterAll(async () => {
   if (workspace !== undefined) removeWorkspace(workspace);
 }, 60_000);
 
-describe("activity RPC over a real opencode v2.4.1 server", () => {
+describe("activity RPC over a real opencode v2 server", () => {
   it("serves the shared definition with host-side schema validation", async () => {
     const handshake = await rpcFor(client).handshake({}, location);
     expect(handshake).toEqual({
@@ -388,7 +388,7 @@ describe("activity RPC over a real opencode v2.4.1 server", () => {
     expect(snapshot.invocation.lastSeq).toBe(40);
   }, 60_000);
 
-  it("broadcasts to every connected client (no session scoping in 2.4.1)", async () => {
+  it("broadcasts to every connected client (no session scoping in v2)", async () => {
     // Documented honestly: the payload tag is a render filter, not access
     // control (research/rpc.md (e)); delivery, not denial, is asserted.
     const second = clientFor(serve.port);

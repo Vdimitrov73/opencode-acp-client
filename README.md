@@ -185,9 +185,10 @@ disables that) and toggles with `/vibe-activity` or `ctrl+shift+v`
 Vibe, never approves anything, and closing it never cancels the delegation.
 Details: [docs/vibe-live-activity.md](docs/vibe-live-activity.md).
 
-Supported: **OpenCode v2.4.1 with the V2 plugin API
-(`@opencode/plugin@2.4.1`) only**. The V1 plugin API and OpenCode on Windows are
-out of scope; Debian WSL is the target. Installing it is a user action - build
+Supported: **any OpenCode v2 with the V2 plugin API (`@opencode/plugin@^2.0.0`)**.
+The V1 plugin API and any v3+ runtime are out of scope. Both of the user's
+connections are targets: the Windows host and the Debian WSL instance.
+Installing it is a user action - build
 both packages, back up `~/.config/opencode/opencode.json`, add one `plugins`
 entry, verify headlessly, restart - and no task in this repository writes your
 OpenCode config.

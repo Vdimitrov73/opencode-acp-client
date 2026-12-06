@@ -18,14 +18,16 @@
 #      neither prove readiness nor prove plugin loading. It is not used here.
 #
 # What this script proves:
-#   1. OpenCode v2.4.1 binary, isolated project config parsing, and server
-#      readiness via the verified route `opencode api get /api/info` (answers
-#      {"version":"2.4.1",...} on the exact installed runtime), with the
-#      throwaway password supplied via OPENCODE_SERVER_PASSWORD/OPENCODE_PASSWORD;
+#   1. OpenCode v2 binary (any v2 release: the gate is the major version, so the
+#      Windows and Debian WSL connections both pass on their own binary),
+#      isolated project config parsing, and server readiness via the verified
+#      route `opencode api get /api/info` (answers {"version":"2.4.5",...} on the
+#      installed runtime; any v2 major is accepted), with the throwaway password
+#      supplied via OPENCODE_SERVER_PASSWORD/OPENCODE_PASSWORD;
 #   2. server plugin loading: a probe plugin's ctx.tool.list() contains exactly
 #      one tool id, delegate_to_mistral_vibe, and no namespaced variant;
-#   3. /openapi.json exposes no /api/tool route (2.4.1 has none, so the probe
-#      is the only truthful proof of the id);
+#   3. /openapi.json exposes no /api/tool route (the verified v2 releases have
+#      none, so the probe is the only truthful proof of the id);
 #   4. `opencode plugin list` never reports a namespaced id (it may report
 #      "No plugins found" for project-config local dirs in 2.4.1 even when the
 #      plugin is loaded, so that output is not treated as a failure);
@@ -237,9 +239,19 @@ export PATH="$(dirname "$OC"):$PATH"
 cd "$PROJECT"
 
 STAGE="opencode-version"
-VERSION="$("$OC" --version | tr -d '\r')"
-say "opencode: $VERSION ($OC)"
-[ "$VERSION" = "opencode v2.4.1" ] || fail "supported version is opencode v2.4.1, found '$VERSION'"
+# Any OpenCode v2 release is supported (V2 plugin API). The user runs the
+# plugin on two connections (Windows host and Debian WSL) whose binaries update
+# independently, so the gate is the major version, not a release pin: v1 (no V2
+# plugin API) and v3+ (unverified) are rejected.
+VERSION_LINE="$("$OC" --version | tr -d '\r')"
+say "opencode: $VERSION_LINE ($OC)"
+VERSION_MAJOR="$(printf '%s\n' "$VERSION_LINE" |
+  sed -n 's/^opencode v\([0-9][0-9]*\)\.[0-9][0-9]*\(\.[0-9][0-9]*\)\{0,1\}\([-.+][0-9A-Za-z.+-]*\)\{0,1\}$/\1/p')"
+[ -n "$VERSION_MAJOR" ] ||
+  fail "cannot read an 'opencode vX.Y.Z' version from '$VERSION_LINE'"
+[ "$VERSION_MAJOR" = "2" ] ||
+  fail "supported major version is opencode v2.x, found '$VERSION_LINE'"
+say "OK: opencode major version 2 (any v2 release is supported)"
 
 # The project config is parsed and the exact entry survives.
 STAGE="project-config-parse"
@@ -291,12 +303,16 @@ node --input-type=commonjs -e '
 const fs = require("node:fs");
 const [file] = process.argv.slice(1);
 const info = JSON.parse(fs.readFileSync(file, "utf8"));
-if (info.version !== "2.4.1") {
-  console.error("server reports version " + info.version + ", expected 2.4.1");
+const version = typeof info.version === "string" ? info.version : "";
+const major = /^([0-9]+)\./.exec(version);
+if (major === null || major[1] !== "2") {
+  console.error(
+    "server reports version " + JSON.stringify(info.version) + ", expected an opencode v2 release (major 2)",
+  );
   process.exit(1);
 }
-' "$WORK/api-info.json" || fail "server /api/info does not report opencode 2.4.1"
-say "OK: server ready, GET /api/info reports version 2.4.1"
+' "$WORK/api-info.json" || fail "server /api/info does not report an opencode v2 release"
+say "OK: server ready, GET /api/info reports an opencode v2 release"
 
 # Trigger the lazy location boot: plugins load as part of the first
 # location-scoped request (proven: GET /api/location boots them, POST
@@ -364,7 +380,8 @@ else
 fi
 
 STAGE="openapi"
-# No tool route exists in 2.4.1; the probe above is the proof of the id.
+# The verified v2 releases expose no tool route; the probe above is the proof
+# of the id, so a route appearing here is a contract change worth failing on.
 "$OC" api get /openapi.json --server "$URL" >"$OPENAPI_JSON" 2>"$WORK/openapi.err" ||
   fail "GET /openapi.json failed"
 TOOL_ROUTES="$(grep -c '/api/tool' "$OPENAPI_JSON" || true)"

@@ -1,6 +1,6 @@
 /**
  * Shared harness for the w7 integration tests that boot a real OpenCode
- * v2.4.1 server and (for the loading suite) a real TUI under a pty.
+ * v2 server and (for the loading suite) a real TUI under a pty.
  *
  * Everything is isolated: a throwaway workspace under /tmp/opencode, an
  * OPENCODE_CONFIG_DIR per workspace, OPENCODE_DB as a file path, and the three
@@ -90,7 +90,7 @@ export function createWorkspace(name: string): Workspace {
   ]) {
     mkdirSync(dir, { recursive: true });
   }
-  // 2.4.1 resolves a project location from a VCS root.
+  // v2 resolves a project location from a VCS root.
   const git = spawnSync("git", ["init", "-q"], {
     cwd: workspace.project,
     encoding: "utf8",
@@ -136,7 +136,7 @@ export function authHeaders(): Record<string, string> {
 
 /**
  * Removes every password variable so a child behaves as if no server password
- * were configured anywhere (2.4.1 then generates a random one for `serve` and
+ * were configured anywhere (v2 then generates a random one for `serve` and
  * the CLI reports "requires a password"). Used to pin the auth contract.
  */
 export function stripPasswords(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -152,12 +152,40 @@ export function workspacePort(offset: number): number {
 }
 
 /**
+ * The OpenCode major version this plugin supports: any v2 release (the V2
+ * plugin API), on both host connections (Windows and Debian WSL). v1 has no V2
+ * plugin API and v3 is unverified, so both are rejected.
+ */
+export const SUPPORTED_MAJOR = 2;
+
+/**
+ * Major component of a bare `X.Y.Z` version, or null when the string is not a
+ * three-part version. A pre-release/build suffix (`2.5.0-beta.1`) is ignored.
+ */
+export function majorVersion(version: string): number | null {
+  const match = /^(\d+)\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/.exec(version.trim());
+  const major = match?.[1];
+  return major === undefined ? null : Number(major);
+}
+
+/**
+ * Major component of `opencode --version` output (`opencode v2.4.5`), or null
+ * when the output is not an `opencode vX.Y.Z` line.
+ */
+export function opencodeMajorOf(versionOutput: string): number | null {
+  const match = /^opencode v(\S+)$/.exec(versionOutput.trim());
+  const reported = match?.[1];
+  return reported === undefined ? null : majorVersion(reported);
+}
+
+/**
  * The version the installed binary reports.
  *
- * The host updates the binary in place (2.4.1 -> 2.4.5 on 2026-12-05), so the
- * live suites assert the runtime they actually exercised instead of a literal
- * pin, which would turn a host update into a false failure. The documented
- * target stays OpenCode v2.4.1 (docs/vibe-live-activity.md).
+ * The host updates the binary in place (2.4.1 -> 2.4.5 on 2026-12-05) and the
+ * user runs two connections with independent binaries, so the live suites
+ * assert the runtime they actually exercised instead of a literal pin. The
+ * supported range is any major version 2 (SUPPORTED_MAJOR) rather than one
+ * release; see docs/opencode-plugin.md.
  */
 export function binaryVersion(): string {
   const result = spawnSync(OPENCODE_BIN, ["--version"], { encoding: "utf8" });

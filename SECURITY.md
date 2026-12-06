@@ -251,9 +251,9 @@ OpenCode's `session.panel`. It adds a display surface, not authority:
 `/vibe-activity` (default bind `ctrl+shift+v`, `options.keybind` override) only
 opens or releases the panel, and closing it never cancels the delegation. The
 TUI entry imports no Vibe facade, no process module and no network module; it
-cannot spawn `vibe-acp` and never touches ACP. Supported: OpenCode v2.4.1 with
-the V2 plugin API only; OpenCode on Windows is out of scope. Operator
-documentation: `docs/vibe-live-activity.md`.
+cannot spawn `vibe-acp` and never touches ACP. Supported: any OpenCode v2 with
+the V2 plugin API, on both the Windows host and the Debian WSL connection.
+Operator documentation: `docs/vibe-live-activity.md`.
 
 - **No thought content, globally.** `agent_thought_chunk` text is never read by
   the activity mapper (`src/vibe/activity.ts`), which emits only
@@ -279,8 +279,8 @@ documentation: `docs/vibe-live-activity.md`.
   content on the wire: an unmarked event always takes the full layer-2 pass.
   Both paths are pinned to byte-identical output by the equivalence tests
   (`docs/architecture.md` section 2.3).
-- **Broadcast honesty.** RPC events in OpenCode 2.4.1 are delivered to every
-  client connected to the same `opencode serve` instance. There is no
+- **Broadcast honesty.** RPC events in every verified OpenCode v2 release are
+  delivered to every client connected to the same `opencode serve` instance. There is no
   per-session or per-location server-side scoping of `rpc.*` events, and the
   optional `?location=` query is routing, not authorization. `invocationId` and
   `opencodeSessionID` are render filters, not access control: any client that

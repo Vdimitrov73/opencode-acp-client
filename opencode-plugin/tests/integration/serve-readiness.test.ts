@@ -2,7 +2,7 @@
  * Regression test for the docs/opencode-plugin-verify.sh failure
  * "server never answered /api/plugin" (2026-11-26).
  *
- * Root cause, pinned here against the real OpenCode v2.4.1 binary:
+ * Root cause, pinned here against a real OpenCode v2 binary:
  *
  * 1. `opencode serve` in 2.4.1 always requires Basic auth
  *    (`opencode:<password>`). When no password is configured it generates a
@@ -20,8 +20,9 @@
  *
  * The corrected readiness check is GET /api/info (verified here to answer the
  * version `--version` reports - 2.4.1 when the contract was pinned, 2.4.5 on
- * the current host - with the password supplied), and plugin loading is proven
- * by the probe plugin's ctx.tool.list() (loading-activity.test.ts).
+ * the current host, any v2 release is accepted - with the password supplied),
+ * and plugin loading is proven by the probe plugin's ctx.tool.list()
+ * (loading-activity.test.ts).
  *
  * No model prompt is sent; all servers are stopped and their ports asserted
  * closed; the global config md5 is asserted unchanged.
@@ -39,6 +40,7 @@ import {
   binaryVersion,
   createWorkspace,
   GLOBAL_CONFIG,
+  majorVersion,
   md5Of,
   OPENCODE_BIN,
   portIsClosed,
@@ -49,6 +51,7 @@ import {
   startServe,
   stopServe,
   stripPasswords,
+  SUPPORTED_MAJOR,
   waitFor,
   workspaceEnv,
   workspacePort,
@@ -142,7 +145,7 @@ afterAll(async () => {
   if (workspace !== undefined) removeWorkspace(workspace);
 }, 60_000);
 
-describe("opencode serve auth and readiness contract (pinned on 2.4.1)", () => {
+describe("opencode serve auth and readiness contract (opencode v2)", () => {
   it("enforces Basic auth on every route when no password is configured", async () => {
     const plugin = await rawGet(openServer.url, "/api/plugin");
     expect(plugin.status).toBe(401);
@@ -166,8 +169,11 @@ describe("opencode serve auth and readiness contract (pinned on 2.4.1)", () => {
     const response = await rawGet(authedServer.url, "/api/info", authHeaders());
     expect(response.status).toBe(200);
     const body = (await response.json()) as { version?: string };
-    // The host updates the binary in place; the runtime answering here is the
-    // one `--version` reports, which is what a readiness check must compare.
+    // The host updates the binary in place and the user runs two connections,
+    // so only the major version is gated: any v2 release must answer here with
+    // the same version `--version` reports, which is what a readiness check
+    // must compare.
+    expect(majorVersion(body.version ?? "")).toBe(SUPPORTED_MAJOR);
     expect(body.version).toBe(binaryVersion());
   });
 

@@ -151,8 +151,9 @@ a root rebuild.
 - Protocol v1 only.
 - The OpenCode plugin (`delegate_to_mistral_vibe`) is verified for loading,
   tool-id registration and its test suite, but no live model prompt has been run
-  through it; Windows OpenCode is out of scope (OpenCode v2.4.1 V2 plugin API
-  only). The same holds for the live activity panel: unit, RPC, loading and
+  through it. Both of the user's connections are in scope and the version gate
+  is any OpenCode v2 major (V2 plugin API; v1 and v3+ are rejected). The same
+  holds for the live activity panel: unit, RPC, loading and
   fake-agent e2e suites pass, but it has not been watched during a live prompt.
 - Windows/macOS code paths are unit-tested (including the win32 send-key and
   VT-capability paths with simulated `process.platform`/env) but were not

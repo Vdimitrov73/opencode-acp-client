@@ -38,6 +38,7 @@ import {
   createWorkspace,
   GLOBAL_CONFIG,
   md5Of,
+  majorVersion,
   portIsClosed,
   ptyText,
   readJsonl,
@@ -45,6 +46,7 @@ import {
   runPtyTui,
   startServe,
   stopServe,
+  SUPPORTED_MAJOR,
   waitFor,
   workspacePort,
   type ServeHandle,
@@ -181,6 +183,9 @@ const startedServes: ServeHandle[] = [];
 beforeAll(async () => {
   globalConfigBefore = md5Of(GLOBAL_CONFIG);
   hostVersion = binaryVersion();
+  // Only the major version is gated, so any OpenCode v2 release (either host
+  // connection) drives this suite; v1/v3 would exercise an unsupported API.
+  expect(majorVersion(hostVersion)).toBe(SUPPORTED_MAJOR);
   healthy = await bootScenario({ name: "loading-activity", offset: 0 });
   broken = await bootScenario({
     name: "loading-activity-broken-tui",

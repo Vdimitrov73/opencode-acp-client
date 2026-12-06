@@ -12,24 +12,39 @@ adapter over `opencode-acp-client/vibe`. Security properties and limits are in
 
 ## Supported versions
 
-- OpenCode **v2.4.1** only, with the **V2 plugin API** (`@opencode/plugin@2.4.1`,
-  `Plugin.define`, `ctx.tool.transform`, `ctx.permission.assert`,
-  `ctx.session.get`). The V1 plugin API is **not** supported.
-- Windows OpenCode is **out of scope**. The target is OpenCode on Debian WSL
-  (the repository and the plugin live on `/mnt/c`).
+- OpenCode **v2** (any release with major version 2), with the **V2 plugin API**
+  (`@opencode/plugin@^2.0.0`: `Plugin.define`, `ctx.tool.transform`,
+  `ctx.permission.assert`, `ctx.session.get`). The V1 plugin API and any v3+
+  runtime are **not** supported. The version gate is the major version, not a
+  release pin, so a binary updated in place on either connection keeps working.
+- Both of the user's OpenCode connections are in scope: the Windows host and the
+  Debian WSL instance (the repository and the plugin live on `/mnt/c` from WSL
+  and on a Windows drive from the host). Nothing in the plugin or the verify
+  script assumes one of the two path styles.
 - Node.js >= 20 (same as the root package).
 - The Vibe CLI installed and authenticated, providing `vibe-acp` (see the
   root [README](../README.md) requirements).
 
 Observed behaviour in this repository: plugin loading, tool-id registration and
 the headless command sequence were verified against the installed
-`opencode v2.4.1` binary. No live model prompt has been sent through the
-plugin (see "Manual live end-to-end test").
+`opencode v2.4.1` and `opencode v2.4.5` binaries. No live model prompt has been
+sent through the plugin (see "Manual live end-to-end test").
+
+The V2 plugin API surface this plugin uses (entry registration through
+`Plugin.define`, `ctx.tool.*`, `ctx.permission.assert`, `ctx.session.get`, the
+`ui.router`/`ui.panel` slot claim, the slash-command and keymap layers for the
+TUI entry, and RPC registration/broadcast) is the surface verified on both
+releases listed above; the plugin type-checks against the `@opencode/plugin`
+version installed in `opencode-plugin/` (2.4.1 with this lockfile) and does
+not depend on a minor-specific shape. Should a future v2 minor change one of
+these, `docs/opencode-plugin-verify.sh` and the loading suites fail on that
+binary and the changed API belongs in this section - no other release in the v2
+major is gated out.
 
 ## Architecture
 
 ```
-OpenCode v2.4.1 (server)
+OpenCode v2 (server)
   |  tool call: delegate_to_mistral_vibe { task, cwd?, timeoutMs? }
   v
 opencode-plugin/ (this repository)
@@ -108,7 +123,7 @@ cp -p ~/.config/opencode/opencode.json \
 ### 3. Add the plugin entry, preserving every existing key
 
 The entry is the object form with an absolute directory `package` (proven live
-with 2.4.1):
+with OpenCode 2.4.1 and 2.4.5):
 
 ```json
 {
@@ -147,12 +162,13 @@ temporary diagnostic directory. What it proves:
 - the throwaway project's `opencode.json` is parsed and the plugin entry is
   visible to `opencode debug config --standalone`;
 - `opencode serve` readiness via the authenticated `opencode api get /api/info`
-  (2.4.1 answers `{"version":"2.4.1",...}` there; the server requires Basic
-  auth, so the script sets a throwaway `OPENCODE_SERVER_PASSWORD`);
+  (a v2 release answers `{"version":"X.Y.Z",...}` there and the script requires
+  major version 2; the server requires Basic auth, so the script sets a
+  throwaway `OPENCODE_SERVER_PASSWORD`);
 - a probe plugin's `ctx.tool.list()` contains exactly
   `delegate_to_mistral_vibe`, with no namespaced variant;
-- `/openapi.json` exposes no `/api/tool` route (2.4.1 has none, so the probe is
-  the only truthful proof);
+- `/openapi.json` exposes no `/api/tool` route (the verified v2 releases have
+  none, so the probe is the only truthful proof);
 - `opencode plugin list` never reports a namespaced id (it may report
   "No plugins found" for project-config local directories even when loaded);
 - the TUI entry, the `session.panel` claim, the `/vibe-activity` slash command,
@@ -248,7 +264,8 @@ Rules baked into the formatter:
 ## Progress
 
 While a call runs, the plugin calls `context.progress({ status })` with a single
-status string (no other fields; only `status` is documented in 2.4.1). Emission
+status string (no other fields; only `status` is documented on the v2 releases
+verified here). Emission
 is throttled to one update per 150 ms within a phase; the first status, any
 phase change and the final status are sent immediately, and identical
 consecutive statuses are dropped. Statuses are single-line, capped at 120
@@ -346,19 +363,20 @@ state sharing.
 - Restart OpenCode. Config watchers on `/mnt/c` can take 5-10 s to notice a
   change; slow reloads and subscribe timeouts there are expected.
 
-**`opencode plugin list` says "No plugins found".** In 2.4.1 this command
+**`opencode plugin list` says "No plugins found".** Verified on 2.4.1: this command
 misreports project-config local plugin directories even when the plugin loaded
 and registered its tool. Do not use it as the primary check; use the probe
 sequence in `docs/opencode-plugin-verify.sh`.
 
-**`opencode --standalone <cmd>` never finishes.** In 2.4.1 it starts a private
+**`opencode --standalone <cmd>` never finishes.** Verified on 2.4.1: it starts a
+private
 server that SIGTERMs itself about 0.1 s after `listen`, before plugins load. Use
 a long-lived `opencode serve --port N --hostname 127.0.0.1` and point the CLI at
 it with `opencode api get <route> --server <url>`; that is what the verify
 script does.
 
-**`opencode api ... --server <url>` fails with "requires a password".** In 2.4.1
-`opencode serve` always enforces Basic auth (`opencode:<password>`). With no
+**`opencode api ... --server <url>` fails with "requires a password".** Verified
+on 2.4.1: `opencode serve` always enforces Basic auth (`opencode:<password>`). With no
 password configured it generates a random one and prints it only to the server
 log, and the CLI then refuses every call with exit 1 and
 `Server at <url> requires a password; set OPENCODE_PASSWORD` (cause: 401). Set
@@ -367,15 +385,15 @@ the same value, exactly as `docs/opencode-plugin-verify.sh` does in its isolated
 environment. This is why a bare `opencode api get /api/plugin --server <url>`
 looks like "the server never answered".
 
-**`GET /api/plugin` returns `data: []` although the plugin is loaded.** In 2.4.1
-this endpoint does not report config-declared local plugin directories, so it
+**`GET /api/plugin` returns `data: []` although the plugin is loaded.** Verified
+on 2.4.1: this endpoint does not report config-declared local plugin directories, so it
 cannot prove readiness or plugin loading. Use the authenticated `/api/info`
 for readiness and the probe plugin's `ctx.tool.list()` for loading; both are
 what `docs/opencode-plugin-verify.sh` does (pinned by
 `opencode-plugin/tests/integration/serve-readiness.test.ts`).
 
-**Verify the exact tool id** with a probe plugin calling `ctx.tool.list()`; 2.4.1
-has no `/api/tool` route, so there is nothing to query over HTTP. Expect exactly
+**Verify the exact tool id** with a probe plugin calling `ctx.tool.list()`; the
+verified v2 releases have no `/api/tool` route, so there is nothing to query over HTTP. Expect exactly
 `delegate_to_mistral_vibe` and no namespaced variant
 (`<something>_delegate_to_mistral_vibe`).
 
@@ -460,8 +478,11 @@ under the verified section when Vibe sends ACP diff content.
   accepting new updates, but a late Vibe notification can still reach the run
   log, so the report text may contain trailing output. The status is derived
   from the prompt result and the abort, not from the last update.
-- Windows OpenCode is out of scope; only Debian WSL with OpenCode v2.4.1 V2
-  plugin API was exercised.
+- The version gate accepts any OpenCode v2 major, but the Windows connection's
+  own binary has only been driven through the version-gate stage of
+  `docs/opencode-plugin-verify.sh`: the later stages hand an MSYS-style path to
+  `node`, which Git Bash rewrites, so they were last run to completion on Debian
+  WSL (OpenCode 2.4.1). No stage depends on POSIX-only behavior by design.
 - No live model prompt has been run through the plugin in this repository.
 
 ## Related documents

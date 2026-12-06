@@ -1,6 +1,7 @@
 /**
  * Headless, non-billable plugin-loading verification (research/testing.md
- * section 4) against the real OpenCode v2.4.1 binary.
+ * section 4) against the real OpenCode v2 binary (any v2 release: the gate is
+ * the major version, see SUPPORTED_MAJOR).
  *
  * All state is redirected into a throwaway /tmp/opencode project with full env
  * isolation (OPENCODE_CONFIG_DIR, OPENCODE_DB file path, XDG_*). The plugin is
@@ -31,6 +32,8 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { opencodeMajorOf, SUPPORTED_MAJOR } from "./helpers/live-harness.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..", "..");
@@ -296,14 +299,10 @@ describe("installed OpenCode loads the plugin (non-billable)", () => {
     async () => {
       const version = await run(OPENCODE_BIN, ["--version"]);
       expect(version.code).toBe(0);
-      // The host updates the binary in place (2.4.1 -> 2.4.5 on 2026-12-05).
-      // Assert the documented target as a floor so the check survives that.
-      const reported = /^opencode v(\d+)\.(\d+)\.(\d+)$/.exec(version.stdout.trim());
-      if (reported === null) {
-        throw new Error(`unexpected opencode --version output: ${version.stdout}`);
-      }
-      expect(Number(reported[1])).toBe(2);
-      expect(Number(reported[2]) * 1_000 + Number(reported[3])).toBeGreaterThanOrEqual(4_001);
+      // Any OpenCode v2 runtime is supported (the V2 plugin API); only the
+      // major version is gated, so a host that updates the binary in place
+      // (2.4.1 -> 2.4.5 on 2026-12-05) or runs another v2 minor stays green.
+      expect(opencodeMajorOf(version.stdout)).toBe(SUPPORTED_MAJOR);
 
       const paths = await run(OPENCODE_BIN, ["debug", "paths"]);
       expect(paths.code).toBe(0);

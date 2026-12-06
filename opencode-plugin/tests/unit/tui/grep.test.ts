@@ -115,7 +115,8 @@ describe("locked package layout", () => {
 
   it("keeps runtime dependencies unchanged and adds types-only devDependencies", () => {
     expect(pkg["dependencies"]).toEqual({
-      "@opencode/plugin": "2.4.1",
+      // Any OpenCode v2 release: the pin is the major version, not a release.
+      "@opencode/plugin": "^2.0.0",
       "opencode-acp-client": "file:..",
     });
     const devDependencies = pkg["devDependencies"] as Record<string, string>;

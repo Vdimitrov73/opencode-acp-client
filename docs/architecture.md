@@ -544,7 +544,7 @@ opencode-acp-client/
     integration/               flows against the fake agent
     fake-agent/                deterministic ACP v1 agent + README
   opencode-plugin/
-    package.json               private package opencode-vibe-delegate, deps: @opencode/plugin 2.4.1, file:..
+    package.json               private package opencode-vibe-delegate, deps: @opencode/plugin ^2.0.0 (any OpenCode v2), file:..
                                exports "." (server) and "./tui" (activity panel)
     src/
       index.ts                 Plugin.define, tool registration, RPC registration, semaphore, reap guard
