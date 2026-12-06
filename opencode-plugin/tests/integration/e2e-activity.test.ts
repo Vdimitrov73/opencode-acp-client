@@ -855,14 +855,37 @@ describe("activity e2e: concurrency isolation", () => {
     await client.ready;
     const models = client.state().invocations;
     expect(models).toHaveLength(2);
-    for (const model of models) {
-      expect(model.assistant).toBe("Activity alpha beta. Done.");
-      expect(model.plan.at(-1)).toMatchObject({ content: "Run tests", status: "in_progress" });
-      expect(model.usage).toMatchObject({ contextUsed: 1234 });
-      expect(model.tools.map((tool) => tool.toolCallId)).toEqual(["tc-act-1", "tc-act-2"]);
-      expect(model.permissions.at(-1)).toMatchObject({ state: "approved" });
-      expect(model.historyExpired).toBe(false);
-    }
+
+    // Replay is owed only to the selected invocation: closed invocations that
+    // nobody selected are skipped, so the route session's invocation - the
+    // default selection - is the one that carries the full replayed feed.
+    const selected = client.state().selected;
+    expect(selected?.opencodeSessionID).toBe(firstSession);
+    const replayed = models.find((model) => model.invocationId === selected?.invocationId);
+    if (replayed === undefined) throw new Error("the selected invocation was never modelled");
+    expect(replayed.assistant).toBe("Activity alpha beta. Done.");
+    expect(replayed.plan.at(-1)).toMatchObject({ content: "Run tests", status: "in_progress" });
+    expect(replayed.usage).toMatchObject({ contextUsed: 1234 });
+    expect(replayed.tools.map((tool) => tool.toolCallId)).toEqual(["tc-act-1", "tc-act-2"]);
+    expect(replayed.permissions.at(-1)).toMatchObject({ state: "approved" });
+    expect(replayed.historyExpired).toBe(false);
+
+    // The other invocation still appears in the state the selector renders, with
+    // the status from its summary and no replayed content behind it.
+    const skipped = models.find((model) => model.invocationId !== replayed.invocationId);
+    if (skipped === undefined) throw new Error("the other invocation was never modelled");
+    expect(skipped.opencodeSessionID).toBe(secondSession);
+    expect(skipped.status).toBe("completed");
+    expect(skipped.closed).toBe(true);
+    expect(skipped.lastSeq).toBe(0);
+    expect(skipped.assistant).toBe("");
+    expect(skipped.finalText).toBeUndefined();
+    expect(skipped.plan).toEqual([]);
+    expect(skipped.tools).toEqual([]);
+    expect(skipped.permissions).toEqual([]);
+    expect(skipped.usage).toBeUndefined();
+    expect(skipped.historyExpired).toBe(false);
+
     expect(new Set(models.map((model) => model.opencodeSessionID))).toEqual(
       new Set([firstSession, secondSession]),
     );
