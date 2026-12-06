@@ -35,8 +35,17 @@ export interface PanelView {
   readonly footer: string;
 }
 
+/**
+ * Every character class `plain` rewrites: terminal escapes, C0/DEL/C1 controls
+ * (replaced by a space or dropped) and trailing spaces/tabs.
+ */
+const PLAIN_DIRTY = /\u001b\[[0-9;?]*[ -/]*[@-~]|[\u0000-\u001f\u007f-\u009f]|[ \t]+$/;
+
 /** Strips control characters and terminal escapes defensively (layer 2 already does this). */
 export function plain(text: string): string {
+  // Clean lines are the overwhelming majority: returning the input reference
+  // keeps string identity, so `<For>` skips re-rendering unchanged rows.
+  if (!PLAIN_DIRTY.test(text)) return text;
   const withoutEscapes = text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "");
   let out = "";
   for (const char of withoutEscapes) {
@@ -85,9 +94,55 @@ function splitLines(text: string): string[] {
   return text.split(/\r?\n/).filter((line) => line.trim().length > 0);
 }
 
-function tail(text: string, count: number): string[] {
-  const lines = splitLines(text);
-  return lines.slice(Math.max(0, lines.length - count));
+/** True when the UTF-16 code unit is one String#trim removes (WhiteSpace + LineTerminator). */
+function isTrimmedCode(code: number): boolean {
+  return (
+    code === 0x20 ||
+    (code >= 0x09 && code <= 0x0d) ||
+    code === 0xa0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+/** `splitLines`'s filter predicate for the segment [start, end), without slicing it. */
+function hasContent(text: string, start: number, end: number): boolean {
+  for (let index = end - 1; index >= start; index -= 1) {
+    if (!isTrimmedCode(text.charCodeAt(index))) return true;
+  }
+  return false;
+}
+
+/**
+ * Last `count` non-empty lines, identical to `splitLines(text).slice(-count)`.
+ * The backward scan locates the start of that tail with lastIndexOf, so only
+ * the rendered tail is split instead of the whole (up to 20k char) assistant
+ * buffer on every render. Exported for the view equivalence tests.
+ */
+export function tail(text: string, count: number): string[] {
+  if (count <= 0) return [];
+  let end = text.length;
+  let found = 0;
+  let cut = 0;
+  while (end > 0) {
+    const separator = text.lastIndexOf("\n", end - 1);
+    const start = separator + 1;
+    if (hasContent(text, start, end)) {
+      found += 1;
+      if (found === count) {
+        cut = start;
+        break;
+      }
+    }
+    end = separator;
+  }
+  return splitLines(cut === 0 ? text : text.slice(cut));
 }
 
 function diffLines(tool: ToolModel): string[] {

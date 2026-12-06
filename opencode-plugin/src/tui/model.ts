@@ -81,6 +81,104 @@ function clip(text: string, max: number): string {
   return text.length <= max ? text : text.slice(text.length - max);
 }
 
+/**
+ * Assistant deltas arrive as many small chunks while only the last
+ * MAX_ASSISTANT_CHARS characters can ever be rendered (view.ts). Rebuilding
+ * `clip(assistant + delta, MAX)` per chunk copied up to 40k characters per
+ * event; the buffer keeps the raw deltas and materializes the capped string
+ * once per read, so an append costs O(delta) and every reader still observes
+ * exactly the same capped string as before.
+ */
+interface AssistantBuffer {
+  chunks: string[];
+  /** Index of the first live chunk; dropped chunks are overwritten to free them. */
+  head: number;
+  /** Joined length of the live chunks, so trimming never re-measures them. */
+  length: number;
+  /** Materialized capped string, or null when a chunk was appended since. */
+  cached: string | null;
+}
+
+/** Small deltas merge into the previous chunk, so the ring stays ~cap/64 entries. */
+const MAX_ASSISTANT_CHUNK = 64;
+
+const ASSISTANT_BUFFERS = new WeakMap<InvocationModel, AssistantBuffer>();
+
+function defineAccessor(buffer: AssistantBuffer, model: InvocationModel): void {
+  ASSISTANT_BUFFERS.set(model, buffer);
+  Object.defineProperty(model, "assistant", {
+    enumerable: true,
+    configurable: true,
+    get: () => materializeAssistant(model),
+    set: (value: string) => {
+      buffer.chunks = value.length === 0 ? [] : [value];
+      buffer.head = 0;
+      buffer.length = value.length;
+      buffer.cached = value;
+    },
+  });
+}
+
+function assistantBuffer(model: InvocationModel): AssistantBuffer {
+  const existing = ASSISTANT_BUFFERS.get(model);
+  if (existing !== undefined) return existing;
+  // A model built outside createInvocationModel keeps its current string as the
+  // initial chunk. The descriptor is read instead of the property so an
+  // accessor can never re-enter this function.
+  const descriptor = Object.getOwnPropertyDescriptor(model, "assistant");
+  const text = typeof descriptor?.value === "string" ? descriptor.value : "";
+  const buffer: AssistantBuffer = {
+    chunks: text.length === 0 ? [] : [text],
+    head: 0,
+    length: text.length,
+    cached: text,
+  };
+  defineAccessor(buffer, model);
+  return buffer;
+}
+
+function materializeAssistant(model: InvocationModel): string {
+  const buffer = assistantBuffer(model);
+  if (buffer.cached !== null) return buffer.cached;
+  const joined = buffer.chunks.slice(buffer.head).join("");
+  const capped = clip(joined, MAX_ASSISTANT_CHARS);
+  buffer.cached = capped;
+  return capped;
+}
+
+function appendAssistant(model: InvocationModel, delta: string): void {
+  if (delta.length === 0) return;
+  const buffer = assistantBuffer(model);
+  const lastIndex = buffer.chunks.length - 1;
+  const last = buffer.chunks[lastIndex];
+  if (
+    last !== undefined &&
+    last.length < MAX_ASSISTANT_CHUNK &&
+    delta.length < MAX_ASSISTANT_CHUNK
+  ) {
+    buffer.chunks[lastIndex] = `${last}${delta}`;
+  } else {
+    buffer.chunks.push(delta);
+  }
+  buffer.length += delta.length;
+  buffer.cached = null;
+  // Keep one chunk past the cap: the live tail must still hold the last
+  // MAX_ASSISTANT_CHARS characters of the stream.
+  while (buffer.chunks.length - buffer.head > 1) {
+    const oldest = buffer.chunks[buffer.head];
+    if (oldest === undefined || buffer.length - oldest.length < MAX_ASSISTANT_CHARS) break;
+    buffer.length -= oldest.length;
+    buffer.chunks[buffer.head] = "";
+    buffer.head += 1;
+  }
+  // Reclaim the dropped prefix once it dominates the array, so the backing
+  // array never grows past the live window by more than the compaction slack.
+  if (buffer.head > 64) {
+    buffer.chunks = buffer.chunks.slice(buffer.head);
+    buffer.head = 0;
+  }
+}
+
 function clipActivity(text: string): string {
   return text.length <= MAX_ACTIVITY_CHARS
     ? text
@@ -88,7 +186,7 @@ function clipActivity(text: string): string {
 }
 
 export function createInvocationModel(summary: InvocationSummary): InvocationModel {
-  return {
+  const model: InvocationModel = {
     invocationId: summary.invocationId,
     opencodeSessionID: summary.opencodeSessionID,
     status: summary.status,
@@ -108,6 +206,9 @@ export function createInvocationModel(summary: InvocationSummary): InvocationMod
     historyExpired: false,
     updatedAt: summary.startedAt,
   };
+  // Installs the chunked assistant buffer behind a lazy `assistant` accessor.
+  assistantBuffer(model);
+  return model;
 }
 
 function findTool(model: InvocationModel, toolCallId: string): ToolModel | undefined {
@@ -264,7 +365,7 @@ export function applyEvent(model: InvocationModel, event: ActivityEvent): void {
       break;
     case "assistant_chunk":
       if (event.delta !== undefined) {
-        model.assistant = clip(`${model.assistant}${event.delta}`, MAX_ASSISTANT_CHARS);
+        appendAssistant(model, event.delta);
       }
       break;
     case "assistant_completed":
