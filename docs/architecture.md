@@ -86,9 +86,9 @@ status line in `opencode-plugin/src/progress.ts`).
 |---|---|---|
 | Core activity emitter | `src/vibe/activity.ts`, wired in `src/vibe/index.ts` (`onActivity`, `invocationId`) | ACP `session/update` -> 25-type `ActivityEvent` union, sanitize layer 1, post-terminal drop flag |
 | Plugin dual entries | `opencode-plugin/package.json` `exports { ".": "./dist/index.js", "./tui": "./dist/tui/index.js" }` | server entry: tool + RPC registration; TUI entry: slot, keymap layer, RPC client, panel |
-| RPC contract | `opencode-plugin/src/rpc.ts` | id `opencode-acp-client.vibe-activity`: `listInvocations`, `getSnapshot`, `getEventsAfter`, `getLatestState`, `handshake`, event `activity`; plain JSON-Schema literal, type-only SDK import, zero runtime imports |
-| Bounded store + publisher | `opencode-plugin/src/activity/` (`store.ts`, `publisher.ts`, `sanitize.ts`, `session.ts`) | 200 events/invocation, 15 min closed retention, 50 invocations, 32 MiB (estimate-based accounting, section 2.3), layer-2 sanitize, 75 ms coalescing, FIFO with final flush |
-| TUI panel | `opencode-plugin/src/tui/` (`index.ts`, `client.ts`, `model.ts`, `view.ts`, `panel.tsx`) | subscribe-then-snapshot replay, dedupe by `(invocationId, seq)`, auto-open once per matching session, read-only rendering |
+| RPC contract | `opencode-plugin/src/rpc.ts` | id `opencode-acp-client.vibe-activity`: `listInvocations`, `getSnapshot`, `getEventsAfter`, `getLatestState`, `handshake`, event `activity`; plain JSON-Schema literal, type-only SDK import, zero runtime imports; `oneOf` ordered hottest-first (section 2.4) |
+| Bounded store + publisher | `opencode-plugin/src/activity/` (`store.ts`, `publisher.ts`, `sanitize.ts`, `session.ts`) | 200 events/invocation, 15 min closed retention, 50 invocations, 32 MiB (estimate-based accounting, section 2.3), layer-2 sanitize, 75 ms coalescing (assistant text joined once at flush, usage and per-call tool updates last-wins; section 2.4), FIFO with final flush |
+| TUI panel | `opencode-plugin/src/tui/` (`index.ts`, `client.ts`, `model.ts`, `view.ts`, `panel.tsx`) | subscribe-then-snapshot replay, batched and lazy for closed non-selected invocations (section 2.4), dedupe by `(invocationId, seq)`, auto-open once per matching session, read-only rendering |
 
 Data flow: facade `onActivity` -> plugin wiring (tags) -> layer-2 sanitize
 (full pass, or rebuild plus caps for an event the facade marked) ->
@@ -108,9 +108,10 @@ TUI/CLI-free direction for `src/vibe/**`. Operator documentation:
 ### 2.3 Activity pipeline: one sanitize pass and bounded work (added 2026-12-06)
 
 Plan `docs/plan/20261206-plugin-perf-fixes/plan.yaml` (S1-S3). The broadcast
-contract is unchanged: `opencode-plugin/src/rpc.ts` and its `EVENT_VARIANTS`
-schema are untouched, and every string on the wire is still stripped, redacted
-and capped before `emit`.
+contract is unchanged: no field, type, cap or redaction rule moved in
+`opencode-plugin/src/rpc.ts` (section 2.4 reorders the `EVENT_VARIANTS` entries
+without changing any of them), and every string on the wire is still stripped,
+redacted and capped before `emit`.
 
 **Layer 1 covers the identifier fields.**
 
@@ -210,6 +211,109 @@ and capped before `emit`.
   `tool_call_update` diffs, every fourth unchanged) drives the fake-agent e2e
   test "activity e2e: tool_call_update diff storm" in
   `opencode-plugin/tests/integration/e2e-activity.test.ts`.
+
+### 2.4 Plugin pipeline hot paths (added 2026-12-06)
+
+Plan `docs/plan/20261206-plugin-perf-followups/plan.yaml` (F4-F7). Nothing on
+the wire moved: no field, type, cap, redaction rule or sanitize step changed,
+and the broadcast is still fully sanitized and redacted before `emit`. The four
+changes below only remove work the previous implementation spent per emit, per
+chunk, per dropped status and per replayed invocation.
+
+**F4a: hottest-first `oneOf` order (reordering only).**
+
+- `EVENT_VARIANTS` (`opencode-plugin/src/rpc.ts:159`) now lists
+  `assistant_chunk`, `tool_updated` and `usage_updated` first; the other 22
+  variants keep their previous relative order.
+- Every variant object is byte identical and the declared type set is unchanged
+  (25 types), so this is not a wire-contract change: JSON Schema `oneOf`
+  validation is order-independent, and the order only decides which branch the
+  host validator tries first on every emit.
+- `opencode-plugin/tests/unit/rpc.test.ts` passes unedited, because it compares
+  type sets. The order itself is pinned by "lists the three hottest variants
+  first and the rest in their locked order"
+  (`opencode-plugin/tests/unit/publisher.test.ts:622`), and the "reordering
+  only, byte-identical variants" property is asserted from the `git diff` of
+  `src/rpc.ts` in the task gate.
+
+**F4b: per-call `tool_updated` coalescing.**
+
+- `publish` routes `tool_updated` to `bufferTool`
+  (`opencode-plugin/src/activity/publisher.ts:190`) instead of emitting it
+  immediately. Consecutive updates of the same `(invocationId, toolCallId)`
+  merge last-wins inside the 75 ms window; a different `toolCallId` is a
+  separate entry, and `flush` (`:154`) emits the buffered entries in arrival
+  order.
+- The default case of `publish` still flushes the buffered groups before an
+  immediate event, so buffered tool progress stays ahead of the terminal event
+  that closes the invocation ("flushes buffered tool updates ahead of a
+  following terminal event").
+- Only the broadcast is coalesced. The store keeps every appended update, so a
+  `getSnapshot`/`getEventsAfter` replay still returns the full per-update
+  sequence; the fake-agent e2e test "keeps a cumulative diff flood ordered,
+  correct and bounded" reads the uncoalesced flood from the store for the
+  per-update diff invariants and pins the coalesced count on the broadcast.
+
+**F5/F3: join-at-flush and the merged-delta cap.**
+
+- `bufferText` (`:176`) pushes each delta onto a `chunks` array of the pending
+  group instead of concatenating onto the previous wire string, so a window of N
+  chunks costs one join instead of N concatenations; `flushEvent` (`:87`) joins
+  once and emits the byte-identical concatenation ("emits the exact
+  concatenation of the window once").
+- The merged delta is re-sanitized as a whole and only the redacted result is
+  capped by `truncateSurrogateSafe` at `LAYER2_CAPS.text` (4000, the same value
+  as the schema `maxLength`, `rpc.ts:31`), so a long cumulative stream produces
+  one in-cap `assistant_chunk` instead of a payload the host schema rejects.
+- The order is security-critical: `sanitizeActivityText(merged, merged.length)`
+  runs on the FULL merged text first, so redaction sees a secret that only
+  exists across two deltas, and the cap is applied to the redacted result
+  afterwards. A cap first could cut the secret in half and leave both halves in
+  the output ("redacts the full merged text before capping it", "leaks no key
+  fragment when the cap lands inside a split secret").
+
+**F6: the progress status line is normalised only when it is sent.**
+
+- `offer` (`opencode-plugin/src/progress.ts:105`) runs the cheap drops before
+  `oneLine` (`:231`, two regex passes plus truncation): the immediate/phase
+  decision, the repeat check against the newest deferred or dropped raw text,
+  and the allocation-free length pre-check `wouldDrop` (`:246`) that keeps a
+  candidate whose status would be dropped from displacing one still worth
+  sending. An immediate send normalises exactly once; a deferred candidate keeps
+  its raw text and is normalised by the trailing flush.
+- Observable behavior is unchanged: the sequence of `sink.progress` calls, the
+  trailing timer schedule and the `{ status }` payload are identical to the
+  previous implementation, pinned by a frozen pre-change reference over a
+  scripted and a randomized corpus, plus the hot-path pins "spends no
+  normalisation on a burst of identical raw chunks" and "normalises one
+  candidate per window instead of every deferred chunk"
+  (`opencode-plugin/tests/unit/progress.test.ts`). `finish()` still forces the
+  final status, and a throwing or rejecting sink still never propagates.
+
+**F7: batched, partly lazy hydration.**
+
+- `hydrate` (`opencode-plugin/src/tui/client.ts:390`) walks the summary list in
+  batches of `HYDRATE_CONCURRENCY` (`:61`, value 6), so up to six
+  `getSnapshot` round trips overlap and 50 invocations cost at most 9 rounds
+  instead of 50 serial ones. Per-invocation ordering is unchanged: each
+  invocation sorts and applies its own events by `seq`.
+- Every landed hydration marks the invocation hydrated, merges its buffered live
+  events (`flushPending`) and calls `scheduleNotify` (`:156`), so the panel
+  repaints progressively through the same coalescer as the live path instead of
+  once after the last round trip.
+- `hydrateOne` (`:336`) skips the full replay for a closed invocation that is
+  neither the manual selection nor the default selection target
+  (`replayTargetId`, `:254`): it calls `ensureModel` only, with no `getSnapshot`
+  and no `getEventsAfter`. That invocation still renders in the selector list
+  (from its summary), is still marked hydrated, and still applies later events,
+  so selecting it shows its current state. The selection target and every
+  running invocation always get the full replay.
+- The end state equals the serial implementation's state for the same summaries
+  and events, pinned by the "bounded hydration (perf F7)" suites of
+  `opencode-plugin/tests/unit/tui/client.test.ts` (concurrency cap, incremental
+  notify, skipped replay, selected replay, serial-state equality, buffered live
+  events merged in `seq` order, dispose mid-hydration with a single
+  unsubscribe).
 
 ## 3. Architecture diagram
 

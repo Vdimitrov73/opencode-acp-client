@@ -157,7 +157,8 @@ nothing is persisted on the client side. The TUI therefore:
 
 1. subscribes to `activity` first;
 2. then lists invocations and replays each with `getSnapshot`, followed by
-   `getEventsAfter(lastSeq)` when more events exist;
+   `getEventsAfter(lastSeq)` when more events exist, in batches of at most
+   `HYDRATE_CONCURRENCY` (6) invocations instead of one round trip at a time;
 3. buffers live events that arrive before an invocation is hydrated, then
    merges them in `seq` order.
 
@@ -166,23 +167,50 @@ nothing is persisted on the client side. The TUI therefore:
 recent invocations this way. When the retained window no longer covers the
 beginning, the panel says `history expired - showing the latest snapshot`.
 
+The replay is batched and partly lazy (`hydrate`,
+`opencode-plugin/src/tui/client.ts:390`):
+
+- Batches of `HYDRATE_CONCURRENCY` (`:61`) invocations hydrate concurrently, so
+  a cold panel with the full 50 tracked invocations costs at most 9 overlapping
+  rounds instead of 50 serial ones. A batch never changes per-invocation
+  ordering: each invocation applies its own events in `seq` order.
+- Every landed hydration marks the invocation hydrated, merges its buffered live
+  events and schedules a render through the same `scheduleNotify` coalescer the
+  live path uses (`hydrateOne`, `:336`), so the panel paints progressively
+  instead of once after the last round trip.
+- A closed invocation that is neither the manual selection nor the default
+  selection target is not replayed at all: `hydrateOne` returns after
+  `ensureModel`, with no `getSnapshot` and no `getEventsAfter`. The fan-out only
+  renders the selected invocation's feed plus the selector list, and the
+  selector entry comes from the summary, so nothing is missing on screen. Such
+  an invocation is still marked hydrated, still merges its buffered live events
+  and still picks up later events, so selecting it renders its current state.
+- The selection target (and every running invocation) always gets the full
+  snapshot replay, including a closed invocation that is selected.
+
+The end state equals a serial replay of every invocation; it is pinned by the
+"bounded hydration" suites of
+`opencode-plugin/tests/unit/tui/client.test.ts` (concurrency cap, incremental
+notify, skipped replay, selected replay, serial-state equality, buffered-page
+merge, dispose mid-hydration).
+
 ## Render cost
 
 Panel-side per-frame work (plan `20261206-plugin-perf-fixes`, C7, C9, C10):
 
 - **One render per task.** Stream events mark the client dirty and a single
   microtask delivers at most one listener notification (`scheduleNotify`,
-  `opencode-plugin/src/tui/client.ts:140`), so a burst of broadcast frames
+  `opencode-plugin/src/tui/client.ts:156`), so a burst of broadcast frames
   rebuilds the panel once instead of once per frame. Listeners read `state()`
   at flush time, so a flushed panel equals sequential application; selection
   and keybind changes still notify immediately.
 - **No render for off-screen work.** An event that changes neither the selected
   invocation's render nor the shared invocation list does not notify
-  (`applyLive`, `client.ts:249`). Its model stays current, so switching the
+  (`applyLive`, `client.ts:274`). Its model stays current, so switching the
   selection to such an invocation renders its latest state.
 - **Cached route session.** `context.ui.router.current()` is read once and
   re-read only when an event's `opencodeSessionID` differs from the cached one
-  (`sessionIDFor`, `client.ts:173`), i.e. once per route change instead of once
+  (`sessionIDFor`, `client.ts:189`), i.e. once per route change instead of once
   per event. On the home route (no cached session) the lookup stays per event,
   which keeps auto-open correct after navigating back into a session.
 - **Unchanged scroll offset means no host relayout.** `syncScroll`
@@ -225,10 +253,28 @@ re-render, the route-session read count and the `scrollTo` skip.
 | Plan cap | 100 entries, 500 characters each |
 
 Caps use surrogate-safe truncation with an explicit marker. Assistant text is
-coalesced over a 75 ms window (inside the locked 50-100 ms); consecutive
-identical reasoning indicators are collapsed; usage is last-wins in the window;
-lifecycle, tool, permission and error events are immediate and stay in FIFO
-order, with the final text flushed before any terminal event.
+coalesced over a 75 ms window (inside the locked 50-100 ms)
+(`DEFAULT_COALESCE_MS`, `opencode-plugin/src/activity/publisher.ts:36`). The
+window accumulates the deltas as a list and joins them once at flush, and the
+merged delta is then re-sanitized as a whole: the full merged text is stripped
+and redacted first and only the redacted result is capped at the 4000-character
+text cap, so one long cumulative run yields a single in-cap `assistant_chunk`
+instead of a payload the host schema rejects (`flushEvent`, `:87`). The order is
+required, not incidental: capping before redaction could cut a secret in half
+and put its prefix on the wire.
+
+Consecutive `tool_updated` events of the same tool call coalesce inside the same
+window, last-wins: one entry per `(invocationId, toolCallId)`, a different tool
+call keeps its own entry, and the buffered entries flush in FIFO arrival order
+ahead of any terminal event, so the last state of every running tool call still
+precedes its completion (`bufferTool`, `:190`). Only the broadcast is
+coalesced - the store keeps every appended update, so a `getSnapshot` /
+`getEventsAfter` replay still returns the full per-update sequence.
+
+Consecutive identical reasoning indicators are collapsed; usage is last-wins in
+the window; lifecycle, tool start/completion/failure, permission and error
+events are immediate and stay in FIFO order, with the final text flushed before
+any terminal event.
 
 The 32 MiB budget is accounted with an upper-bound estimate of each event's
 serialized size (`estimateWireBytes`,
