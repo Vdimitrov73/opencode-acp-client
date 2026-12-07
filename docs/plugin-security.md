@@ -207,8 +207,12 @@ by the equivalence tests. See also
   Vibe's own policy, not by this plugin's containment.
 - OpenCode itself decides whether and when the orchestrator calls the tool; the
   plugin does not intercept other tools, sessions or agents.
-- The plugin was exercised on Linux (Debian WSL) only; Windows OpenCode is out
-  of scope.
+- The plugin's headless verify sequence was last run to completion on Linux
+  (Debian WSL); on the Windows host it was driven through the version-gate
+  stage, because Git Bash rewrites the MSYS-style path the later stages hand to
+  `node`. Windows OpenCode is in scope: the gate accepts any OpenCode v2 major
+  on either connection (see
+  [opencode-plugin.md](opencode-plugin.md#supported-versions)).
 
 ## 9. Reporting
 

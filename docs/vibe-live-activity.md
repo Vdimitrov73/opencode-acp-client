@@ -10,9 +10,16 @@ not spawn a second `vibe-acp`, and grants no permissions. Approvals still arrive
 through OpenCode's native permission prompt (see
 [plugin-security.md](plugin-security.md)).
 
-Supported: **OpenCode v2.4.1 with the V2 plugin API
-(`@opencode/plugin@2.4.1`) only**. OpenCode on Windows is out of scope; the
-target is Debian WSL. The plugin package is `opencode-vibe-delegate` 0.1.0.
+Supported: **OpenCode v2 (any v2 release) with the V2 plugin API
+(`@opencode/plugin@^2.0.0`)**. The version gate is the major version, not a
+release pin, so a binary updated in place on either connection keeps working;
+v1 (no V2 plugin API) and v3+ are not supported. Both of the user's OpenCode
+connections are in scope: the Windows host and Debian WSL. Version-specific
+observations below come from the installed `opencode v2.4.1` and
+`opencode v2.4.5` binaries (see
+[opencode-plugin.md](opencode-plugin.md#supported-versions)); no live model
+prompt has been sent through the plugin. The plugin package is
+`opencode-vibe-delegate` 0.1.0.
 
 ## What it shows
 
