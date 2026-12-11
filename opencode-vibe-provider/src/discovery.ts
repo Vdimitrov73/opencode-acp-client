@@ -2,7 +2,10 @@
  * Model discovery: one throwaway vibe-acp session (initialize + session/new,
  * never a prompt) whose advertised `model` config choices become OpenCode
  * models. For each alias the session is switched to that model and its
- * advertised `thinking` choices are read back as variants. Failures degrade
+ * advertised `thinking` choices are read back as variants. Choices that are
+ * the same model under canonical name and alias collapse to one published
+ * model carrying the catalogue/admin context and vision metadata
+ * (limits.ts). Failures degrade
  * to a single placeholder model whose reply is the fix, like the reference
  * provider app: activation never fails because the runtime is unavailable.
  */
@@ -12,6 +15,12 @@ import {
   type VibeAgent,
   type VibeCoreOptions,
 } from "opencode-acp-client/vibe";
+import {
+  readModelMetadata,
+  vibeHomeDir,
+  type ModelMetadata,
+  type ModelMetadataIndex,
+} from "./limits.js";
 
 export const MIN_RUNTIME_VERSION = "3.2.0";
 export const NOT_INSTALLED_MODEL = "vibe-not-installed";
@@ -30,6 +39,10 @@ export const OUTDATED_TEXT =
 export interface DiscoveredModel {
   readonly id: string;
   readonly thinking: readonly string[];
+  /** Context window from Vibe's model metadata, when known. */
+  readonly context?: number;
+  /** Vision support from Vibe's model metadata, when known. */
+  readonly vision?: boolean;
 }
 
 export type Discovery =
@@ -55,6 +68,10 @@ export interface DiscoveryDeps {
    * do not report a real version, e.g. the fake agent's 0.0.0-test).
    */
   readonly minVersion?: string | null;
+  /** Model metadata index (defaults to reading the Vibe home files). */
+  readonly metadata?: ModelMetadataIndex;
+  /** Vibe home override for metadata reads (tests). */
+  readonly homeDir?: string;
 }
 
 export async function discoverModels(deps: DiscoveryDeps): Promise<Discovery> {
@@ -76,19 +93,50 @@ export async function discoverModels(deps: DiscoveryDeps): Promise<Discovery> {
     if (aliases.length === 0) {
       return { kind: "placeholder", modelId: NOT_INSTALLED_MODEL, text: NOT_INSTALLED_TEXT };
     }
-    const models: DiscoveredModel[] = [];
+    // Group advertised ids by canonical model (alias and name collapse to
+    // one published model), preserving advertisement order.
+    const metadata = deps.metadata ?? readModelMetadata(deps.homeDir ?? vibeHomeDir());
+    const groups = new Map<string, { ids: string[]; meta: ModelMetadata | null }>();
     for (const alias of aliases) {
-      try {
-        await agent.setModel(alias);
-      } catch {
-        // An alias the runtime will not switch to cannot serve calls; skip it
-        // rather than publishing a model that fails on first use.
-        continue;
+      const meta = metadata.byAnyId.get(alias) ?? null;
+      const key = meta?.canonicalId ?? alias;
+      const group = groups.get(key) ?? { ids: [], meta };
+      group.ids.push(alias);
+      groups.set(key, group);
+    }
+
+    const models: DiscoveredModel[] = [];
+    for (const group of groups.values()) {
+      const preferred =
+        group.meta !== null && group.ids.includes(group.meta.preferredId)
+          ? group.meta.preferredId
+          : (group.ids[0] as string);
+      const ordered = [preferred, ...group.ids.filter((id) => id !== preferred)];
+      const thinking = new Set<string>();
+      let switched = false;
+      for (const id of ordered) {
+        try {
+          await agent.setModel(id);
+          switched = true;
+        } catch {
+          // An id the runtime will not switch to cannot serve calls; try the
+          // group's other id (usually the same model under its other name).
+          continue;
+        }
+        for (const level of
+          agent.session.active?.configOptions?.find((option) => option.id === "thinking")
+            ?.options?.map((choice) => choice.value) ?? []) {
+          thinking.add(level);
+        }
+        break;
       }
-      const thinking =
-        agent.session.active?.configOptions?.find((option) => option.id === "thinking")
-          ?.options?.map((choice) => choice.value) ?? [];
-      models.push({ id: alias, thinking });
+      if (!switched) continue;
+      models.push({
+        id: preferred,
+        thinking: [...thinking],
+        ...(group.meta?.context === undefined ? {} : { context: group.meta.context }),
+        ...(group.meta?.vision === undefined ? {} : { vision: group.meta.vision }),
+      });
     }
     if (models.length === 0) {
       return { kind: "placeholder", modelId: NOT_INSTALLED_MODEL, text: NOT_INSTALLED_TEXT };

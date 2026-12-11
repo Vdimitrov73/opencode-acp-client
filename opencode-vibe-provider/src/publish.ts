@@ -57,6 +57,8 @@ export function buildCatalog(discovery: Discovery): ProviderCatalog {
         thinking: model.thinking,
         name: model.id,
         image: discovery.image,
+        ...(model.context === undefined ? {} : { context: model.context }),
+        ...(model.vision === undefined ? {} : { vision: model.vision }),
       }),
     ),
   };
@@ -86,6 +88,8 @@ function modelInfo(input: {
   readonly thinking: readonly string[];
   readonly name: string;
   readonly image: boolean;
+  readonly context?: number;
+  readonly vision?: boolean;
 }): Model.Info {
   let defaults: Model.Info | null = null;
   try {
@@ -106,11 +110,16 @@ function modelInfo(input: {
     capabilities: {
       ...capabilities,
       tools: true,
-      input: input.image ? ["text", "image"] : ["text"],
+      input:
+        input.vision === false || (input.vision === undefined && !input.image)
+          ? ["text"]
+          : ["text", "image"],
       output: ["text"],
     },
     limit: {
-      context: typeof limit["context"] === "number" ? limit["context"] : 200_000,
+      context:
+        input.context ??
+        (typeof limit["context"] === "number" ? limit["context"] : 200_000),
       output: typeof limit["output"] === "number" ? limit["output"] : 0,
     },
     variants: input.thinking.map((level) => ({

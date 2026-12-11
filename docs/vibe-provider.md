@@ -55,6 +55,15 @@ read-back of the advertised `thinking` choices. No prompt is ever sent, so
 discovery is never billable. Results are not cached across restarts (restart
 OpenCode to re-discover after upgrading Vibe or changing its configuration).
 
+ACP publishes no context lengths and advertises most models under both
+their canonical name and their alias. Discovery therefore also reads Vibe's
+model metadata — the model catalogue cache (`max_context_length`, vision,
+aliases) and the `[[models]]` name/alias/context/image fields from the
+managed-config cache and local `config.toml` (model fields only; nothing
+else in those files is read or logged). Alias/name pairs collapse to one
+published model (preferring the alias), and the context limit and image
+capability come from that metadata, falling back to OpenCode defaults.
+
 Failure degrades instead of failing activation: a missing/unstartable
 runtime publishes one placeholder model, `vibe-agent/vibe-not-installed`,
 and a runtime below the floor publishes `vibe-agent/vibe-outdated`. Selecting
@@ -96,10 +105,14 @@ either streams the install/upgrade command as the reply and spawns nothing.
 
 ## Trust boundary
 
-The plugin adds no credential handling: it never reads Vibe configuration or
-credentials (the facade's discovery and child-env allowlist apply), spawns
-with an argument array and `shell: false`, bounds concurrency, and reaps
-every child on unload or call failure. The runtime is `>= 3.2.0` by default
+The plugin adds no credential handling: it never reads Vibe credentials
+(the facade's discovery and child-env allowlist apply). The one exception
+to "never reads the Vibe home" is model metadata: the catalogue cache and
+the `[[models]]` fields of the managed-config cache/local `config.toml` are
+read for context limits, vision flags and name/alias pairs only — no other
+keys are parsed and nothing from those files is logged. It spawns with an
+argument array and `shell: false`, bounds concurrency, and reaps every
+child on unload or call failure. The runtime is `>= 3.2.0` by default
 because model/thinking selection over `session/set_config_option` and the
 discovery shape were verified against the 3.2.x line; the placeholder model
 is the degradation path for anything older. Security properties of the ACP
