@@ -1,0 +1,738 @@
+# Implementation Roadmap - PVLPM/opencode-vibe-agent vs. our vibe-acp
+
+Status: AUTHORITATIVE ROADMAP (created 2026-12-11). No enhancements are implemented by
+this document. Source review: in-depth comparison of PVLPM/opencode-vibe-agent v0.4.2
+(commit `52f4a7c`, cloned read-only for the review) against this repository at
+`a5ce06a feat: persistent Vibe sessions for the vibe-agent provider (Tier 2)`.
+
+Location note: authored in Plan mode at
+`/home/vlad/.opencode/plan/implementation-roadmap.md`, then saved here as the
+permanent home. This copy is authoritative; update it in the same commit as any
+implementation it tracks (section 8).
+
+How to use this document:
+
+- Section 5 is the normative recommendation list (R1-R18). Do not implement from
+ memory of the review; implement from here.
+- Section 8 is the per-recommendation tracking record. Update it in the same commit
+ as the implementation.
+- Section 9 gives phase completion criteria. A phase is done only when its criteria
+ and the repo gates (build, typecheck, lint, unit, integration, audit:mandate) pass.
+- Section 11 records verified corrections to the original review. Where this roadmap
+ and the review disagree, this roadmap (verified against the tree) wins.
+
+---
+
+## 1. Executive summary of the review
+
+PVLPM is a single-purpose OpenCode V2 provider plugin (~15,077 LOC, 34 files,
+Bun + Effect + `@agentclientprotocol/sdk ^2.12`). Its centre is
+`src/acp/sessions.ts` (5,488 lines): persistent-per-session registry with host-storage
+persistence, replay-proven delivery, native fork/rewind lineage, a host-tool MCP
+bridge with parked continuations, wake delivery, steer cancellation, elicitation
+forms, credential/billing gates, and reconstructed usage/cost - with 44 test files
+(~831 cases, mostly fake-agent).
+
+Ours is a three-layer stack: reusable ACP core + standalone CLI/TUI (`src/acp`,
+`src/process`, `src/session`, `src/tui`), a delegate tool plugin with Live Activity
+panel (`opencode-plugin/`), and a provider plugin (`opencode-vibe-provider/`, 10
+files) over the shared facade `opencode-acp-client/vibe`. Our provider has Tier-1
+deterministic compaction and Tier-2 persistent sessions (in-memory registry,
+seed-then-incremental, `/compact` mirror, idle retire/resume, poison-on-error) but
+lacks most of PVLPM's host-integration surface.
+
+Conclusion: PVLPM is far ahead on provider-host integration depth; ours is ahead on
+product surface and safety architecture. Most gaps are adoptable incrementally into
+`opencode-vibe-provider/src/sessions.ts` / `language-model.ts` without a rewrite.
+
+## 2. Architecture overview (both sides)
+
+### 2.1 PVLPM (reference architecture)
+
+- One plugin (`src/plugin.ts`, 1,447 lines): provider transform + reload (`:420`),
+ AI-SDK hook (`:444`), session hooks `model.request`/`title`/`retry`/`compaction`/
+ `context` (`:456-562`), storage-backed catalogue cache (6 h TTL,
+ `CATALOG_VERSION=8`, keyed to binary+version, `:788-829`), `Symbol.for` generation
+ router (`src/runtime/router.ts:23-47`).
+- One child per OpenCode session, Job Object (win32, proven assignment) or POSIX
+ process group (`src/runtime/process.ts:260-309`); one prestart spare
+ (`sessions.ts:3383-3630`).
+- Stream-only language model (`doGenerate` throws, `language-model.ts:57-63`);
+ `convert.ts:92 make()` maps ACP updates to stream parts incl. reasoning,
+ provider-executed tools, synthetic `todowrite` from `plan`, bridged host-calls.
+- Dedicated `vibe-agent.json` (`src/settings.ts:41-52,411`): `containment`,
+ `allowPayg`, `thinking`, `thinkingByModel` refused from project plugin options.
+- One `Notifier` -> stderr + bounded log file (1 MiB rotate / 2 MiB ceiling,
+ `src/log.ts:29-46`) + toasts over `rpc.opencode-vibe-agent.notice`
+ (`src/notices.ts:222-241`).
+
+### 2.2 Ours (current architecture - preserve)
+
+- Facade `createVibeAgent` (`src/vibe/index.ts:174`) wraps `ProcessManager`
+ (spawn array, `shell:false`, POSIX detached group / win32 `taskkill /T`,
+ `src/process/manager.ts:129-138`, `src/process/kill.ts:16-45`), `AcpClient`
+ over the official SDK (`src/acp/client.ts:143`), `SessionManager`
+ (`src/session/manager.ts:99`), `PermissionManager`, state reducer/activity
+ emitter (`src/vibe/activity.ts`, 985 lines).
+- Provider: discovery-with-placeholder (`discovery.ts:77`), catalogue/admin limits
+ (`limits.ts:68`), deterministic compaction (`compaction.ts:103`, adapted from
+ PVLPM under MIT), in-memory `SessionRegistry` (`sessions.ts:194`).
+- Delegate plugin (`delegate_to_mistral_vibe`, `opencode-plugin/src/index.ts:32`)
+ with semaphore, progress/result, activity RPC/panel (`opencode-plugin/src/rpc.ts`,
+ `tui/`). No PVLPM equivalent.
+
+### 2.3 Key verified divergence
+
+PVLPM advertises no fs/terminal (`client.ts:356-362`). Ours defaults to advertising
+both (`src/acp/client.ts:333-352`, `buildAdvertisedCapabilities:658-672`) and
+`createVibeAgent` never passes `handlers` (constructed at `src/vibe/index.ts:397-403`
+with no `handlers` key - verified). In provider/delegate mode Vibe may therefore use
+client fs/terminal (`src/acp/fs.ts`, path-jail only, no OpenCode assert) instead of
+native tools. Fix = R4.
+
+## 3. Feature comparison matrix (summary; detail in section 5)
+
+Status of ours vs PVLPM: F=full, P=partial, M=missing.
+
+| # | Feature | Ours | # | Feature | Ours |
+|---|---------|------|---|---------|------|
+| 1 | Discovery (no prompt) | F | 25 | Tool-call/result stream parts | M |
+| 2 | Placeholder degradation | F | 26 | plan->todowrite | M |
+| 3 | `_meta.thinking_levels` | P | 27 | Usage output delta | P |
+| 4 | Catalogue caching | M | 28 | Usage input occupancy | M |
+| 5 | Context limits | F | 29 | Cost tracking | M |
+| 6 | Output limits | M | 30 | Finish-reason mapping | P |
+| 7 | Alias dedup | F | 31 | Thinking application | P |
+| 8 | Runtime resolution | P | 32 | Mode application | M |
+| 9 | Persistent sessions | P | 33 | Permission mapping quality | P |
+| 10 | Delivery persistence | M | 34 | Host-tools bridge | M |
+| 11 | Inflight + replay proof | M | 35 | Wake delivery | M |
+| 12 | Stale-turn recovery | M | 36 | Steer cancellation | M |
+| 13 | Idle retire/resume | P | 37 | Elicitation forms | M |
+| 14 | Prestart spare | M | 38 | Credential/billing gate | M |
+| 15 | Native fork/rewind | M | 39 | Image forwarding | M |
+| 16 | Foreign catch-up | M | 40 | AGENTS.md dedup | M |
+| 17 | Compaction summary | F | 41 | Slash-command unwrap | M |
+| 18 | `/compact` mirror | P | 42 | System identity note | P |
+| 19 | Title hook | M | 43 | Seed truncation behaviour | P |
+| 20 | `generate` refusal | M | 44 | Windows containment | P |
+| 21 | Retry veto | M | 45 | Config file w/ security split | M |
+| 22 | Generation routing | M | 46 | Diagnostics surfacing | M |
+| 23 | Text streaming | F | 47 | Standalone CLI/TUI | ours only |
+| 24 | Reasoning streaming | M | 48 | Delegate tool + panel | ours only |
+
+## 4. Phases, order, and dependencies
+
+### Phase 0 - Quick wins (independent, one PR each)
+
+R1 -> R2 -> R3 -> R4 -> R5. No interdependencies except R3/R5 need small facade/core
+type extensions first (section 11): `ConfigOption.category`/`_meta` (R3, R8) and
+`SessionHandle._meta.workspace_trust` (R5). R4 needs a `VibeCoreOptions` handlers
+plumbing change (facade currently cannot pass `AcpClientHandlers`).
+
+### Phase 1 - Provider correctness
+
+R7 (usage occupancy) -> R6 (streaming parts) -> R9 (generation router) -> R8
+(catalogue cache; depends on R3's `_meta` plumbing) -> R10 (config file) -> R18
+(diagnostics/cost). R10 should land before R12 (billing) because `allowPayg` is a
+file-only key. R18's cost surface reuses the delegate plugin's RPC patterns.
+
+### Phase 2 - Durability keystone
+
+R11 (persistent rows + inflight/replay/stale recovery) is the keystone: R15 and R16
+presuppose durable rows. R13 (images) must land with or before R11's row schema
+freezes, because lineage keys gain per-image hashes and stored hashes must stay
+comparable. R12 (billing gate) after R10 and after the mandate decision (section 10, D2).
+R14 (elicitation) independent but needs facade handshake-retry support.
+
+### Phase 3 - Host integration
+
+R15 (host-tools bridge, off-by-default) -> R16 (native fork/rewind + catch-up,
+depends on R11 journal/covers) -> R17 (prestart spare, last; interacts with R11/R15
+fencing).
+
+Dependency graph (edges = "must land before"):
+
+```text
+core types (_meta/category) --> R3, R5, R8
+R4 --> honest R15 permissions     R10 --> R12
+R11 --> R15, R16            R9 --> (any reload-heavy work)
+R13 --> R11 row-schema freeze      R11+R15 --> R17
+R15 (off) --live verify--> R15 default-on decision (D4)
+```
+
+## 5. Recommendations R1-R18 (normative)
+
+Ratings: Usefulness (U) and Complexity (C), 1-10 (C1 = trivial). Every item ends
+with its testing requirement; repo testing discipline (fake-agent first, no live
+prompt from automation, 30 s timeouts, cleanup assertions) applies throughout.
+
+### R1 - Finish-reason mapping fix - U8 C1 - Phase 0
+
+- PVLPM: `convert.ts:421-432` maps `end_turn/cancelled/refusal/max_turn_requests ->
+ stop`, `max_tokens -> length`, else `other`. Deliberate ends never surface as
+ provider failure.
+- Ours (partial, bug-shaped): `language-model.ts:278-290 toFinishReason` maps
+ `refusal/cancelled -> error`, unknown -> `other`; `docs/architecture.md` host
+ behaviour: `other` is reported as provider failure.
+- Approach: remap exactly as PVLPM; keep `raw` passthrough.
+- Affected: `opencode-vibe-provider/src/language-model.ts:278`.
+- Testing: unit cases per stop reason in `tests/unit/language-model.test.ts`
+ (provider suite); assert no `error`/`other` for deliberate ends.
+
+### R2 - Title hook - U9 C2 - Phase 0
+
+- PVLPM: provider-scoped `title` hook (`title.ts:97-104`) answers from cached Vibe
+ `session_info_update` titles with claimed/owned tracking so a user rename wins
+ (`sessions.ts:1528-1594`); fallback = first line of first user message.
+- Ours: missing; `docs/vibe-provider.md:125` - titles run as ordinary prompts.
+- Approach: register `title` hook in `index.ts`; cache titles per session in
+ `SessionRegistry`; apply Vibe title only while current title is plugin-owned.
+- Affected: `opencode-vibe-provider/src/index.ts` (new hook), new `title.ts` or
+ section in `sessions.ts`; `src/vibe/activity.ts` already maps `session_info_update`.
+- Testing: unit (fallback cleaning, rename-wins), fake-agent integration titles.
+
+### R3 - thought_level category lookup + first-negotiation write - U6 C2 - Phase 0
+
+- PVLPM: resolve thinking option by ACP `category==="thought_level"` (`client.ts:689`),
+ fallback `"thinking"`; first negotiation per child always writes model+thinking
+ (Vibe persists both in shared user config - an unwritten value is another
+ session's pick); verify/attest returned snapshot (`sessions.ts:3742-3881`).
+- Ours: hardcodes `"thinking"` (`language-model.ts:247`, `sessions.ts:300`), writes
+ only on change, swallows failures. Core `setConfigOption` confirm is good
+ (`manager.ts:262-273`) - keep it.
+- Verified prerequisite (section 11): our `ConfigOption` (`src/core/types.ts:102-109`) has
+ no `category` field and `mapConfigOptions` drops it; extension required first.
+- Approach: add `category` (+ raw `_meta` subset) to core types/mapping; resolve id
+ by category; track per-entry `negotiated` flag; stop swallowing thinking errors
+ (surface like model errors).
+- Affected: `src/core/types.ts`, `src/session/manager.ts` (`mapConfigOptions`),
+ `opencode-vibe-provider/src/sessions.ts:292-305`, `language-model.ts:244-253`.
+- Testing: stub-agent cases (category resolution, first-write, mismatch refusal).
+
+### R4 - Provider/delegate fs+terminal opt-out - U8 C2 - Phase 0
+
+- PVLPM: advertises neither (`client.ts:356-362`) so Vibe uses native tools under
+ OpenCode asserts.
+- Ours: facade advertises both by default (section 2.3); `src/acp/fs.ts` handlers are
+ jail-only with no permission assert - a permission-coverage hole in plugin modes.
+- Approach: add `handlers?: {fs?:..., terminal?:...}` (or boolean switches) to
+ `VibeCoreOptions`; pass `fs:false, terminal:false` from provider registry,
+ ephemeral path, and delegate plugin. CLI keeps defaults.
+- Affected: `src/vibe/index.ts:78,397`, `src/acp/client.ts:101-116,333-352`
+ (already supports `handlers.fs===false`), `opencode-vibe-provider/src/sessions.ts`,
+ `language-model.ts`, `opencode-plugin/src/execute.ts`.
+- Testing: fake-agent integration asserting `clientCapabilities` has no fs/terminal
+ in provider/delegate scenarios; CLI capability tests unchanged.
+
+### R5 - Trust-gated AGENTS.md dedup + system identity note - U6 C3 - Phase 0
+
+- PVLPM: strips `Instructions from:` blocks only on exact content match and only
+ when Vibe provably loads the file itself - project file requires
+ `_meta.workspace_trust.status==="trusted"` from `session/new|load`, VIBE_HOME
+ file ungated (`instructions.ts:83-224`); prepends identity/bridge note to seed
+ (`config.ts:304-331`).
+- Ours: forwards system verbatim (double context: OpenCode renders, Vibe loads);
+ short `HEADER` only (`prompt.ts:34-38`).
+- Verified prerequisite (section 11): `SessionHandle` (`src/session/types.ts:21-30`) carries
+ no `_meta`; `mapModes/mapConfigOptions` drop it. Extension required.
+- Approach: expose `workspaceTrust` on handle; port strip logic (content match with
+ BOM/CRLF tolerance; anything unmatched travels unchanged); seed-only identity note.
+- Affected: `src/session/types.ts`, `src/session/manager.ts`, `src/vibe/index.ts`,
+ `opencode-vibe-provider/src/prompt.ts`, `sessions.ts` (seed render).
+- Testing: unit matrix (trusted/untrusted/missing `_meta`, match/mismatch, parent
+ vs own vs config AGENTS.md); ensure lineage hashes unaffected.
+
+### R6 - Streaming reasoning + tool parts + plan->todowrite - U9 C5 - Phase 1
+
+- PVLPM: `sessions.ts:4041-4216` maps once each - thought->reasoning, tool-call
+ announce-once/settle-once (providerExecuted), plan->synthetic `todowrite` pair.
+- Ours: text-only (`language-model.ts:228-234`, `prompt.ts:128-137`); facade
+ activity layer already reduces these (`src/vibe/activity.ts`) but provider
+ doesn't consume it.
+- Approach: consume facade `SessionUpdateEvent`s in provider paths; emit
+ `reasoning-*`, `tool-call`/`tool-result`, plan->`todowrite` with per-instance tag;
+ never emit thought text into prompts (unchanged rule).
+- Affected: `opencode-vibe-provider/src/language-model.ts`, `sessions.ts`
+ (onEvent), possibly `src/vibe/activity.ts` exports.
+- Testing: fake-agent wire scenarios with thought/tool/plan updates; assert single
+ announce/settle per call id.
+
+### R7 - Usage occupancy reconstruction - U8 C4 - Phase 1
+
+- PVLPM: `convert.ts:375 lastCallUsage` - input = final internal call's prompt
+ (bracket between `usage_update` snapshots, valid only if it reproduces `used`;
+ else lower bound `used - turnOutput`); output = reset-safe delta from baseline;
+ omitted cacheRead = known 0 (`convert.ts:199-414`).
+- Ours: `toUsage` (`language-model.ts:292-315`) reports turn-delta consumption as
+ occupancy - wrong shape for OpenCode meter/compaction anchor.
+- Approach: per-entry baseline carried across turns/retirement; port bracket +
+ lower-bound + carryCounters logic; `cacheWrite` stays unreported (documented).
+- Affected: `opencode-vibe-provider/src/sessions.ts` (entry baseline),
+ `language-model.ts:292`, `src/session/manager.ts:686-713` stays as reply source.
+- Testing: unit arithmetic suite (reset, absent counters, bracket mismatch,
+ post-finish snapshot); fake-agent `usage_update` scenario.
+
+### R8 - Catalogue cache + thinking_levels + output limits - U6 C4 - Phase 1
+
+- PVLPM: 6 h cache in host storage keyed by binary+version+schema version
+ (`plugin.ts:788-829`); levels from `_meta.thinking_levels` with per-model switch
+ only as fallback (`catalog.ts:344,209-222`); `limit.output` from models.dev
+ `mistral` record (`limits.ts:155`), default 32,000.
+- Ours: re-discovers each activation, `setModel` per alias at discovery
+ (`discovery.ts:117-132`), output defaults 0 (`publish.ts:123`).
+- Verified prerequisite: `ConfigOptionChoice` (`src/core/types.ts:97-100`) has no
+ `_meta`; mapping extension required (shared with R3).
+- Approach: cache discovery result (file in config dir or `ctx.storage`, section 11 - 
+ storage API verified present: `effect/plugin.d.ts:59`); 6 h TTL + fingerprint;
+ read `_meta.thinking_levels`; publish output limit via provider transform
+ `editor.get("mistral")`-style read where the host API permits, else keep default
+ and document.
+- Affected: `opencode-vibe-provider/src/discovery.ts`, `publish.ts`, `index.ts`;
+ `src/core/types.ts`, `src/session/manager.ts`.
+- Testing: cache hit/miss/expiry/fingerprint-change units; discovery against fake
+ agent advertising `_meta.thinking_levels`.
+
+### R9 - Generation router - U7 C3 - Phase 1
+
+- PVLPM: `Symbol.for` global map uuid->runtime (`router.ts:23-47`); `model.request`
+ stamps generation header; model resolves per request; no live generation => loud
+ refusal, nothing sent.
+- Ours: none - after plugin reload a cached language model runs against disposed
+ deps/registry.
+- Approach: port router (small); stamp header in existing `model.request` hook
+ (`index.ts:149-156`); `VibeLanguageModel` resolves via router when header present.
+- Affected: new `router.ts`, `opencode-vibe-provider/src/index.ts`,
+ `language-model.ts`.
+- Testing: reload simulation (register gen A, dispose, register gen B, old model
+ instance routes to B or refuses cleanly).
+
+### R10 - Config file with security split - U6 C3 - Phase 1
+
+- PVLPM: `vibe-agent.json` in OpenCode config dir (`settings.ts:113,411`):
+ `containment/allowPayg/thinking/thinkingByModel` file-only (refused from cloned
+ project `opencode.json` options with a naming warning); closed schema; unknown
+ keys ignored + reported once; file wins over options elsewhere.
+- Ours: plugin options only (`index.ts:235-261`).
+- Approach: port schema/split for our keys (`binary/args/minVersion/
+ idleTimeoutMinutes/concurrency` + future `allowPayg/thinking/thinkingByModel/
+ hostTools`); keep `concurrency` validation; never throw on bad file.
+- Affected: new `settings.ts`, `index.ts:235 readOptions`.
+- Testing: settings unit suite (unknown key, bad type, file-only key in options,
+ missing file); loading suite unchanged.
+
+### R11 - Persistent rows + inflight/replay/stale recovery - U9 C7 - Phase 2 (keystone)
+
+- PVLPM: storage row `session/<id>` = `{vibeSessionId, seen{count,hash}, messages,
+ foreign, journal, wakes, cost, inflight}` (`sessions.ts:391-422`); inflight
+ written pre-dispatch (`mark():2701`); acceptance converts; pre-admission codes
+ `-32600/-32601/-32602` + stale-turn message => unmark/resend (backoff
+ 250ms->4s, `dispatch():3168-3244`); any other post-dispatch outcome => unverified,
+ proven only by `session/load` replay (count+payload, `confirm():2629`) or refused;
+ persist failure => remove row, else refuse session permanently - never risk
+ double-run.
+- Ours: in-memory only; hashes updated on success; any throw poisons + re-seeds
+ (`sessions.ts:355-359`); crash mid-turn leaves no marker.
+- Verified: host storage API exists in installed plugin types
+ (`opencode-vibe-provider/node_modules/@opencode/plugin/dist/effect/plugin.d.ts:59`
+ `storage: StorageDomain`); no current usage in either plugin (grep: no
+ `ctx.storage` in `opencode-plugin/src` or `opencode-vibe-provider/src`).
+- Approach: port row schema + four writers (mark/acknowledge/unmark/persist) into
+ `SessionRegistry`; adapter over `ctx.storage` with in-memory fallback for tests;
+ keep poison only for unprovable markers; replay capture during `session/load`
+ (facade `load()` currently routes replay into store - add a capture sink).
+ Freeze row schema only after R13 decision (image hashes in lineage keys).
+- Affected: `opencode-vibe-provider/src/sessions.ts` (turn lifecycle rewrite),
+ `index.ts` (storage + dispose), `src/session/manager.ts` (`load` replay hook),
+ `src/vibe/index.ts`.
+- Testing: stub lifecycle units (pre-admission unmark, stale resend sequence,
+ replay-proven vs unproven, persist-failure refusal); fake-agent wire proof:
+ marker-before-prompt ordering via `FAKE_AGENT_LOG`, restart-resume without resend.
+
+### R12 - Credential/billing gate - U7 C4 - Phase 2 (after D2 + R10)
+
+- PVLPM: `_identity/read` + `_account/read` before first prompt and after model
+ change; fail-closed checks (status ready, plan chat, not Team, key scope
+ absent/`vibe`, budget view with literal-boolean `paygEnabled`,
+ `decideAllowance:1249-1319`); post-turn re-read; >=100% notice once per period;
+ `allowPayg:false` early refusal; `-31001` allowance-vs-rate-limit translation
+ (`explained():4001`).
+- Ours: none; generic auth mapping only (`src/acp/client.ts:640-653`).
+- Approach: generic extension-call plumbing in facade (method allowlist exactly
+ `_identity/read`, `_account/read`); checks in registry `control()`-equivalent;
+ balance state per entry; error translation at registry boundary. **Prerequisite:
+ mandate amendment D2 (section 10)** - metadata only, never credential material, never
+ logged/forwarded.
+- Affected: `src/vibe/index.ts` (extension request), `src/acp/client.ts`,
+ `opencode-vibe-provider/src/sessions.ts`, options via R10.
+- Testing: stub identity/account fixtures (each refusal branch, payg notice once
+ per period, `-31001` disambiguation by message); fake-agent extension methods.
+
+### R13 - Image forwarding - U7 C5 - Phase 2 (with/before R11 schema freeze)
+
+- PVLPM: real ACP image blocks - accepted types only (png/jpeg/gif/webp), <=10 MiB
+ decoded, <=8/prompt (`prompt.ts:112-191`); advertise image only if runtime
+ capability AND catalogue `vision!==false`; lineage key = text + sha256 per image;
+ unsupported types labelled `not sent: unsupported type`.
+- Ours: text-only facade (`manager.ts:327` single text block); attachments degrade
+ to labels (`prompt.ts:79-83`); documented `docs/vibe-provider.md:119-121`.
+- Approach: extend facade prompt API to content blocks (text+image) without
+ breaking delegate string path; forward delivered messages' images only (same
+ slice rule as incremental delivery); seed carries images still in history.
+- Affected: `src/session/manager.ts` (`prompt`), `src/vibe/index.ts` (`runTask`),
+ `opencode-vibe-provider/src/prompt.ts`, `sessions.ts`, `publish.ts` (vision gate),
+ `limits.ts` (already parses vision).
+- Testing: units (type/size/count gates, key sensitivity to image swap), fake-agent
+ wire asserting image blocks; text-only regression for delegate.
+
+### R14 - Elicitation forms - U7 C6 - Phase 2
+
+- PVLPM: advertise `elicitation.form` only with pid-proven local service
+ (`forms.ts:275-301`); schema->dock mapping, password-format refusal, `kind`
+ selection (`elicitation.ts:47-299`); event-driven wait, 30-min bound, cancel on
+ fence/dispose/delete; handshake retry without capability on refusal, new child if
+ connection died (`client.ts:346-427`).
+- Ours: facade handler seam exists (`acp/client.ts:104,425-436`) but is never wired
+ or advertised by provider; `VibeCoreOptions` cannot inject it (verified: no
+ `handlers` in facade construction).
+- Approach: expose elicitation handler + handshake-retry in facade; port pid-proof
+ (needs `@opencode/client` service discovery - dependency decision D3), mapping,
+ bounds. Fallback when surface absent: capability stays off (question via R15
+ bridge only if bridge on).
+- Affected: `src/vibe/index.ts`, `src/acp/client.ts`, new provider
+ `elicitation.ts/forms.ts`, `sessions.ts` (form lifecycle), `index.ts`.
+- Testing: forms/elicitation units (schema matrix, pid mismatch, timeout/cancel);
+ fake-agent elicitation scenario incl. handshake-refusal retry.
+
+### R15 - Host-tools bridge + parks + wakes - U9 C9 - Phase 3 (off by default)
+
+- PVLPM: Vibe-spawned stdio MCP server (`bridge.mjs`) <-> per-generation
+ socket/named-pipe NDJSON (`bridge.ts:174,239`), HMAC session token in env only
+ (`:274`); advertises host tools minus native duplicates (`config.ts:165-180`);
+ park/inject (one per turn), stream ends `finishReason:'tool-calls'`, continuation
+ resolved from last `role:"tool"` message (`sessions.ts:4559-4860`);
+ `permission.asked` rejection for bridged asks (`:4702`); wakes via `context`
+ hook + persisted committed ids (`:4871-4962`); steer cancels live turn (`:5044`).
+ ARCH section 6: four integration points verified only against fake agent, never live.
+- Ours: none (`docs/vibe-provider.md:116-118`); facade hardcodes `mcpServers: []`
+ (`manager.ts:166` new, `:418` load - verified line numbers).
+- Approach (staged): (a) facade `mcpServers` plumbing on new/load; (b) bridge
+ endpoint + token + `bridge.mjs` child protocol; (c) park/continue + one-per-turn +
+ ask rejection; (d) wakes + steer. Ship `hostTools:false` default (D4); live-verify
+ before flipping: context-hook wakes, inbox-id == message-id, `permission.asked`
+ payload/`source.id`, continuation shape.
+- Affected: `src/session/manager.ts`, `src/vibe/index.ts`, new provider
+ `bridge.ts` + bridge script, `sessions.ts` (parks/wakes/steer), `index.ts`
+ (context hook), R10 settings (`hostTools`).
+- Testing: bridge-auth/endpoint/host-tools suites mirroring PVLPM's test names;
+ fake-agent end-to-end park->continue; live verification checklist (manual, warned).
+
+### R16 - Native fork/rewind + foreign catch-up - U8 C8 - Phase 3 (depends R11)
+
+- PVLPM: journal `{id,covers}` per entry; fork via `session/fork` at journal id,
+ revert via `_rewind/to` (`restoreFiles:false`), anchored from `context`-hook
+ message ids + `session/load` replay ids (`sessions.ts:1736-2009`,
+ `client.ts:493-520`); foreign (other-provider) turns catch up in one prompt
+ (`catchUpOf:1057`); seed last, with visible restart notice.
+- Ours: divergence => truncated re-seed (`sessions.ts:169-185`, `prompt.ts:121-126`);
+ no `ctx.session.context` read; no fork/rewind in facade.
+- Approach: facade methods (fork capability-gated; `_rewind/to` failures fall
+ through to seed, never hard error); journal capture in R11 rows; `context` hook
+ in provider; catch-up rendering reusing `prompt.ts` renderers.
+- Affected: `src/session/manager.ts`, `src/vibe/index.ts`,
+ `opencode-vibe-provider/src/sessions.ts`, `index.ts`, `prompt.ts`.
+- Testing: fork-rewind fake-agent scenarios (prompt-edge cuts, repeated-text
+ positional anchoring, post-compaction seed fallback), foreign catch-up units.
+
+### R17 - Prestart spare - U5 C6 - Phase 3 (last)
+
+- PVLPM: one warmed child per activation/location, adopted only same-directory
+ (normalised; win32 case-insensitive), re-warmed behind adoption, same idle clock,
+ never two trees (`sessions.ts:3336-3630`).
+- Ours: cold spawn per first turn/resume.
+- Approach: port `warm/adopt/displace` simplified to our registry; adopt only after
+ handshake; callbacks dropped pre-adoption; dispose with plugin.
+- Affected: `opencode-vibe-provider/src/sessions.ts`, `index.ts`.
+- Testing: fake-agent spawn counting (adopt vs spawn, displacement, idle spare
+ retirement, handshake-failure fallback).
+
+### R18 - Diagnostics surfacing + cost footer - U5 C4 - Phase 1
+
+- PVLPM: single `Notifier` -> stderr + bounded log file + RPC toasts
+ (`notify.ts:63`, `log.ts:29-46`, `notices.ts`); cost from `usage_update.cost`
+ else models.dev reconstruction, persisted `{usd,reading}`, TUI footer
+ (`cost.ts:78,107`, `tui.ts:278-332`).
+- Ours: provider silent apart from placeholder; no cost surface (delegate activity
+ panel is separate and remains).
+- Approach: provider `Notifier` (dedupe by level+message, bounded seen-set);
+ log file in host log dir with rotation caps (reuse `src/logging` patterns);
+ RPC notice/cost methods following delegate plugin's existing RPC shape
+ (`opencode-plugin/src/rpc.ts`) rather than inventing a second channel if feasible.
+- Affected: `opencode-vibe-provider/src/index.ts`, new `log.ts/notify.ts`,
+ `sessions.ts` (bill/report), TUI slot in provider or delegate plugin.
+- Testing: notifier dedupe/bounds units, log rotation units, cost advance/read rules.
+
+## 6. Advantages of our implementation to preserve (non-negotiable)
+
+1. **Layering.** `core`/`logging` import nothing higher; `state`/`permissions`/`acp`
+  never import `tui`; nothing imports `cli`. Facade-only consumption by plugins
+  (`opencode-acp-client/vibe`).
+2. **Mandate.** No agent loop/tools/routing/history DB/plugin system in core; no
+  Mistral SDK/API calls; no credential reads (`~/.vibe` only for the already-
+  documented model-metadata exceptions in `limits.ts`); no network server
+  (`listen()` forbidden); spawn by argv array with `shell:false`, no `exec*`.
+  Enforced by ESLint + `npm run audit:mandate` - never weaken or add exemptions
+  outside decoy fixtures with justification.
+3. **Headless testability.** ACP layer UI-independent; fake-agent-first tests; temp
+  dirs; cleanup/no-orphan assertions; logs via `src/logging`, never stdout.
+4. **Standalone CLI/TUI + delegate tool + activity panel** (section 2.2) - PVLPM has none.
+5. **Managed-config parsing** (`limits.ts:82,217`) beyond PVLPM's local-only scope.
+6. **Node/npm portability** (no Bun/`bun:ffi` requirement).
+7. **Ephemeral fallback + placeholder degradation** and poison-without-replay-proof
+  safety until R11 lands.
+8. **Bounded everything**: buffers, histories, stderr, logs, permission history.
+  Every PVLPM port must state its bound (R11 rows, R15 parks/wakes, R18 log/notices).
+
+## 7. Approaches and dependencies NOT to adopt
+
+1. **Effect framework, Bun toolchain, `@opencode/client` wholesale.** Port concepts
+  into plain async TS. (Exception: R14's service discovery needs an
+  `@opencode/client`-equivalent - decide minimal surface in D3, prefer host APIs
+  already exposed to plugins.)
+2. **`bun:ffi` Job Objects.** Cannot run under Node-hosted plugins. Windows today:
+  `taskkill /T` (tree kill, no kill-on-close). Document honestly; kill-on-close
+  needs a native helper decision, not a port. Do not copy PVLPM's
+  `containment:"taskkill"` opt-out framing blindly (ours is already default).
+3. **Wholesale `sessions.ts` copy.** Incremental ports only (section 4 order).
+4. **Auto-on host-tools bridge.** R15 ships off; default-on only via D4 after live
+  verification of the four points PVLPM itself lists as unverified live.
+5. **`_rewind/to` on version trust.** Gate fork on advertised capability; rewind
+  failures fall through to seed.
+6. **Credential-adjacent reads without amendment.** R12 only under D2's exact
+  allowlist (`_identity/read`, `_account/read`; metadata only; never logged).
+7. **Hand-written GUI bundle** (`gui-experimental.cjs` pattern). Use typed RPC+TUI.
+8. **New dependencies generally.** Any addition needs the allowlist decision in
+  `scripts/audit-mandate.mjs` and a `package-lock.json` commit. Current relevant
+  deps: root `@agentclientprotocol/sdk ^2.9.1` (PVLPM `^2.12.0` - a separate,
+  deliberate upgrade decision if R14/R16 need newer surface; record as D5).
+
+## 8. Implementation tracking (update per recommendation, same commit as work)
+
+Status vocabulary: Not Started / In Progress / Implemented / Verified / Deferred.
+"Implemented" = code merged; "Verified" = tests + required live/manual checks done.
+
+### R1 Finish-reason mapping - Status: Not Started
+- Notes: - 
+- Files changed: - 
+- Tests: - 
+- Outstanding: - 
+
+### R2 Title hook - Status: Not Started
+- Notes: - 
+- Files changed: - 
+- Tests: - 
+- Outstanding: - 
+
+### R3 thought_level + first-write - Status: Not Started
+- Notes: prerequisite core-type extension (section 11 V1).
+- Files changed: - 
+- Tests: - 
+- Outstanding: decide raw `_meta` retention vs narrow fields.
+
+### R4 fs/terminal opt-out - Status: Not Started
+- Notes: prerequisite `VibeCoreOptions` handlers plumbing (section 11 V3).
+- Files changed: - 
+- Tests: - 
+- Outstanding: confirm delegate plugin also opts out (expected yes).
+
+### R5 AGENTS dedup + identity note - Status: Not Started
+- Notes: prerequisite `SessionHandle._meta` (section 11 V2).
+- Files changed: - 
+- Tests: - 
+- Outstanding: - 
+
+### R6 Streaming parts - Status: Not Started
+- Notes: - 
+- Files changed: - 
+- Tests: - 
+- Outstanding: thought-text policy unchanged (emit parts, never prompt with them).
+
+### R7 Usage occupancy - Status: Not Started
+- Notes: - 
+- Files changed: - 
+- Tests: - 
+- Outstanding: verify against real `usage_update` captures before/without live prompt (fake-agent scenarios).
+
+### R8 Catalogue cache - Status: Not Started
+- Notes: depends R3 `_meta` plumbing; storage API verified (section 11 V4).
+- Files changed: - 
+- Tests: - 
+- Outstanding: models.dev output-limit host API feasibility (provider transform read).
+
+### R9 Generation router - Status: Not Started
+- Notes: - 
+- Files changed: - 
+- Tests: - 
+- Outstanding: - 
+
+### R10 Config file - Status: Not Started
+- Notes: must precede R12.
+- Files changed: - 
+- Tests: - 
+- Outstanding: final key list for our options.
+
+### R11 Persistence/inflight/replay - Status: Not Started
+- Notes: keystone; schema freeze waits on R13 decision.
+- Files changed: - 
+- Tests: - 
+- Outstanding: `ctx.storage` adapter shape in tests (fake storage fixture).
+
+### R12 Billing gate - Status: Not Started (Blocked on D2)
+- Notes: - 
+- Files changed: - 
+- Tests: - 
+- Outstanding: D2 mandate amendment wording; D3 dependency surface.
+
+### R13 Images - Status: Not Started
+- Notes: schedule with R11 schema freeze.
+- Files changed: - 
+- Tests: - 
+- Outstanding: delegate string-path compatibility.
+
+### R14 Elicitation - Status: Not Started
+- Notes: needs facade handler injection + handshake retry (section 11 V3).
+- Files changed: - 
+- Tests: - 
+- Outstanding: D3 (`@opencode/client` service discovery minimal surface).
+
+### R15 Host-tools bridge - Status: Not Started (Deferred default-on per D4)
+- Notes: phased (a)-(d) in section 5 R15.
+- Files changed: - 
+- Tests: - 
+- Outstanding: live-verification checklist execution (manual, warned) before default-on.
+
+### R16 Fork/rewind + catch-up - Status: Not Started (depends R11)
+- Notes: - 
+- Files changed: - 
+- Tests: - 
+- Outstanding: journal capture during replay (with R11).
+
+### R17 Prestart spare - Status: Not Started (last)
+- Notes: - 
+- Files changed: - 
+- Tests: - 
+- Outstanding: re-evaluate necessity after R11 (cold-start cost measurement).
+
+### R18 Diagnostics/cost - Status: Not Started
+- Notes: reuse delegate RPC patterns where feasible.
+- Files changed: - 
+- Tests: - 
+- Outstanding: log-dir resolution parity across platforms (XDG-everywhere rule).
+
+## 9. Phase completion criteria
+
+Repo gates for every phase (from `AGENTS.md`): `npm run build`, `typecheck`,
+`lint`, `unit`, `integration`, `audit:mandate` green; plugin-package equivalents
+for touched packages (`cd opencode-plugin|opencode-vibe-provider && npm test` +
+build/typecheck); `package-lock.json` committed if deps change; docs updated
+(`docs/architecture.md`, `docs/vibe-provider.md`, compatibility doc for protocol
+changes) in the implementing commit.
+
+- **Phase 0 done when:** R1-R5 Implemented+Verified; fake-agent wire tests prove
+ capability opt-out (R4) and dedup matrix (R5); no regression (323+ unit / 48
+ integration root baseline, provider suite green).
+- **Phase 1 done when:** R6-R10, R18 Verified; usage units cover reset/absent/
+ bracket-mismatch; reload routing test (R9) green; settings security-split tests green.
+- **Phase 2 done when:** R11 wire proof (marker-before-prompt, replay recovery, no
+ double-send after restart) green; R13 image gates green; R12 (if D2 approved)
+ refusal-branch units green; R14 pid-mismatch + handshake-retry green.
+- **Phase 3 done when:** R15 park->continue->wake fake-agent e2e green and the four
+ live-verification points pass in a manual warned session (default-on decision
+ recorded in section 10); R16 fork/rewind/catch-up scenarios green; R17 spawn-count tests
+ green or formally Deferred with rationale.
+
+Per-item "Verified" additionally requires: tracking entry (section 8) completed in the
+implementing commit; no live model prompt sent by automation at any point.
+
+## 10. Decision log (architectural and security)
+
+- **D1 - Incremental ports, no rewrite.** Adopt PVLPM behaviours into our
+ `sessions.ts`/facade in section 4 order. (Review conclusion; rationale section 5 intro, section 7.3.)
+- **D2 - Billing-gate mandate (OPEN, blocks R12).** Question: amend mandate to
+ allow exactly `_identity/read` + `_account/read` ACP extension reads (account
+ metadata, never credential material/values logged)? Recommendation: yes, with
+ method allowlist enforced in facade + audit-mandate pattern. Owner decision needed.
+- **D3 - Service-discovery dependency for R14 (OPEN).** Pid-proof needs OpenCode
+ local-service discovery. Prefer minimal host surface; if `@opencode/client` is
+ required, record allowlist exception + version pin.
+- **D4 - Host-tools default (OPEN, default: OFF).** Flip to on only after live
+ verification of: context-hook wakes published, inbox-id == carrying message-id,
+ `permission.asked` payload incl. `source.id`, continuation last-tool-message
+ shape (the four PVLPM ARCH section 6 unverified points).
+- **D5 - ACP SDK version (OPEN).** Root pins `^2.9.1`; PVLPM uses `^2.12.0`.
+ Upgrade only if R14/R16 need newer surface; separate PR with compat-doc update.
+- **D6 - Windows containment honesty.** Ours = `taskkill /T` default (no
+ kill-on-close). PVLPM-style proof-or-refuse needs native helper; not scheduled.
+ Document current behaviour in `docs/vibe-provider.md` trust-boundary section.
+
+## 11. Verified corrections to the original review (checked 2026-12-11)
+
+These distinguish repository-verified fact from the original review's claims.
+Line numbers below were confirmed by direct read/grep at `a5ce06a`.
+
+- **V1 (affects R3, R8):** our `ConfigOption` has NO `category`, and
+ `ConfigOptionChoice` has NO `_meta`/`thinking_levels`.
+ `src/core/types.ts:97-109`. `mapConfigOptions` (`src/session/manager.ts`) drops
+ both. R3/R8 therefore require a core-type + mapping extension first - the review
+ understated this prerequisite.
+- **V2 (affects R5):** `SessionHandle` (`src/session/types.ts:21-30`) has no `_meta`
+ and no `workspaceTrust`; `newSession` mapping (`manager.ts:181-182`) drops it.
+ Trust-gated dedup requires extending handle plumbing.
+- **V3 (affects R4, R14):** facade cannot inject client handlers today.
+ `createVibeAgent` constructs `AcpClient` at `src/vibe/index.ts:397-403` with no
+ `handlers` key (grep for `handlers` in that file: only a comment at `:510`),
+ although `AcpClient` itself supports `handlers.fs/terminal===false`
+ (`src/acp/client.ts:101-116,333-352`) and `elicitationCreate` (`:104,425-436`).
+- **V4 (affects R11, R8):** host storage exists in installed plugin types - 
+ `opencode-vibe-provider/node_modules/@opencode/plugin/dist/effect/plugin.d.ts:59`
+ (`storage: StorageDomain`) - but neither plugin uses `ctx.storage` yet (grep
+ empty in both `src/` trees). R11 needs a new storage adapter + test fixture.
+- **V5 (line correction):** `session/load` hardcodes `mcpServers: []` at
+ `src/session/manager.ts:418` (review said `:421`); `session/new` at `:166`
+ (review correct).
+- **V6 (confirmed):** `toFinishReason` (`language-model.ts:278`), `toUsage` (`:292`),
+ thinking swallow (`language-model.ts:244-253`, `sessions.ts:298-305`, mirror
+ unconditional hash set `sessions.ts:308-310`), poison (`sessions.ts:355-359`),
+ `planDelivery` divergence reseed (`sessions.ts:169-185`), text-only prompt
+ (`manager.ts:327`), provider `readOptions` silent binary drop (`index.ts:244-246`),
+ discovery per-alias `setModel` (`discovery.ts:117-132`), output default
+ (`publish.ts:123`). All as the review stated.
+- **V7 (confirmed):** file inventory and LOC at verification time - provider:
+ `sessions.ts` 499, `language-model.ts` 339, `index.ts` 299, `limits.ts` 287,
+ `discovery.ts` 174, `prompt.ts` 147, `publish.ts` 133, `compaction.ts` 120,
+ `permission-bridge.ts` 100; core: `src/session/manager.ts` 806,
+ `src/acp/client.ts` 722, `src/vibe/index.ts` 515, `src/vibe/activity.ts` 985.
+ No `docs/implementation-roadmap.md` existed before this roadmap (docs/ listing
+ verified); HEAD `a5ce06a`, working tree clean at verification.
+- **V8 (scope note):** PVLPM claims in section section 2-3 trace to commit `52f4a7c` files
+ enumerated in the review (`sessions.ts` 5,488 lines etc.). If PVLPM moves, cite
+ the new commit in the implementing PR rather than silently following it.
+
+## 12. Source references
+
+- PVLPM: `src/plugin.ts`, `src/acp/sessions.ts`, `src/acp/client.ts`,
+ `src/acp/permission.ts`, `src/acp/bridge.ts`, `src/bridge.mjs`,
+ `src/acp/elicitation.ts`, `src/acp/forms.ts`, `src/acp/compaction.ts`,
+ `src/model/prompt.ts`, `src/model/convert.ts`, `src/model/language-model.ts`,
+ `src/model/limits.ts`, `src/model/instructions.ts`, `src/model/cost.ts`,
+ `src/model/pricing.ts`, `src/catalog.ts`, `src/config.ts`, `src/settings.ts`,
+ `src/runtime/*`, `src/title.ts`, `src/log.ts`, `src/notify.ts`, `src/notices.ts`,
+ `src/tui.ts`, `src/skill.ts`, `src/redact.ts`, `src/temp.ts`,
+ `docs/ARCHITECTURE.md`, `test/*` (44 files).
+- Ours: `src/vibe/index.ts`, `src/vibe/activity.ts`, `src/acp/client.ts`,
+ `src/acp/fs.ts`, `src/session/manager.ts`, `src/session/types.ts`,
+ `src/core/types.ts`, `src/process/{manager,kill,discovery}.ts`,
+ `opencode-vibe-provider/src/{index,language-model,sessions,prompt,discovery,
+ publish,limits,compaction,permission-bridge,semaphore}.ts`,
+ `opencode-plugin/src/{index,execute,rpc}.ts`, `docs/vibe-provider.md`,
+ `docs/architecture.md`, `AGENTS.md`, `scripts/audit-mandate.mjs`.
