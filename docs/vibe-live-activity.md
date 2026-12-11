@@ -17,8 +17,9 @@ v1 (no V2 plugin API) and v3+ are not supported. Both of the user's OpenCode
 connections are in scope: the Windows host and Debian WSL. Version-specific
 observations below come from the installed `opencode v2.4.1` and
 `opencode v2.4.5` binaries (see
-[opencode-plugin.md](opencode-plugin.md#supported-versions)); no live model
-prompt has been sent through the plugin. The plugin package is
+[opencode-plugin.md](opencode-plugin.md#supported-versions)); one live
+read-only delegation has run through the plugin (2026-12-11), but the panel
+has not been observed during a live prompt. The plugin package is
 `opencode-vibe-delegate` 0.1.0.
 
 ## What it shows

@@ -151,8 +151,10 @@ a root rebuild.
   plugin's per-call `model` selection (facade `setModel`).
 - Protocol v1 only.
 - The OpenCode plugin (`delegate_to_mistral_vibe`) is verified for loading,
-  tool-id registration and its test suite, but no live model prompt has been run
-  through it. Both of the user's connections are in scope and the version gate
+  tool-id registration and its test suite, and one live read-only delegation
+  has run through it (2026-12-11, WSL fresh session: `package.json` summary,
+  completed `end_turn`, no orphan afterwards); a write delegation and a
+  per-call `model` selection have not run live. Both of the user's connections are in scope and the version gate
   is any OpenCode v2 major (V2 plugin API; v1 and v3+ are rejected). The same
   holds for the live activity panel: unit, RPC, loading and
   fake-agent e2e suites pass, but it has not been watched during a live prompt.

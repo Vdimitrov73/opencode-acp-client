@@ -261,8 +261,10 @@ logs under `~/.vibe/logs`.
 - No session resume/fork/delete/config-option UI in the CLI/TUI (the OpenCode
   plugin accepts an optional per-call `model` alias instead); `session/load`
   and `session/list` are used only when the agent advertises them.
-- No live model prompt has been run in this repository; the fake agent covers
-  protocol behavior.
+- Live model prompts through the plugin: one read-only delegation has run
+  (2026-12-11, completed `end_turn`); multi-turn standalone sessions, write
+  delegations and per-call `model` selection have not run live. The fake
+  agent covers protocol behavior.
 - Windows and macOS behavior is implemented and unit-tested but was not
   exercised on those hosts during development.
 - Global bin installation requires `npm run build` first; the bin is a compiled

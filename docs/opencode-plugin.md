@@ -27,8 +27,11 @@ adapter over `opencode-acp-client/vibe`. Security properties and limits are in
 
 Observed behaviour in this repository: plugin loading, tool-id registration and
 the headless command sequence were verified against the installed
-`opencode v2.4.1` and `opencode v2.4.5` binaries. No live model prompt has been
-sent through the plugin (see "Manual live end-to-end test").
+`opencode v2.4.1` and `opencode v2.4.5` binaries, and the headless verify
+also passes on v2.5.1. One live read-only delegation has been sent through
+the plugin (2026-12-11, WSL fresh session on v2.5.1: read `package.json` and
+summarize its scripts; completed `end_turn`, no files changed, no orphan
+process afterwards). See "Manual live end-to-end test".
 
 The V2 plugin API surface this plugin uses (entry registration through
 `Plugin.define`, `ctx.tool.*`, `ctx.permission.assert`, `ctx.session.get`, the
@@ -508,7 +511,9 @@ under the verified section when Vibe sends ACP diff content.
   `docs/opencode-plugin-verify.sh`: the later stages hand an MSYS-style path to
   `node`, which Git Bash rewrites, so they were last run to completion on Debian
   WSL (OpenCode 2.4.1). No stage depends on POSIX-only behavior by design.
-- No live model prompt has been run through the plugin in this repository.
+- Live coverage so far is one read-only delegation (2026-12-11, default
+  model). A write delegation, a per-call `model` selection, and watching the
+  activity panel during a live prompt are still unobserved live.
 
 ## Related documents
 
