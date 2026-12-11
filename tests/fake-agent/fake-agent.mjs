@@ -333,6 +333,8 @@ async function runStream(ctx, sessionId, cwd) {
     status: "in_progress",
     locations: [{ path: toolPath }],
     rawInput: { path: toolPath },
+    // Real vibe-acp announces the tool name here (PVLPM track() reads it).
+    _meta: { tool_name: "edit" },
   });
   await delay(5);
   await sendUpdate(ctx, sessionId, {

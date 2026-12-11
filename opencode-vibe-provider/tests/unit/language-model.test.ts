@@ -185,6 +185,53 @@ describe("VibeLanguageModel", () => {
   });
 });
 
+describe("streamed parts (R6)", () => {
+  it("streams reasoning and provider-executed tool parts, and returns them as content", async () => {
+    const stub = makeStubCreateAgent({
+      chunks: ["done"],
+      eventsOnRun: [
+        { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } },
+        {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-1",
+          rawInput: { pattern: "x" },
+          _meta: { tool_name: "grep" },
+        },
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tc-1",
+          status: "completed",
+          content: [{ content: { type: "text", text: "hit" } }],
+        },
+      ],
+    });
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore: createSemaphore(1),
+      createAgent: stub.createAgent,
+    });
+
+    const generated = await model.doGenerate(
+      callOptions({ headers: { [CWD_HEADER]: "/tmp/opencode-lm-cwd" } }),
+    );
+    expect(generated.content).toMatchObject([
+      { type: "reasoning", text: "thinking" },
+      { type: "tool-call", toolCallId: "tc-1", toolName: "grep", providerExecuted: true },
+      { type: "tool-result", toolCallId: "tc-1", result: "hit", isError: false },
+      { type: "text", text: "done" },
+    ]);
+
+    const { stream } = await model.doStream(
+      callOptions({ headers: { [CWD_HEADER]: "/tmp/opencode-lm-cwd" } }),
+    );
+    const types: string[] = [];
+    for await (const part of stream) types.push(part.type);
+    expect(types).toContain("reasoning-delta");
+    expect(types).toContain("tool-call");
+    expect(types).toContain("tool-result");
+    expect(types.at(-1)).toBe("finish");
+  });
+});
+
 describe("toFinishReason", () => {
   it("maps deliberate turn ends to stop, never error/other", () => {
     for (const raw of ["end_turn", "cancelled", "refusal", "max_turn_requests"]) {

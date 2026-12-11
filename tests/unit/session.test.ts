@@ -763,8 +763,21 @@ describe("SessionManager error mapping and session guard", () => {
   });
 
   it("keeps config option categories and validated workspace trust", async () => {
-    const options = [
-      ...modelOptions("fake-model-a"),
+    const options: acp.SessionConfigOption[] = [
+      {
+        id: "model",
+        name: "Model",
+        type: "select" as const,
+        currentValue: "fake-model-a",
+        options: [
+          {
+            value: "fake-model-a",
+            name: "Fake Model A",
+            _meta: { thinking_levels: ["low", "high", 3, ""] },
+          } as { value: string; name: string; _meta: Record<string, unknown> },
+          { value: "fake-model-b", name: "Fake Model B" },
+        ],
+      },
       {
         id: "effort",
         name: "Thinking",
@@ -783,6 +796,8 @@ describe("SessionManager error mapping and session guard", () => {
     expect(
       handle.configOptions?.find((option) => option.category === "thought_level")?.id,
     ).toBe("effort");
+    const firstModel = handle.configOptions?.find((option) => option.id === "model");
+    expect(firstModel?.options?.[0]?.thinkingLevels).toEqual(["low", "high"]);
   });
 
   it("drops unusable workspace-trust words instead of guessing", async () => {

@@ -18,6 +18,7 @@
  * the cleanup. No signal handlers, no exit-code mutation, no credential access.
  */
 
+import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { Plugin } from "@opencode/plugin";
@@ -27,20 +28,34 @@ import {
   type VibeCoreOptions,
 } from "opencode-acp-client/vibe";
 import { COMPACTION_FALLBACK, compactSummary } from "./compaction.js";
+import { readPrices, type Price } from "./cost.js";
 import { discoverModels, type Discovery } from "./discovery.js";
 import {
   CWD_HEADER,
   VibeLanguageModel,
   type VibeModelDeps,
 } from "./language-model.js";
+import { outputLimitsFor } from "./limits.js";
+import { Notifier } from "./notify.js";
 import { taskCharsForContext } from "./prompt.js";
+import { createProviderRpcHandlers, PROVIDER_RPC } from "./rpc.js";
+import {
+  catalogCachePath,
+  readSettingsFile,
+  resolveOptions,
+  settingsPath,
+} from "./settings.js";
+import {
+  GENERATION_HEADER,
+  registerGeneration,
+  retireGeneration,
+} from "./router.js";
 import { SessionRegistry } from "./sessions.js";
 import { fallbackTitle } from "./title.js";
 import { buildCatalog, PACKAGE_NAME, PROVIDER_ID, PROVIDER_PACKAGE } from "./publish.js";
 import { createSemaphore } from "./semaphore.js";
 
 const PLUGIN_ID = "opencode-vibe-provider";
-const DEFAULT_CONCURRENCY = 2;
 const AGENT_HEADER = "x-vibe-agent-agent";
 
 type AgentProcessManager = Parameters<typeof installReapOnlyGuard>[0];
@@ -52,9 +67,18 @@ export interface ProviderPluginDeps {
     readonly projectDir: string;
     readonly executablePath?: string;
     readonly agentArgs?: readonly string[];
+    readonly cachePath?: string;
+    readonly cacheKey?: string;
+    readonly now?: () => number;
   }) => Promise<Discovery>;
   /** Directory discovery runs in; defaults to the server process cwd. */
   readonly projectDir?: string;
+  /** Settings file override (tests); defaults to the config-dir file. */
+  readonly settingsPath?: string;
+  /** Catalogue cache override (tests). */
+  readonly catalogCachePath?: string;
+  /** Clock for cache TTL decisions (tests). */
+  readonly now?: () => number;
 }
 
 function createReapTarget(live: Set<AgentProcessManager>): AgentProcessManager {
@@ -77,8 +101,33 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
     async setup(ctx) {
       const liveManagers = new Set<AgentProcessManager>();
       const detachGuard = installReapOnlyGuard(createReapTarget(liveManagers));
-      const options = readOptions(ctx.options);
+      const notifier = new Notifier();
+      const settingsFilePath = deps.settingsPath ?? settingsPath();
+      const fileResult = readSettingsFile(settingsFilePath);
+      const resolved = resolveOptions(ctx.options, fileResult.settings, settingsFilePath);
+      const options = resolved.options;
+      for (const warning of [...fileResult.warnings, ...resolved.warnings]) {
+        notifier.warn(warning);
+      }
       const semaphore = createSemaphore(options.concurrency);
+      // Mistral prices filled by the provider transform below; read per bill.
+      const prices = new Map<string, Price>();
+      let rpcRegistration:
+        | {
+            dispose(): Promise<void>;
+            events: { emit(name: string, payload: unknown): Promise<void> | void };
+          }
+        | undefined;
+      const emitRpc = (name: string, payload: unknown): void => {
+        try {
+          void Promise.resolve(rpcRegistration?.events.emit(name, payload)).catch(
+            () => undefined,
+          );
+        } catch {
+          // A surface that went away costs the event, not the turn.
+        }
+      };
+      notifier.setSink((level, message) => emitRpc("notice", { level, message }));
       // Filled by discovery below; read per call through the closure.
       const contextByModel = new Map<string, number>();
 
@@ -103,6 +152,8 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         ...(options.args === undefined ? {} : { agentArgs: options.args }),
         permission: permissionSource,
         trackAgent,
+        getPrice: (modelId) => prices.get(modelId),
+        onCost: (sessionID, usd) => emitRpc("cost", { sessionID, usd }),
         // A later Vibe title replaces the host title only while the host
         // still shows a title this plugin owns; a user rename wins forever.
         onVibeTitle: async (sessionID, title) => {
@@ -127,6 +178,10 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
       });
       sessionsHolder.current = sessions;
+      // Generation routing (R9): a cached language model from a previous
+      // activation resolves the live registry per request by this id.
+      const generation = randomUUID();
+      registerGeneration(generation, sessions);
 
       const modelDeps: VibeModelDeps = {
         semaphore,
@@ -146,15 +201,55 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         ...(options.binary === undefined ? {} : { executablePath: options.binary }),
         ...(options.args === undefined ? {} : { agentArgs: options.args }),
         ...(options.minVersion === undefined ? {} : { minVersion: options.minVersion }),
+        cachePath: deps.catalogCachePath ?? catalogCachePath(),
+        cacheKey: options.binary ?? "path-default",
+        ...(deps.now === undefined ? {} : { now: deps.now }),
       });
-      const catalog = buildCatalog(discovery);
       if (discovery.kind === "ok") {
         for (const model of discovery.models) {
           if (model.context !== undefined) contextByModel.set(model.id, model.context);
         }
+        // thinkingByModel entries naming models this catalogue does not
+        // carry are reported once and otherwise inert.
+        for (const modelId of Object.keys(options.thinkingByModel ?? {})) {
+          if (!discovery.models.some((model) => model.id === modelId)) {
+            notifier.warn(
+              `thinkingByModel names unknown model "${modelId}"; the entry is ignored`,
+            );
+          }
+        }
       }
 
+      const thinkingWarned = new Set<string>();
+      const thinkingFor = (
+        modelId: string,
+        levels: readonly string[],
+      ): string | null | undefined => {
+        const wanted = options.thinkingByModel?.[modelId] ?? options.thinking;
+        if (wanted === undefined) return undefined;
+        if (wanted === null) return null;
+        if (levels.includes(wanted)) return wanted;
+        if (!thinkingWarned.has(modelId)) {
+          thinkingWarned.add(modelId);
+          notifier.warn(
+            `thinking level "${wanted}" is not advertised for model "${modelId}"; its strongest level is used`,
+          );
+        }
+        return undefined;
+      };
+
       const providerRegistration = await ctx.provider.transform((editor) => {
+        const mistral = editor.get("mistral");
+        const mistralModels = mistral?.models as
+          | ReadonlyMap<string, unknown>
+          | undefined;
+        for (const [id, price] of readPrices(mistralModels)) prices.set(id, price);
+        const catalog = buildCatalog(discovery, {
+          ...(discovery.kind !== "ok" || mistralModels === undefined
+            ? {}
+            : { outputLimits: outputLimitsFor(discovery.models, mistralModels) }),
+          thinkingFor,
+        });
         editor.add({ info: catalog.info, models: [...catalog.models] });
       });
       // The provider table is snapshotted before plugin transforms run;
@@ -171,11 +266,31 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         },
         { providerID: PROVIDER_ID },
       );
+      // Diagnostics RPC (R18): best effort - a refused registration costs
+      // the toast channel, never activation (notices still reach stderr/file).
+      try {
+        const rpc = (ctx as { rpc?: { register?: unknown } }).rpc;
+        if (typeof rpc?.register === "function") {
+          rpcRegistration = (await (
+            rpc.register as (
+              definition: unknown,
+              handlers: unknown,
+            ) => Promise<typeof rpcRegistration>
+          )(PROVIDER_RPC, createProviderRpcHandlers({
+            notifier,
+            costFor: (sessionID) => sessions.costFor(sessionID),
+          }))) as typeof rpcRegistration;
+        }
+      } catch {
+        rpcRegistration = undefined;
+      }
+
       const sessionRegistration = await ctx.session.hook(
         "model.request",
         async (event) => {
           event.headers[CWD_HEADER] = await resolveSessionCwd(ctx, event.sessionID);
           event.headers[AGENT_HEADER] = String(event.agent);
+          event.headers[GENERATION_HEADER] = generation;
         },
         { providerID: PROVIDER_ID },
       );
@@ -237,11 +352,13 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
 
       return async () => {
         stopped = true;
+        await rpcRegistration?.dispose().catch(() => undefined);
         await titleRegistration.dispose();
         await compactionRegistration.dispose();
         await sessionRegistration.dispose();
         await sdkRegistration.dispose();
         await providerRegistration.dispose();
+        retireGeneration(generation, sessions);
         await sessions.disposeAll();
         detachGuard();
       };
@@ -251,15 +368,6 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
 
 export default createProviderPlugin();
 
-interface ProviderOptions {
-  readonly binary?: string;
-  readonly args?: readonly string[];
-  /** Runtime floor override; null disables the check. Absent = default floor. */
-  readonly minVersion?: string | null;
-  /** Idle retirement for persistent sessions, in ms; absent = registry default. */
-  readonly idleTimeoutMs?: number;
-  readonly concurrency: number;
-}
 
 /** Session id of a session.deleted event payload, wherever the host puts it. */
 function deletedSessionID(event: unknown): string | null {
@@ -276,42 +384,6 @@ function deletedSessionID(event: unknown): string | null {
     if (typeof candidate === "string" && candidate.length > 0) return candidate;
   }
   return null;
-}
-
-function readOptions(raw: unknown): ProviderOptions {
-  const record =
-    typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
-  const binary = record["binary"];
-  const args = record["args"];
-  const concurrency = record["concurrency"];
-  const minVersion = record["minVersion"];
-  const idleMinutes = record["idleTimeoutMinutes"];
-  return {
-    ...(typeof binary === "string" && isAbsolute(binary) && isExistingFile(binary)
-      ? { binary }
-      : {}),
-    ...(Array.isArray(args) && args.every((arg) => typeof arg === "string")
-      ? { args: [...args] }
-      : {}),
-    ...(minVersion === null || typeof minVersion === "string" ? { minVersion } : {}),
-    ...(idleMinutes === false || idleMinutes === 0
-      ? { idleTimeoutMs: 0 }
-      : typeof idleMinutes === "number" && Number.isFinite(idleMinutes) && idleMinutes > 0
-        ? { idleTimeoutMs: Math.floor(idleMinutes * 60_000) }
-        : {}),
-    concurrency:
-      typeof concurrency === "number" && Number.isInteger(concurrency) && concurrency >= 1
-        ? concurrency
-        : DEFAULT_CONCURRENCY,
-  };
-}
-
-function isExistingFile(path: string): boolean {
-  try {
-    return statSync(path).isFile();
-  } catch {
-    return false;
-  }
 }
 
 async function resolveSessionCwd(

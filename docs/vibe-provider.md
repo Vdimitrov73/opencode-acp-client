@@ -99,8 +99,20 @@ either streams the install/upgrade command as the reply and spawns nothing.
    followed by the post-checkpoint ones — so Vibe's native compaction
    (your `auto_compact_threshold`) does the heavy lifting inside the
    session, and the published 1M context is real, not a flattening cap.
-4. Thought chunks are dropped; text chunks stream as `text-delta` parts;
-   usage and the stop reason map to the AI SDK finish/usage shapes. Vibe
+4. Thought chunks stream as `reasoning` parts, Vibe's tool calls/results
+   as provider-executed `tool-call`/`tool-result` parts (announced and
+   settled exactly once), and a Vibe `plan` as a synthetic `todowrite`
+   pair (Phase 1). Usage reports context occupancy beside accumulated
+   output: the final internal call's prompt reconstructed from cumulative
+   `usage_update` brackets (lower-bounded by Vibe's own `used` measurement
+   when a bracket cannot be proven), output as a reset-safe delta from a
+   carried baseline; stop reasons map deliberate ends to `stop`. Session
+   spend is tracked beside the counters (`usage_update.cost` when Vibe
+   reports it, else reconstructed at the host `mistral` provider's prices)
+   and published on the provider RPC (`rpc.opencode-vibe-provider.cost`);
+   a bounded log file and deduped notices (`pending`/`notice`) carry
+   diagnostics to stderr, `opencode-vibe-provider.log` in the host log
+   directory, and RPC surfaces. Vibe
    permission requests are relayed through the same bridge rules as the
    delegate plugin: mapped kinds (`read`, `edit` family, `execute`) assert
    through OpenCode with `save: []` and one-time-only answers; anything else
@@ -134,6 +146,22 @@ either streams the install/upgrade command as the reply and spawns nothing.
 - Cold start per session (and per resume): a session's first turn pays one
   `vibe-acp` spawn and handshake; later turns on the persistent child do
   not. Ephemeral fallback calls pay it every call.
+- **Discovery is cached for 6 hours** in `vibe-agent-catalog.json` (config
+  dir), keyed by the configured binary (or the default resolution chain)
+  and the reported runtime version; thinking levels come from
+  `_meta.thinking_levels` when advertised, else a per-model switch during
+  the one uncached discovery. Published output limits come from the
+  host's `mistral` models.dev record when it claims the model (exact id,
+  then a unique agreeing alias), else OpenCode's 32,000 default.
+- **Settings live in `vibe-agent.json`** (config dir) and win over plugin
+  options for shared keys (`binary`, `args`, `minVersion`,
+  `idleTimeoutMinutes`, `concurrency`). `containment`, `allowPayg`,
+  `thinking`, `thinkingByModel` and `hostTools` are file-only: set in
+  plugin options they are refused with a warning naming the file, so a
+  cloned project cannot relax them. `thinking`/`thinkingByModel` set the
+  published default variant (unadvertised levels fall back to the model's
+  strongest, with a warning); `allowPayg`/`hostTools`/`containment` are
+  decoded and reserved for Phases 2-3 and have no effect yet.
 
 ## Trust boundary
 

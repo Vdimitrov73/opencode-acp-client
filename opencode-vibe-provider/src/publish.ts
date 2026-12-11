@@ -34,7 +34,24 @@ export interface ProviderCatalog {
   readonly models: readonly Model.Info[];
 }
 
-export function buildCatalog(discovery: Discovery): ProviderCatalog {
+export interface CatalogExtras {
+  /** Published output-token limits by model id (R8); absent keeps host default. */
+  readonly outputLimits?: ReadonlyMap<string, number>;
+  /**
+   * Default thinking per model (R10 file settings): return a level name to
+   * publish it when advertised, null to publish no thinking setting, or
+   * undefined for the strongest advertised level.
+   */
+  readonly thinkingFor?: (
+    modelId: string,
+    levels: readonly string[],
+  ) => string | null | undefined;
+}
+
+export function buildCatalog(
+  discovery: Discovery,
+  extras: CatalogExtras = {},
+): ProviderCatalog {
   const info = providerInfo();
   if (discovery.kind === "placeholder") {
     return {
@@ -59,6 +76,12 @@ export function buildCatalog(discovery: Discovery): ProviderCatalog {
         image: discovery.image,
         ...(model.context === undefined ? {} : { context: model.context }),
         ...(model.vision === undefined ? {} : { vision: model.vision }),
+        ...(extras.outputLimits?.get(model.id) === undefined
+          ? {}
+          : { output: extras.outputLimits.get(model.id) }),
+        ...(extras.thinkingFor === undefined
+          ? {}
+          : { thinkingDefault: extras.thinkingFor(model.id, model.thinking) }),
       }),
     ),
   };
@@ -90,6 +113,9 @@ function modelInfo(input: {
   readonly image: boolean;
   readonly context?: number;
   readonly vision?: boolean;
+  readonly output?: number;
+  /** Resolved default: level name, null for none, undefined for strongest. */
+  readonly thinkingDefault?: string | null;
 }): Model.Info {
   let defaults: Model.Info | null = null;
   try {
@@ -103,7 +129,12 @@ function modelInfo(input: {
   const base = (defaults ?? {}) as Record<string, unknown>;
   const capabilities = (base["capabilities"] ?? {}) as Record<string, unknown>;
   const limit = (base["limit"] ?? {}) as Record<string, unknown>;
-  const strongest = strongestThinking(input.thinking);
+  const strongest =
+    input.thinkingDefault === null
+      ? null
+      : input.thinkingDefault !== undefined && input.thinking.includes(input.thinkingDefault)
+        ? input.thinkingDefault
+        : strongestThinking(input.thinking);
   return {
     ...base,
     name: input.name,
@@ -120,7 +151,9 @@ function modelInfo(input: {
       context:
         input.context ??
         (typeof limit["context"] === "number" ? limit["context"] : 200_000),
-      output: typeof limit["output"] === "number" ? limit["output"] : 0,
+      output:
+        input.output ??
+        (typeof limit["output"] === "number" && limit["output"] > 0 ? limit["output"] : 32_000),
     },
     variants: input.thinking.map((level) => ({
       id: level,

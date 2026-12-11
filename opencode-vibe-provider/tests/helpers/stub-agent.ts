@@ -30,6 +30,10 @@ export interface StubConfig {
   readonly titleOnRun?: string;
   /** workspaceTrust reported on created/loaded session handles. */
   readonly workspaceTrust?: "trusted" | "session" | "untrusted";
+  /** Raw session updates emitted at the start of every runTask, verbatim. */
+  readonly eventsOnRun?: readonly Record<string, unknown>[];
+  /** `_meta.thinking_levels` advertised per model choice (R8). */
+  readonly thinkingLevelsByModel?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface StubCalls {
@@ -42,13 +46,24 @@ export interface StubCalls {
   disposed: number;
 }
 
-function modelOption(models: readonly string[], current: string) {
+function modelOption(
+  models: readonly string[],
+  current: string,
+  levelsByModel?: Readonly<Record<string, readonly string[]>>,
+) {
   return {
     id: "model",
     name: "Model",
     type: "select" as const,
     value: current,
-    options: models.map((value) => ({ value, name: value })),
+    options: models.map((value) => {
+      const levels = levelsByModel?.[value];
+      return {
+        value,
+        name: value,
+        ...(levels === undefined ? {} : { thinkingLevels: [...levels] }),
+      };
+    }),
   };
 }
 
@@ -107,7 +122,7 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
             cwd: options.projectDir,
             createdAt: 0,
             modes: null,
-            configOptions: [modelOption(models, models[0] ?? "")],
+            configOptions: [modelOption(models, models[0] ?? "", config.thinkingLevelsByModel)],
             ...(config.workspaceTrust === undefined
               ? {}
               : { workspaceTrust: config.workspaceTrust }),
@@ -122,7 +137,7 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
           cwd: options.projectDir,
           createdAt: 0,
           modes: null,
-          configOptions: [modelOption(models, models[0] ?? "")],
+          configOptions: [modelOption(models, models[0] ?? "", config.thinkingLevelsByModel)],
           ...(config.workspaceTrust === undefined
             ? {}
             : { workspaceTrust: config.workspaceTrust }),
@@ -139,7 +154,7 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
         active = {
           ...(active as SessionHandle),
           configOptions: [
-            modelOption(models, model),
+            modelOption(models, model, config.thinkingLevelsByModel),
             ...(levels.length > 0
               ? [thinkingOption(levels, config.thinkingOptionId, config.thinkingCategory)]
               : []),
@@ -158,6 +173,9 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
         calls.prompts.push(prompt);
         if (config.failRunTask === true) {
           throw new Error("agent exploded");
+        }
+        for (const update of config.eventsOnRun ?? []) {
+          options.onEvent?.({ sessionId: "sess-stub", update } as never);
         }
         if (config.titleOnRun !== undefined) {
           options.onEvent?.({

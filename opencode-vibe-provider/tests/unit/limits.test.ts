@@ -3,11 +3,13 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildMetadataIndex,
+  outputLimitsFor,
   parseAdminModels,
   parseCatalogueModels,
   parseManagedModels,
   readModelMetadata,
 } from "../../src/limits.js";
+import { buildCatalog } from "../../src/publish.js";
 
 const dirs: string[] = [];
 
@@ -206,5 +208,53 @@ describe("readModelMetadata", () => {
 
     const missing = tempHome();
     expect(readModelMetadata(missing).byAnyId.size).toBe(0);
+  });
+});
+
+describe("outputLimitsFor + publish defaults (R8/R10)", () => {
+  const mistral = new Map<string, unknown>([
+    ["mistral-large-4", { limit: { output: 4096 } }],
+    ["deepseek-v4-1", { limit: { output: 8192 } }],
+    ["conflict-a", { limit: { output: 111 } }],
+    ["conflict-b", { limit: { output: 222 } }],
+  ]);
+
+  it("matches exact ids, then agreeing aliases, and refuses conflicts", () => {
+    const limits = outputLimitsFor(
+      [
+        { id: "mistral-large-4" },
+        { id: "deepseek-4.1", aliases: ["deepseek-4.1", "deepseek-v4-1"] },
+        { id: "conflicted", aliases: ["conflict-a", "conflict-b"] },
+        { id: "unknown-model" },
+      ],
+      mistral,
+    );
+    expect(limits.get("mistral-large-4")).toBe(4096);
+    expect(limits.get("deepseek-4.1")).toBe(8192);
+    expect(limits.has("conflicted")).toBe(false);
+    expect(limits.has("unknown-model")).toBe(false);
+  });
+
+  it("publishes output limits and thinking defaults, defaulting output to 32000", () => {
+    const catalog = buildCatalog(
+      {
+        kind: "ok",
+        image: false,
+        models: [
+          { id: "mistral-large-4", thinking: ["low", "high"] },
+          { id: "other-model", thinking: ["low"] },
+        ],
+      },
+      {
+        outputLimits: new Map([["mistral-large-4", 4096]]),
+        thinkingFor: (id) => (id === "mistral-large-4" ? "low" : null),
+      },
+    );
+    const [first, second] = catalog.models as unknown as Array<Record<string, unknown>>;
+    expect(first["limit"]).toMatchObject({ output: 4096 });
+    expect(first["settings"]).toMatchObject({ thinking: "low" });
+    expect(second["limit"]).toMatchObject({ output: 32000 });
+    const secondSettings = second["settings"] as Record<string, unknown> | undefined;
+    expect(secondSettings?.["thinking"]).toBeUndefined();
   });
 });

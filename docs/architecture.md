@@ -54,7 +54,7 @@ The ACP core is consumed through one Ink-free facade, `src/vibe/index.ts`
 |---|---|---|
 | A. Standalone CLI / TUI | `src/cli/main.ts`, `src/app.ts` | process, ACP, session, state and permissions; Ink renders the store |
 | B. OpenCode plugin | `opencode-plugin/src/index.ts`, tool `delegate_to_mistral_vibe` | one subprocess plus one ACP session per tool call, a `ctx.permission.assert` bridge and `context.progress({ status })` |
-| C. OpenCode provider plugin | `opencode-vibe-provider/src/index.ts`, provider `vibe-agent` | throwaway discovery session (model/thinking choices), then persistent subprocess plus ACP session per OpenCode session with incremental delivery, `/compact` mirroring of host checkpoints, idle retirement + `session/load` resume, and a permission bridge; see `docs/vibe-provider.md` |
+| C. OpenCode provider plugin | `opencode-vibe-provider/src/index.ts`, provider `vibe-agent` | throwaway discovery session (model/thinking choices, 6 h catalogue cache, `_meta.thinking_levels`, models.dev output limits), then persistent subprocess plus ACP session per OpenCode session with incremental delivery, `/compact` mirroring of host checkpoints, title hook, idle retirement + `session/load` resume, reasoning/tool/plan streaming, occupancy usage + spend tracking, generation routing across plugin reloads, a permission bridge, `vibe-agent.json` settings with file-only security keys, and diagnostics RPC/log; see `docs/vibe-provider.md` and `docs/implementation-roadmap.md` |
 
 `opencode-plugin/` is a separate private package (`opencode-vibe-delegate`) with
 its own `package.json`, `package-lock.json`, build and vitest suite; it depends

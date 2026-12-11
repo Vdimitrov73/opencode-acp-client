@@ -781,20 +781,39 @@ function mapConfigOptions(
  * truncated, so equality against a requested value stays exact); labels are
  * display text and are capped.
  */
+/** Bounds for `_meta.thinking_levels` kept on a choice. */
+const MAX_THINKING_LEVELS = 32;
+const MAX_THINKING_LEVEL_CHARS = 64;
+
+function thinkingLevelsOf(entry: unknown): readonly string[] | undefined {
+  if (typeof entry !== "object" || entry === null) return undefined;
+  const meta = (entry as { readonly _meta?: unknown })._meta;
+  if (typeof meta !== "object" || meta === null) return undefined;
+  const levels = (meta as { readonly thinking_levels?: unknown }).thinking_levels;
+  if (!Array.isArray(levels)) return undefined;
+  const kept = levels.filter(
+    (level): level is string =>
+      typeof level === "string" && level.length > 0 && level.length <= MAX_THINKING_LEVEL_CHARS,
+  );
+  return kept.length === 0 ? undefined : kept.slice(0, MAX_THINKING_LEVELS);
+}
+
 function mapConfigChoices(
   options: acp.SessionConfigSelectOptions,
 ): readonly ConfigOptionChoice[] {
   const choices: ConfigOptionChoice[] = [];
-  const push = (value: unknown, name: unknown): void => {
+  const push = (value: unknown, name: unknown, entry: unknown): void => {
     if (choices.length >= MAX_CONFIG_CHOICES) return;
     if (typeof value !== "string" || value.length === 0) return;
     if (value.length > MAX_CONFIG_CHOICE_VALUE_CHARS) return;
+    const thinkingLevels = thinkingLevelsOf(entry);
     choices.push({
       value,
       name:
         typeof name === "string" && name.length > 0
           ? name.slice(0, MAX_CONFIG_CHOICE_NAME_CHARS)
           : value,
+      ...(thinkingLevels === undefined ? {} : { thinkingLevels }),
     });
   };
   for (const entry of options) {
@@ -802,11 +821,11 @@ function mapConfigChoices(
     const record = entry as { value?: unknown; options?: unknown };
     if (Array.isArray(record.options)) {
       for (const child of record.options) {
-        const childRecord = child as { value?: unknown; name?: unknown };
-        push(childRecord.value, childRecord.name);
+        const childRecord = child as { value?: unknown; name?: unknown; options?: unknown };
+        push(childRecord.value, childRecord.name, child);
       }
     } else {
-      push(record.value, (entry as { name?: unknown }).name);
+      push(record.value, (entry as { name?: unknown }).name, entry);
     }
   }
   return choices;

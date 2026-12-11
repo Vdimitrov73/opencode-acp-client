@@ -110,6 +110,18 @@ describe("vibe provider against the fake agent", () => {
       .map((part) => (part.type === "text-delta" ? part.delta : ""))
       .join("");
     expect(deltas.length).toBeGreaterThan(0);
+    // Phase 1 R6: the stream scenario's thought, tool and plan updates map
+    // to reasoning/tool parts exactly once each.
+    const types = parts.map((part) => part.type);
+    expect(types).toContain("reasoning-delta");
+    const toolCalls = parts.filter(
+      (part): part is Extract<LanguageModelV3StreamPart, { type: "tool-call" }> =>
+        part.type === "tool-call",
+    );
+    expect(toolCalls.map((part) => part.toolName)).toEqual(["edit", "todowrite"]);
+    expect(toolCalls.every((part) => part.providerExecuted === true)).toBe(true);
+    const toolResults = parts.filter((part) => part.type === "tool-result");
+    expect(toolResults).toHaveLength(2);
     const finish = parts[parts.length - 1];
     expect(finish?.type).toBe("finish");
     if (finish?.type === "finish") {
@@ -130,8 +142,10 @@ describe("vibe provider against the fake agent", () => {
       headers: { "x-vibe-agent-cwd": project() },
     });
 
-    expect(result.content[0]?.type).toBe("text");
-    const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+    // R6: content now opens with the stream scenario's reasoning part.
+    expect(result.content[0]?.type).toBe("reasoning");
+    const textPart = result.content.find((part) => part.type === "text");
+    const text = textPart?.type === "text" ? textPart.text : "";
     expect(text.length).toBeGreaterThan(0);
     expect(result.finishReason.unified).toBe("stop");
     expect(dirname(FAKE_AGENT)).toContain("fake-agent");
@@ -165,7 +179,7 @@ describe("vibe provider against the fake agent", () => {
         prompt: [{ role: "user", content: [{ type: "text", text: "first message" }] }],
         headers,
       });
-      expect(first.content[0]?.type).toBe("text");
+      expect(first.content.some((part) => part.type === "text")).toBe(true);
 
       const second = await model.doGenerate({
         prompt: [
@@ -178,7 +192,7 @@ describe("vibe provider against the fake agent", () => {
         ],
         headers,
       });
-      expect(second.content[0]?.type).toBe("text");
+      expect(second.content.some((part) => part.type === "text")).toBe(true);
     } finally {
       await registry.disposeAll();
     }

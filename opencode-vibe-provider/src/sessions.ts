@@ -22,20 +22,31 @@ import type { LanguageModelV3Prompt } from "@ai-sdk/provider";
 import {
   createVibeAgent,
   type PendingPermission,
-  type PromptResult,
   type SessionUpdateEvent,
   type VibeAgent,
   type VibeCoreOptions,
   type WorkspaceTrust,
 } from "opencode-acp-client/vibe";
+import type { LanguageModelV3Content, LanguageModelV3StreamPart, LanguageModelV3Usage } from "@ai-sdk/provider";
 import { textLines, type CompactMessage } from "./compaction.js";
 import {
   createPermissionBridge,
   type PermissionAssertSource,
 } from "./permission-bridge.js";
 import { resolveInstructionSources } from "./instructions.js";
-import { agentTextDelta, promptToTask, thinkingOptionId } from "./prompt.js";
+import { promptToTask, thinkingOptionId } from "./prompt.js";
+import { TurnConverter } from "./stream.js";
+import {
+  advance,
+  isFreeModel,
+  NOTHING,
+  round6,
+  type Price,
+  type Spend,
+} from "./cost.js";
 import { cleanTitle } from "./title.js";
+import { EMPTY_USAGE, UsageTracker, type Counts } from "./usage.js";
+import { readingFor } from "./cost.js";
 
 const COMPACT_COMMAND = "/compact";
 const CHECKPOINT_OPEN = "<conversation-checkpoint>";
@@ -54,15 +65,17 @@ export interface SessionRunInput {
   readonly prompt: LanguageModelV3Prompt;
   readonly signal?: AbortSignal;
   readonly agentName?: string;
-  readonly onDelta?: (delta: string) => void;
+  /** Stream-part sink for streamed calls; absent for doGenerate. */
+  readonly onPart?: (part: LanguageModelV3StreamPart) => void;
   /** Flattened-task cap for seed prompts (scaled by the language model). */
   readonly maxTaskChars?: number;
 }
 
 export interface SessionRunResult {
   readonly text: string;
+  readonly content: readonly LanguageModelV3Content[];
   readonly stopReason: string;
-  readonly usage: PromptResult["usage"];
+  readonly usage: LanguageModelV3Usage;
 }
 
 export interface SessionRegistryDeps {
@@ -78,6 +91,10 @@ export interface SessionRegistryDeps {
    * adopts the new one; a user rename must win (callback clears the claim).
    */
   readonly onVibeTitle?: (sessionID: string, title: string) => Promise<void>;
+  /** Mistral API price for a model id (R18 reconstruction), when published. */
+  readonly getPrice?: (modelId: string) => Price | undefined;
+  /** Session spend moved (USD, 6dp-rounded); fires only on movement. */
+  readonly onCost?: (sessionID: string, usd: number) => void;
   /** Idle retirement in ms; 0 disables. Default 15 minutes. */
   readonly idleTimeoutMs?: number;
   readonly maxEntries?: number;
@@ -99,6 +116,8 @@ interface LiveEntry {
   unplaced: boolean;
   /** A fresh Vibe session was just opened: this turn must seed it. */
   seedPending: boolean;
+  tracker: UsageTracker;
+  spend: Spend;
   idleTimer: ReturnType<typeof setTimeout> | null;
   bridge: { current: PermissionHandler | null };
   onEvent: { current: ((event: SessionUpdateEvent) => void) | null };
@@ -115,6 +134,8 @@ interface RetiredEntry {
   behind: string[];
   mirroredHash?: string;
   unplaced?: boolean;
+  baseline?: Counts;
+  spend?: Spend;
 }
 
 type Entry = LiveEntry | RetiredEntry;
@@ -286,6 +307,37 @@ export class SessionRegistry {
     this.claimedTitles.delete(sessionID);
   }
 
+  /** Accumulated spend for a session (USD), when anything was measured. */
+  costFor(sessionID: string): number | undefined {
+    const entry = this.entries.get(sessionID);
+    if (entry === undefined) return undefined;
+    const spend = entry.spend;
+    if (spend === undefined) return undefined;
+    if (isFreeModel(entry.modelId) && entry.modelId.length > 0) return 0;
+    return spend.usd > 0 || spend.reading > 0 ? round6(spend.usd) : undefined;
+  }
+
+  private bill(entry: LiveEntry, event: SessionUpdateEvent): void {
+    const update = event.update as unknown as Record<string, unknown>;
+    if (update["sessionUpdate"] !== "usage_update") return;
+    if (entry.modelId.length === 0) return;
+    const before = round6(entry.spend.usd);
+    if (isFreeModel(entry.modelId)) {
+      entry.spend = { usd: 0, reading: 0 };
+    } else {
+      const reading = readingFor(update, entry.modelId, this.deps.getPrice?.(entry.modelId));
+      entry.spend = advance(entry.spend, reading);
+    }
+    const after = round6(entry.spend.usd);
+    if (after !== before) {
+      try {
+        this.deps.onCost?.(entry.sessionID, after);
+      } catch {
+        // Reporting never breaks billing.
+      }
+    }
+  }
+
   private observeTitleEvent(sessionID: string, event: SessionUpdateEvent): void {
     const update = event.update as unknown as Record<string, unknown>;
     if (update["sessionUpdate"] !== "session_info_update") return;
@@ -386,10 +438,10 @@ export class SessionRegistry {
       live.deliveredHashes = [...plan.newDeliveredHashes];
       live.behind = [];
       this.touch(live, input.sessionID);
-      return { text: "", stopReason: "end_turn", usage: undefined };
+      return { text: "", content: [], stopReason: "end_turn", usage: EMPTY_USAGE };
     }
 
-    let text = "";
+    const converter = new TurnConverter();
     live.bridge.current =
       this.deps.permission === undefined
         ? null
@@ -404,22 +456,27 @@ export class SessionRegistry {
             signal: input.signal ?? new AbortController().signal,
           });
     live.onEvent.current = (event) => {
-      const delta = agentTextDelta(event);
-      if (delta !== null && delta.length > 0) {
-        text += delta;
-        input.onDelta?.(delta);
-      }
+      live.tracker.observe(event);
+      for (const part of converter.handle(event)) input.onPart?.(part);
     };
     try {
+      live.tracker.beginTurn();
       const result = await live.agent.runTask(task, {
         ...(input.signal === undefined ? {} : { signal: input.signal }),
       });
+      for (const part of converter.finishParts()) input.onPart?.(part);
+      const usage = live.tracker.settle(result.usage);
       live.deliveredHashes = [...plan.newDeliveredHashes];
       live.behind = [];
       live.unplaced = false;
       live.seedPending = false;
       this.touch(live, input.sessionID);
-      return { text, stopReason: result.stopReason, usage: result.usage };
+      return {
+        text: converter.text,
+        content: converter.content,
+        stopReason: result.stopReason,
+        usage,
+      };
     } catch (error) {
       // The prompt may already have taken effect; never replay it into a
       // session whose delivery state is uncertain.
@@ -454,6 +511,10 @@ export class SessionRegistry {
       ...(existing?.mirroredHash === undefined ? {} : { mirroredHash: existing.mirroredHash }),
       unplaced: false,
       seedPending: false,
+      tracker: new UsageTracker(
+        existing?.kind === "retired" ? existing.baseline : undefined,
+      ),
+      spend: existing?.kind === "retired" && existing.spend !== undefined ? existing.spend : { ...NOTHING },
       idleTimer: null,
       bridge: { current: null },
       onEvent: { current: null },
@@ -465,8 +526,14 @@ export class SessionRegistry {
       permissionHandler: (request) =>
         entry.bridge.current?.(request) ?? Promise.resolve({ kind: "deny" as const }),
       onEvent: (event) => {
+        this.bill(entry, event);
         this.observeTitleEvent(entry.sessionID, event);
-        entry.onEvent.current?.(event);
+        if (entry.onEvent.current === null) {
+          // Idle update (e.g. a late usage snapshot): only the baseline moves.
+          entry.tracker.observe(event);
+        } else {
+          entry.onEvent.current(event);
+        }
       },
       ...(this.deps.env === undefined ? {} : { env: this.deps.env }),
       ...(this.deps.executablePath === undefined ? {} : { executablePath: this.deps.executablePath }),
@@ -483,6 +550,8 @@ export class SessionRegistry {
         const loaded = await agent.session.load(retired.vibeSessionId);
         entry.vibeSessionId = loaded.sessionId;
         entry.workspaceTrust = loaded.workspaceTrust;
+        // A reopened session's counters replay through the wrapper above
+        // and refill the baseline; the retired value is the starting point.
         entry.deliveredHashes = [...retired.deliveredHashes];
         entry.behind = [...retired.behind];
         opened = true;
@@ -501,6 +570,8 @@ export class SessionRegistry {
       entry.behind = [];
       entry.mirroredHash = undefined;
       entry.seedPending = true;
+      // A fresh session's cumulative counters start at the known zero.
+      entry.tracker = new UsageTracker({ input: 0, cached: 0, output: 0 });
     }
     entry.modelId = "";
     entry.thinking = null;
@@ -544,6 +615,10 @@ export class SessionRegistry {
       behind: entry.behind,
       ...(entry.mirroredHash === undefined ? {} : { mirroredHash: entry.mirroredHash }),
       ...(entry.unplaced ? { unplaced: true } : {}),
+      ...(entry.tracker.currentBaseline === undefined
+        ? {}
+        : { baseline: entry.tracker.currentBaseline }),
+      spend: entry.spend,
     });
     await this.disposeLive(entry);
   }

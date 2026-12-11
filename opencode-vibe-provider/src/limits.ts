@@ -280,6 +280,40 @@ function parseTomlString(value: string): string | null {
   return null;
 }
 
+/**
+ * Output-token limits from the host's `mistral` provider records
+ * (models.dev), matched by exact id first, then through a model's
+ * advertised aliases when every claim agrees. Unknown stays unknown:
+ * callers keep the host default rather than guessing. (Phase 1, R8.)
+ */
+export function outputLimitsFor(
+  models: readonly { readonly id: string; readonly aliases?: readonly string[] }[],
+  mistralModels: ReadonlyMap<string, unknown> | undefined,
+): Map<string, number> {
+  const out = new Map<string, number>();
+  if (mistralModels === undefined) return out;
+  const outputOf = (value: unknown): number | undefined => {
+    if (typeof value !== "object" || value === null) return undefined;
+    const limit = (value as Record<string, unknown>)["limit"];
+    if (typeof limit !== "object" || limit === null) return undefined;
+    return positiveInt((limit as Record<string, unknown>)["output"]);
+  };
+  for (const model of models) {
+    const exact = outputOf(mistralModels.get(model.id));
+    if (exact !== undefined) {
+      out.set(model.id, exact);
+      continue;
+    }
+    const claimed = new Set<number>();
+    for (const alias of model.aliases ?? []) {
+      const viaAlias = outputOf(mistralModels.get(alias));
+      if (viaAlias !== undefined) claimed.add(viaAlias);
+    }
+    if (claimed.size === 1) out.set(model.id, [...claimed][0] as number);
+  }
+  return out;
+}
+
 function positiveInt(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value > 0
     ? value

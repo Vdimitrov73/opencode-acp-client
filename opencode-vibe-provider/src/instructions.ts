@@ -61,7 +61,8 @@ function vibeHomeOf(
   return join(home, ".vibe");
 }
 
-function opencodeConfigOf(
+/** OpenCode's global config directory (XDG on every platform). */
+export function opencodeConfigOf(
   env: Readonly<Record<string, string | undefined>>,
   home: string,
 ): string {

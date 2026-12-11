@@ -35,7 +35,10 @@ import {
   type PermissionAssertSource,
 } from "./permission-bridge.js";
 import { resolveInstructionSources } from "./instructions.js";
-import { agentTextDelta, promptToTask, thinkingOf, thinkingOptionId } from "./prompt.js";
+import { GENERATION_HEADER, resolveGeneration } from "./router.js";
+import { promptToTask, thinkingOf, thinkingOptionId } from "./prompt.js";
+import { TurnConverter } from "./stream.js";
+import { UsageTracker } from "./usage.js";
 import { PROVIDER_ID } from "./publish.js";
 import type { SessionRegistry } from "./sessions.js";
 import type { Semaphore } from "./semaphore.js";
@@ -96,7 +99,10 @@ export class VibeLanguageModel implements LanguageModelV3 {
     }
     const run = await this.execute(options, null, options.abortSignal);
     return {
-      content: [{ type: "text" as const, text: run.text }],
+      content:
+        run.content.length > 0
+          ? [...run.content]
+          : [{ type: "text" as const, text: run.text }],
       finishReason: run.finishReason,
       usage: run.usage,
       warnings: [],
@@ -112,7 +118,6 @@ export class VibeLanguageModel implements LanguageModelV3 {
     const onExternalAbort = (): void => abort.abort();
     options.abortSignal?.addEventListener("abort", onExternalAbort, { once: true });
     let cancelled = false;
-    let textStarted = false;
     let task: Promise<void> = Promise.resolve();
     const stream = new ReadableStream<LanguageModelV3StreamPart>({
       start: (controller) => {
@@ -125,24 +130,12 @@ export class VibeLanguageModel implements LanguageModelV3 {
           }
         };
         enqueue({ type: "stream-start", warnings: [] });
-        task = this.execute(
-          options,
-          (delta) => {
-            if (!textStarted) {
-              textStarted = true;
-              enqueue({ type: "text-start", id: TEXT_ID });
-            }
-            enqueue({ type: "text-delta", id: TEXT_ID, delta });
-          },
-          abort.signal,
-        )
+        task = this.execute(options, enqueue, abort.signal)
           .then(({ finishReason, usage }) => {
-            if (textStarted) enqueue({ type: "text-end", id: TEXT_ID });
             enqueue({ type: "finish", finishReason, usage });
           })
           .catch((error: unknown) => {
             enqueue({ type: "error", error });
-            if (textStarted) enqueue({ type: "text-end", id: TEXT_ID });
             enqueue({
               type: "finish",
               finishReason: { unified: "error", raw: "error" },
@@ -171,10 +164,11 @@ export class VibeLanguageModel implements LanguageModelV3 {
 
   private async execute(
     options: LanguageModelV3CallOptions,
-    onDelta: ((delta: string) => void) | null,
+    onPart: ((part: LanguageModelV3StreamPart) => void) | null,
     signal: AbortSignal | undefined,
   ): Promise<{
     readonly text: string;
+    readonly content: readonly import("@ai-sdk/provider").LanguageModelV3Content[];
     readonly finishReason: LanguageModelV3FinishReason;
     readonly usage: LanguageModelV3Usage;
   }> {
@@ -184,14 +178,24 @@ export class VibeLanguageModel implements LanguageModelV3 {
     const release = await this.deps.semaphore.acquire();
     let agent: VibeAgent | null = null;
     let untrack: (() => void) | null = null;
-    let text = "";
     try {
       if (signal?.aborted === true) {
         throw signal.reason instanceof Error ? signal.reason : new Error("aborted");
       }
       const sessionID = headers[SESSION_HEADER];
-      if (this.deps.sessions !== undefined && sessionID !== undefined) {
-        const res = await this.deps.sessions.run({
+      const generation = headers[GENERATION_HEADER];
+      let routedSessions = this.deps.sessions;
+      if (generation !== undefined) {
+        routedSessions = resolveGeneration(generation);
+        if (routedSessions === undefined) {
+          // A reload replaced this generation: nothing was sent anywhere.
+          throw new Error(
+            "vibe-agent: this request arrived for a plugin generation that is no longer serving. Nothing was sent to Vibe; reload the location or restart OpenCode.",
+          );
+        }
+      }
+      if (routedSessions !== undefined && sessionID !== undefined) {
+        const res = await routedSessions.run({
           sessionID,
           cwd,
           modelId: this.modelId,
@@ -201,13 +205,14 @@ export class VibeLanguageModel implements LanguageModelV3 {
           ...(headers[AGENT_HEADER] === undefined
             ? {}
             : { agentName: headers[AGENT_HEADER] }),
-          ...(onDelta === null ? {} : { onDelta }),
+          ...(onPart === null ? {} : { onPart }),
           maxTaskChars: this.deps.taskCharsForModel?.(this.modelId),
         });
         return {
           text: res.text,
+          content: res.content,
           finishReason: toFinishReason(res.stopReason),
-          usage: toUsage(res.usage),
+          usage: res.usage,
         };
       }
       const permissionHandler =
@@ -223,6 +228,8 @@ export class VibeLanguageModel implements LanguageModelV3 {
               },
               signal: signal ?? new AbortController().signal,
             });
+      const converter = new TurnConverter();
+      const tracker = new UsageTracker({ input: 0, cached: 0, output: 0 });
       agent = await createAgent({
         projectDir: cwd,
         // No client fs/terminal in plugin mode: Vibe keeps its native tools,
@@ -230,11 +237,8 @@ export class VibeLanguageModel implements LanguageModelV3 {
         handlers: { fs: false, terminal: false },
         ...(permissionHandler === undefined ? {} : { permissionHandler }),
         onEvent: (event: SessionUpdateEvent) => {
-          const delta = agentTextDelta(event);
-          if (delta !== null && delta.length > 0) {
-            text += delta;
-            onDelta?.(delta);
-          }
+          tracker.observe(event);
+          for (const part of converter.handle(event)) onPart?.(part);
         },
         ...(this.deps.env === undefined ? {} : { env: this.deps.env }),
         ...(this.deps.executablePath === undefined
@@ -258,14 +262,17 @@ export class VibeLanguageModel implements LanguageModelV3 {
       }
       const maxTaskChars = this.deps.taskCharsForModel?.(this.modelId);
       const sources = resolveInstructionSources(cwd, handle.workspaceTrust);
+      tracker.beginTurn();
       const result: PromptResult = await agent.runTask(
         promptToTask(options.prompt, maxTaskChars, sources),
         { ...(signal === undefined ? {} : { signal }) },
       );
+      for (const part of converter.finishParts()) onPart?.(part);
       return {
-        text,
+        text: converter.text,
+        content: converter.content,
         finishReason: toFinishReason(result.stopReason),
-        usage: toUsage(result.usage),
+        usage: tracker.settle(result.usage),
       };
     } finally {
       if (agent !== null) {

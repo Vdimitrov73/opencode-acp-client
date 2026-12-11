@@ -551,35 +551,35 @@ Status vocabulary: Not Started / In Progress / Implemented / Verified / Deferred
 - Tests: root session.test.ts trust cases (trusted kept, bogus dropped); provider instructions.test.ts matrix (trusted/untrusted/session/unknown, content mismatch, parent/config/CLAUDE kept, CRLF) + promptToTask seed case. Pass.
 - Outstanding: dedup decisions depend on the delivering session/new|load answer; ephemeral calls use their fresh session answer. No live Vibe trust answer sampled (automation discipline).
 
-### R6 Streaming parts - Status: Not Started
-- Notes: - 
-- Files changed: - 
-- Tests: - 
-- Outstanding: thought-text policy unchanged (emit parts, never prompt with them).
+### R6 Streaming parts - Status: Verified (Phase 1, uncommitted working tree at time of writing)
+- Notes: TurnConverter (stream.ts, adapted from PVLPM convert/track) emits reasoning blocks, provider-executed tool-call/tool-result announce-once/settle-once requiring _meta.tool_name + rawInput, and plan->todowrite pairs with a per-turn random tag. doGenerate returns accumulated reasoning/tool content; doStream enqueues converter parts directly. Thought text is streamed as reasoning parts and still never enters prompts. Unsettled calls settle as errors at finishParts.
+- Files changed: opencode-vibe-provider/src/stream.ts (new), language-model.ts, sessions.ts; tests/fake-agent/fake-agent.mjs (stream scenario now sends _meta.tool_name like real vibe-acp).
+- Tests: unit stream.test.ts (5), language-model.test.ts R6 stream/content case, provider fake-agent integration stream assertions (edit + todowrite exactly once). Pass.
+- Outstanding: none. Real Vibe tool updates were verified against the fake scenario, per automation discipline.
 
-### R7 Usage occupancy - Status: Not Started
-- Notes: - 
-- Files changed: - 
-- Tests: - 
-- Outstanding: verify against real `usage_update` captures before/without live prompt (fake-agent scenarios).
+### R7 Usage occupancy - Status: Verified (Phase 1, uncommitted working tree at time of writing)
+- Notes: UsageTracker (usage.ts, adapted from PVLPM convert.ts) carries a per-session cumulative baseline across turns and retirement; input is the final call's prompt (bracket accepted only when it reproduces used, else lowerBound used-minus-turn-output), output is a reset-safe delta, omitted cacheRead is known zero, cacheWrite unreported. Pre-delivery snapshots move only the baseline; post-finish snapshots advance it at settle. No-snapshot turns fall back to reply counters (documented compat deviation from PVLPM EMPTY).
+- Files changed: opencode-vibe-provider/src/usage.ts (new), sessions.ts (tracker per entry, retired baseline), language-model.ts (ephemeral tracker, zero baseline).
+- Tests: unit usage.test.ts (reader/carry/arithmetic/tracker bracket+baseline cases). Pass. Fake-agent stream scenario emits no usage_update, so bracket proof is unit-level.
+- Outstanding: verify against real usage_update captures only via a manual warned live session (never automation).
 
-### R8 Catalogue cache - Status: Not Started
-- Notes: depends R3 `_meta` plumbing; storage API verified (section 11 V4).
-- Files changed: - 
-- Tests: - 
-- Outstanding: models.dev output-limit host API feasibility (provider transform read).
+### R8 Catalogue cache - Status: Verified (Phase 1, uncommitted working tree at time of writing)
+- Notes: Cache decision (roadmap section 9 prerequisite): config-dir file vibe-agent-catalog.json, NOT ctx.storage (Phase 2 storage work stays separate). 6 h TTL, schema v1, keyed by configured binary or "path-default" plus cached runtime version floor-checked on hit; placeholder never cached. thinking_levels: core ConfigOptionChoice.thinkingLevels (bounded, non-strings dropped in mapping); discovery uses them without switching, switch fallback otherwise. Output limits: editor.get("mistral") in the provider transform, exact-id then unique-agreeing-alias claims (limits.ts outputLimitsFor), else 32000 default. Fingerprint deviation from PVLPM: key is the configured binary rather than a --version probe of the resolved default binary (TTL bounds staleness); recorded here deliberately.
+- Files changed: src/core/types.ts, src/session/manager.ts (thinkingLevelsOf), opencode-vibe-provider/src/catalog-cache.ts (new), discovery.ts (cache + _meta levels + aliases + version), limits.ts (outputLimitsFor), publish.ts (output + thinkingDefault), index.ts (transform reads mistral).
+- Tests: discovery.test.ts _meta-no-switch + cache hit/stale/key-miss cases; limits.test.ts output-limit claims + publish defaults; root session.test.ts thinkingLevels mapping (non-strings dropped). Pass.
+- Outstanding: default-chain binary changes are bounded by TTL, not fingerprinted (see Notes).
 
-### R9 Generation router - Status: Not Started
-- Notes: - 
-- Files changed: - 
-- Tests: - 
-- Outstanding: - 
+### R9 Generation router - Status: Verified (Phase 1, uncommitted working tree at time of writing)
+- Notes: Symbol.for global map (router.ts, adapted from PVLPM); model.request stamps x-vibe-agent-generation; language model resolves per request and refuses loudly ("Nothing was sent to Vibe") when the generation is gone, instead of falling back to stale deps. Cleanup retires before disposeAll.
+- Files changed: opencode-vibe-provider/src/router.ts (new), index.ts, language-model.ts.
+- Tests: unit router.test.ts (register/resolve/retire-same-object, routed call, stale refusal). Pass.
+- Outstanding: none.
 
-### R10 Config file - Status: Not Started
-- Notes: must precede R12.
-- Files changed: - 
-- Tests: - 
-- Outstanding: final key list for our options.
+### R10 Config file - Status: Verified (Phase 1, uncommitted working tree at time of writing)
+- Notes: vibe-agent.json in OpenCode config dir (OPENCODE_CONFIG_DIR else XDG ~/.config/opencode); closed schema, unknown/bad entries warned once and ignored, unreadable/malformed file warned and ignored whole, never throws. File wins for shared keys; containment/allowPayg/thinking/thinkingByModel/hostTools refused from plugin options with a warning naming the file. thinking/thinkingByModel now resolve the published default variant (unadvertised level -> strongest + warning; unknown model entries warned once). allowPayg/hostTools/containment decoded and reserved (no effect until Phases 2-3). Invalid binary now warns instead of silently dropping (behavior improvement over the old readOptions).
+- Files changed: opencode-vibe-provider/src/settings.ts (new), index.ts (readOptions replaced by resolveOptions), instructions.ts (config-dir helper exported).
+- Tests: unit settings.test.ts (missing/malformed/unknown/per-key/thinkingByModel-whole/file-only/binary cases). Pass. Provider loading integration still passes (default missing file path).
+- Outstanding: key list finalized for Phase 1; Phase 2/3 keys reserved as above.
 
 ### R11 Persistence/inflight/replay - Status: Not Started
 - Notes: keystone; schema freeze waits on R13 decision.
@@ -623,13 +623,11 @@ Status vocabulary: Not Started / In Progress / Implemented / Verified / Deferred
 - Tests: - 
 - Outstanding: re-evaluate necessity after R11 (cold-start cost measurement).
 
-### R18 Diagnostics/cost - Status: Not Started
-- Notes: reuse delegate RPC patterns where feasible.
-- Files changed: - 
-- Tests: - 
-- Outstanding: log-dir resolution parity across platforms (XDG-everywhere rule).
-
-## 9. Phase completion criteria
+### R18 Diagnostics/cost - Status: Verified with one deferral (Phase 1, uncommitted working tree at time of writing)
+- Notes: Notifier (notify.ts) dedupes by level+message (bounded 256), writes stderr first then a bounded log file opencode-vibe-provider.log in the host log dir (1 MiB rotate to single .1 backup, 2 MiB ceiling drop with one note, disabled-after-failure with one note), and feeds an RPC sink. RPC (rpc.ts): rpc.opencode-vibe-provider with pending (bounded 50 replay), cost(sessionID), notice/cost events; registration failure costs the channel only. Cost (cost.ts): usage_update.cost wins, else reconstruction at host mistral prices read in the transform (editor.get("mistral"), first cost entry, exact ids only); advance() meter-reset semantics; -vibe-free reports 0; spend carried in registry memory + retired tombstones (durable persistence is Phase 2 R11). DEFERRED: the TUI cost footer surface (no provider TUI entry exists; cost is available via RPC cost/pending for a future slot consumer) and spend reconstruction when the host exposes no mistral record (reports nothing, as designed).
+- Files changed: opencode-vibe-provider/src/notify.ts (new), cost.ts (new), rpc.ts (new), sessions.ts (bill/costFor/getPrice/onCost), index.ts (notifier creation, settings warnings routed through it, RPC registration/disposal, prices from transform).
+- Tests: unit notify.test.ts (dedupe/bounded replay/sink/never-throws + RPC handlers), cost.test.ts (strict USD, reconstruction, advance/reset, price reading, free models). Pass.
+- Outstanding: TUI footer deferred (above); durable spend rows move with R11.## 9. Phase completion criteria
 
 Repo gates for every phase (from `AGENTS.md`): `npm run build`, `typecheck`,
 `lint`, `unit`, `integration`, `audit:mandate` green; plugin-package equivalents
@@ -678,6 +676,27 @@ provider `onEvent` is raw - choose mapping reuse vs raw parse in R6 PR).
 `thinking`, `thinkingByModel`, `hostTools`) or be extended then - decide in R10 PR.
 (6) R9 router is independent and may land first in Phase 1. D2/D3 (section 10)
 remain open but do not block Phase 1 (R12/R14 are Phase 2).
+
+**Phase 1 completion record (2026-12-11):** R6, R7, R8, R9, R10 Verified; R18
+Verified with the TUI cost-footer surface deferred (RPC cost/pending shipped).
+Gates: root build/typecheck/lint/audit clean; root unit 333, root integration 49;
+provider suite 94 unit + 5 integration (incl. real-server loading); delegate
+suite 365. New code: stream.ts (TurnConverter), usage.ts (UsageTracker),
+router.ts (generation routing), settings.ts (vibe-agent.json security split),
+catalog-cache.ts (6 h file cache), cost.ts + notify.ts + rpc.ts (spend,
+bounded log/notices, diagnostics RPC), core thinkingLevels mapping. No live
+model prompt sent by automation. Working tree uncommitted at time of writing.
+
+**Phase 2 prerequisites (entry conditions):** (1) Phase 1 committed. (2) R11 is
+the keystone: host-storage adapter over `ctx.storage` (API verified present,
+section 11 V4) with an injectable fake for tests; durable rows must include
+R13's image-hash lineage decision BEFORE the row schema freezes - decide R13
+scope first or version the row (`v` field from day one). (3) R12 remains blocked
+on D2 (mandate amendment for `_identity/read`/`_account/read`) - do not start
+R12 without it; R14 (elicitation) needs D3's service-discovery decision.
+(4) R10 already reserves `allowPayg`/`hostTools`/`containment` keys. (5) Spend
+and usage baselines currently live in registry memory + retired tombstones;
+R11 rows should absorb them (spend `{usd,reading}`, usage baseline counts).
 
 Per-item "Verified" additionally requires: tracking entry (section 8) completed in the
 implementing commit; no live model prompt sent by automation at any point.

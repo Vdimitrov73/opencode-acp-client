@@ -97,6 +97,13 @@ export type ConfigOptionValue = string | boolean;
 export interface ConfigOptionChoice {
   readonly value: string;
   readonly name: string;
+  /**
+   * Reasoning levels this choice carries in `_meta.thinking_levels`, when
+   * the agent advertises them (Vibe attaches them to each model choice so
+   * a client can show a model's levels before switching to it). Non-string
+   * or over-long entries are dropped at mapping time.
+   */
+  readonly thinkingLevels?: readonly string[];
 }
 
 export interface ConfigOption {

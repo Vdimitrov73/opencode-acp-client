@@ -1,0 +1,269 @@
+/**
+ * Plugin configuration file (Phase 1, R10), adapted from
+ * PVLPM/opencode-vibe-agent `src/settings.ts` (MIT License; see NOTICE).
+ *
+ * The plugin owns one file, `vibe-agent.json`, in OpenCode's global config
+ * directory. The file wins over plugin options for shared keys. A small
+ * set of keys is file-only and is refused (with a warning naming the file)
+ * when it appears in plugin options, because a cloned project's
+ * `opencode.json` must not relax containment, spend money, or silently
+ * override the user's effort defaults: `containment`, `allowPayg`,
+ * `thinking`, `thinkingByModel`, `hostTools`. Decoding never throws: an
+ * unreadable file, an unknown key, or a value that does not fit its key is
+ * ignored with one warning naming what was left out; the rest still
+ * applies. Reserved Phase 2/3 keys are decoded and carried here so the
+ * schema does not change shape under them.
+ */
+
+import { readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
+import { opencodeConfigOf } from "./instructions.js";
+
+export const SETTINGS_FILE = "vibe-agent.json";
+export const CATALOG_CACHE_FILE = "vibe-agent-catalog.json";
+const MAX_SETTINGS_BYTES = 256 * 1024;
+
+const SHARED_KEYS = ["binary", "args", "minVersion", "idleTimeoutMinutes", "concurrency"] as const;
+const FILE_ONLY_KEYS = [
+  "containment",
+  "allowPayg",
+  "thinking",
+  "thinkingByModel",
+  "hostTools",
+] as const;
+const ALL_KEYS: ReadonlySet<string> = new Set([...SHARED_KEYS, ...FILE_ONLY_KEYS]);
+
+export interface FileSettings {
+  readonly binary?: string;
+  readonly args?: readonly string[];
+  readonly minVersion?: string | null;
+  readonly idleTimeoutMinutes?: number | false;
+  readonly concurrency?: number;
+  readonly containment?: string;
+  readonly allowPayg?: boolean;
+  readonly thinking?: string | null;
+  readonly thinkingByModel?: Readonly<Record<string, string | null>>;
+  readonly hostTools?: readonly string[] | null;
+}
+
+export interface ResolvedOptions {
+  readonly binary?: string;
+  readonly args?: readonly string[];
+  readonly minVersion?: string | null;
+  readonly idleTimeoutMs?: number;
+  readonly concurrency: number;
+  readonly containment?: string;
+  readonly allowPayg?: boolean;
+  readonly thinking?: string | null;
+  readonly thinkingByModel?: Readonly<Record<string, string | null>>;
+  readonly hostTools?: readonly string[] | null;
+}
+
+export function settingsPath(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  home: string = homedir(),
+): string {
+  return join(opencodeConfigOf(env, home), SETTINGS_FILE);
+}
+
+export function catalogCachePath(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  home: string = homedir(),
+): string {
+  return join(opencodeConfigOf(env, home), CATALOG_CACHE_FILE);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function isExistingAbsoluteFile(path: string): boolean {
+  if (!isAbsolute(path)) return false;
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Decodes one settings-shaped record; collects one warning per bad entry. */
+function decodeSettings(
+  record: Record<string, unknown>,
+  source: string,
+  warnings: string[],
+): FileSettings {
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(record)) {
+    if (!ALL_KEYS.has(key)) warnings.push(`${source}: unknown key "${key}" is ignored`);
+  }
+  const binary = record["binary"];
+  if (binary !== undefined) {
+    if (nonEmptyString(binary) !== undefined) out["binary"] = binary;
+    else warnings.push(`${source}: "binary" must be a non-empty string and is ignored`);
+  }
+  const args = record["args"];
+  if (args !== undefined) {
+    if (Array.isArray(args) && args.every((a) => typeof a === "string" && a.length > 0)) {
+      out["args"] = [...args];
+    } else {
+      warnings.push(`${source}: "args" must be an array of non-empty strings and is ignored`);
+    }
+  }
+  const minVersion = record["minVersion"];
+  if (minVersion !== undefined) {
+    if (minVersion === null || typeof minVersion === "string") out["minVersion"] = minVersion;
+    else warnings.push(`${source}: "minVersion" must be a string or null and is ignored`);
+  }
+  const idle = record["idleTimeoutMinutes"];
+  if (idle !== undefined) {
+    if (idle === false || (typeof idle === "number" && Number.isFinite(idle) && idle >= 0)) {
+      out["idleTimeoutMinutes"] = idle;
+    } else {
+      warnings.push(
+        `${source}: "idleTimeoutMinutes" must be a non-negative number or false and is ignored`,
+      );
+    }
+  }
+  const concurrency = record["concurrency"];
+  if (concurrency !== undefined) {
+    if (typeof concurrency === "number" && Number.isInteger(concurrency) && concurrency >= 1) {
+      out["concurrency"] = concurrency;
+    } else {
+      warnings.push(`${source}: "concurrency" must be a positive integer and is ignored`);
+    }
+  }
+  const containment = record["containment"];
+  if (containment !== undefined) {
+    if (containment === "job" || containment === "taskkill") out["containment"] = containment;
+    else warnings.push(`${source}: "containment" must be "job" or "taskkill" and is ignored`);
+  }
+  const allowPayg = record["allowPayg"];
+  if (allowPayg !== undefined) {
+    if (typeof allowPayg === "boolean") out["allowPayg"] = allowPayg;
+    else warnings.push(`${source}: "allowPayg" must be a boolean and is ignored`);
+  }
+  const thinking = record["thinking"];
+  if (thinking !== undefined) {
+    if (thinking === null || nonEmptyString(thinking) !== undefined) out["thinking"] = thinking;
+    else warnings.push(`${source}: "thinking" must be a non-empty string or null and is ignored`);
+  }
+  const byModel = record["thinkingByModel"];
+  if (byModel !== undefined) {
+    if (
+      isRecord(byModel) &&
+      Object.values(byModel).every((v) => v === null || nonEmptyString(v) !== undefined)
+    ) {
+      out["thinkingByModel"] = { ...byModel };
+    } else {
+      warnings.push(
+        `${source}: "thinkingByModel" must map model ids to level names or null and is refused whole`,
+      );
+    }
+  }
+  const hostTools = record["hostTools"];
+  if (hostTools !== undefined) {
+    if (
+      hostTools === null ||
+      (Array.isArray(hostTools) && hostTools.every((v) => nonEmptyString(v) !== undefined))
+    ) {
+      out["hostTools"] = hostTools === null ? null : [...hostTools];
+    } else {
+      warnings.push(`${source}: "hostTools" must be null or an array of names and is ignored`);
+    }
+  }
+  return out as FileSettings;
+}
+
+/** Reads `vibe-agent.json`; a missing file is defaults and says nothing. */
+export function readSettingsFile(
+  path: string = settingsPath(),
+): { readonly settings: FileSettings; readonly warnings: string[] } {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as { readonly code?: unknown }).code === "ENOENT") {
+      return { settings: {}, warnings: [] };
+    }
+    return {
+      settings: {},
+      warnings: [`${path} could not be read; all its settings are ignored`],
+    };
+  }
+  if (text.length > MAX_SETTINGS_BYTES) {
+    return { settings: {}, warnings: [`${path} is too large and is ignored`] };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    return { settings: {}, warnings: [`${path} is not valid JSON and is ignored`] };
+  }
+  if (!isRecord(parsed)) {
+    return { settings: {}, warnings: [`${path} must hold a JSON object and is ignored`] };
+  }
+  const warnings: string[] = [];
+  return { settings: decodeSettings(parsed, path, warnings), warnings };
+}
+
+/**
+ * Merges plugin options under the settings file. File-only keys arriving
+ * via plugin options are refused with a warning naming the file. Never
+ * throws; every ignored entry produces exactly one warning.
+ */
+export function resolveOptions(
+  rawPluginOptions: unknown,
+  file: FileSettings,
+  filePath: string = settingsPath(),
+): { readonly options: ResolvedOptions; readonly warnings: string[] } {
+  const warnings: string[] = [];
+  const pluginRecord = isRecord(rawPluginOptions) ? rawPluginOptions : {};
+  for (const key of FILE_ONLY_KEYS) {
+    if (pluginRecord[key] !== undefined) {
+      warnings.push(
+        `plugin option "${key}" is ignored; set it in ${filePath} instead`,
+      );
+    }
+  }
+  const plugin = decodeSettings(
+    Object.fromEntries(
+      Object.entries(pluginRecord).filter(([key]) => !FILE_ONLY_KEYS.includes(key as never)),
+    ),
+    "plugin options",
+    warnings,
+  );
+  const pick = <T,>(fromFile: T | undefined, fromPlugin: T | undefined): T | undefined =>
+    fromFile !== undefined ? fromFile : fromPlugin;
+
+  const binary = pick(file.binary, plugin.binary);
+  if (binary !== undefined && !isExistingAbsoluteFile(binary)) {
+    warnings.push(`option "binary" (${binary}) is not an existing absolute file and is ignored`);
+  }
+  const idleMinutes = pick(file.idleTimeoutMinutes, plugin.idleTimeoutMinutes);
+  return {
+    options: {
+      ...(binary !== undefined && isExistingAbsoluteFile(binary) ? { binary } : {}),
+      ...pick(file.args, plugin.args) !== undefined ? { args: pick(file.args, plugin.args) } : {},
+      ...pick(file.minVersion, plugin.minVersion) !== undefined
+        ? { minVersion: pick(file.minVersion, plugin.minVersion) }
+        : {},
+      ...(idleMinutes === false || idleMinutes === 0
+        ? { idleTimeoutMs: 0 }
+        : typeof idleMinutes === "number" && idleMinutes > 0
+          ? { idleTimeoutMs: Math.floor(idleMinutes * 60_000) }
+          : {}),
+      concurrency: pick(file.concurrency, plugin.concurrency) ?? 2,
+      ...(file.containment === undefined ? {} : { containment: file.containment }),
+      ...(file.allowPayg === undefined ? {} : { allowPayg: file.allowPayg }),
+      ...(file.thinking === undefined ? {} : { thinking: file.thinking }),
+      ...(file.thinkingByModel === undefined ? {} : { thinkingByModel: file.thinkingByModel }),
+      ...(file.hostTools === undefined ? {} : { hostTools: file.hostTools }),
+    },
+    warnings,
+  };
+}
