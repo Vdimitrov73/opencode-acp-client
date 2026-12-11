@@ -75,6 +75,27 @@ describe("VibeLanguageModel", () => {
     expect(stub.calls.disposed).toBe(1);
   });
 
+  it("scales the flattened task cap from the model's context via the dep", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore: createSemaphore(1),
+      createAgent: stub.createAgent,
+      taskCharsForModel: () => 400,
+    });
+
+    await model.doGenerate(
+      callOptions({
+        prompt: [
+          { role: "user", content: [{ type: "text", text: "z".repeat(5_000) }] },
+        ],
+      }),
+    );
+
+    const sent = stub.calls.prompts[0] ?? "";
+    expect(sent.length).toBeLessThanOrEqual(464);
+    expect(sent).toContain("[...transcript truncated...]");
+  });
+
   it("placeholder models answer with the fix text and spawn nothing", async () => {
     const stub = makeStubCreateAgent();
     const model = new VibeLanguageModel("vibe-not-installed", {

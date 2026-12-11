@@ -98,8 +98,13 @@ either streams the install/upgrade command as the reply and spawns nothing.
 - **No image input:** models publish text input only (plus image when the
   runtime advertises image prompt capability, in which case attachments
   still degrade to labels because the facade prompt is text-only).
-- **Title and compaction requests run as ordinary prompts** on the selected
-  model instead of being answered by hooks.
+- **Compaction is host-side and deterministic.** OpenCode's `compaction`
+  hook is answered from the request itself (objective + carried previous
+  summary + latest asks; adapted from PVLPM/opencode-vibe-agent, see the
+  package NOTICE) with no model call and nothing stored. Title requests
+  still run as ordinary prompts. The flattened-task cap scales with each
+  model's published context (≈3 chars/token, hard-capped), so formal
+  OpenCode compaction — not silent truncation — bounds long sessions.
 - Cold start per call: every model call pays one `vibe-acp` spawn and
   handshake before its first token.
 

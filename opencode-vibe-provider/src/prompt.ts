@@ -15,7 +15,20 @@ import type {
 } from "@ai-sdk/provider";
 
 const MAX_PART_CHARS = 16_000;
-const MAX_TASK_CHARS = 240_000;
+/** Default flattened-task cap when the model's context is unknown. */
+export const MAX_TASK_CHARS = 240_000;
+/** Hard ceiling for a context-scaled task cap, whatever the model advertises. */
+export const MAX_TASK_CHARS_HARD_CAP = 3_500_000;
+/** Rough characters-per-token estimate used to scale the cap (code-dense prompts run lower). */
+const CHARS_PER_TOKEN = 3;
+
+/** Task-text cap for a model with a known context window, in tokens. */
+export function taskCharsForContext(contextTokens: number | undefined): number | undefined {
+  if (contextTokens === undefined || !Number.isFinite(contextTokens) || contextTokens <= 0) {
+    return undefined;
+  }
+  return Math.min(Math.floor(contextTokens * CHARS_PER_TOKEN), MAX_TASK_CHARS_HARD_CAP);
+}
 
 const HEADER =
   "You are Mistral Vibe running inside OpenCode. Continue the conversation " +
@@ -23,8 +36,16 @@ const HEADER =
   "other tools you use run through your own Vibe tool loop under OpenCode's " +
   "approval prompts.\n\n";
 
-/** Renders a provider prompt as the single task text sent to Vibe. */
-export function promptToTask(prompt: LanguageModelV3Prompt): string {
+/**
+ * Renders a provider prompt as the single task text sent to Vibe, capped at
+ * `maxTaskChars` (default MAX_TASK_CHARS; callers scale it to the model's
+ * published context so formal compaction, not silent truncation, is what
+ * bounds long conversations).
+ */
+export function promptToTask(
+  prompt: LanguageModelV3Prompt,
+  maxTaskChars: number = MAX_TASK_CHARS,
+): string {
   const system: string[] = [];
   const lines: string[] = [];
   for (const message of prompt) {
@@ -42,7 +63,7 @@ export function promptToTask(prompt: LanguageModelV3Prompt): string {
     sections.push(`System instructions:\n${truncate(system.join("\n\n"), MAX_PART_CHARS)}\n\n`);
   }
   sections.push(lines.join("\n"));
-  return capTotal(sections.join(""));
+  return capTotal(sections.join(""), maxTaskChars);
 }
 
 function renderPart(role: string, part: unknown): string | null {
@@ -96,10 +117,10 @@ function truncate(text: string, maxChars: number): string {
   return `${text.slice(0, head)}\n[...truncated...]\n${text.slice(text.length - tail)}`;
 }
 
-function capTotal(text: string): string {
-  if (text.length <= MAX_TASK_CHARS) return text;
-  const tail = Math.floor(MAX_TASK_CHARS / 3);
-  const head = MAX_TASK_CHARS - tail;
+function capTotal(text: string, maxTaskChars: number): string {
+  if (text.length <= maxTaskChars) return text;
+  const tail = Math.floor(maxTaskChars / 3);
+  const head = maxTaskChars - tail;
   return `${text.slice(0, head)}\n[...transcript truncated...]\n${text.slice(text.length - tail)}`;
 }
 

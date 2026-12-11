@@ -6,9 +6,11 @@
  * then all the user does: no delegation prompt, no per-model configuration.
  *
  * Registration, in order: reap guard, discovery (throwaway session/new, no
- * prompt), `ctx.provider.transform` (provider + models), `ctx.aisdk.hook`
- * ("sdk" supplies the language-model factory), `ctx.session.hook`
- * ("model.request" stamps the session directory the call must run in).
+ * prompt), `ctx.provider.transform` (provider + models) plus a provider
+ * reload, `ctx.aisdk.hook` ("sdk" supplies the language-model factory),
+ * `ctx.session.hook` ("model.request" stamps the session directory the call
+ * must run in; "compaction" answers host compaction deterministically with
+ * no model call, src/compaction.ts).
  * The cleanup disposes the registrations and then the guard.
  *
  * Global process handlers: exactly one (`installReapOnlyGuard`), removed in
@@ -23,12 +25,14 @@ import {
   type VibeAgent,
   type VibeCoreOptions,
 } from "opencode-acp-client/vibe";
+import { COMPACTION_FALLBACK, compactSummary } from "./compaction.js";
 import { discoverModels, type Discovery } from "./discovery.js";
 import {
   CWD_HEADER,
   VibeLanguageModel,
   type VibeModelDeps,
 } from "./language-model.js";
+import { taskCharsForContext } from "./prompt.js";
 import { buildCatalog, PACKAGE_NAME, PROVIDER_ID, PROVIDER_PACKAGE } from "./publish.js";
 import { createSemaphore } from "./semaphore.js";
 
@@ -72,6 +76,8 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
       const detachGuard = installReapOnlyGuard(createReapTarget(liveManagers));
       const options = readOptions(ctx.options);
       const semaphore = createSemaphore(options.concurrency);
+      // Filled by discovery below; read per call through the closure.
+      const contextByModel = new Map<string, number>();
 
       const modelDeps: VibeModelDeps = {
         semaphore,
@@ -90,17 +96,23 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
             liveManagers.delete(agent.processManager);
           };
         },
+        taskCharsForModel: (modelId) =>
+          taskCharsForContext(contextByModel.get(modelId)),
       };
 
-      const catalog = buildCatalog(
-        await discover({
-          projectDir,
-          ...(createAgent === undefined ? {} : { createAgent }),
-          ...(options.binary === undefined ? {} : { executablePath: options.binary }),
-          ...(options.args === undefined ? {} : { agentArgs: options.args }),
-          ...(options.minVersion === undefined ? {} : { minVersion: options.minVersion }),
-        }),
-      );
+      const discovery = await discover({
+        projectDir,
+        ...(createAgent === undefined ? {} : { createAgent }),
+        ...(options.binary === undefined ? {} : { executablePath: options.binary }),
+        ...(options.args === undefined ? {} : { agentArgs: options.args }),
+        ...(options.minVersion === undefined ? {} : { minVersion: options.minVersion }),
+      });
+      const catalog = buildCatalog(discovery);
+      if (discovery.kind === "ok") {
+        for (const model of discovery.models) {
+          if (model.context !== undefined) contextByModel.set(model.id, model.context);
+        }
+      }
 
       const providerRegistration = await ctx.provider.transform((editor) => {
         editor.add({ info: catalog.info, models: [...catalog.models] });
@@ -127,8 +139,22 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         },
         { providerID: PROVIDER_ID },
       );
+      // Host compaction is answered deterministically from the request (no
+      // model call, nothing stored here); see src/compaction.ts.
+      const compactionRegistration = await ctx.session.hook(
+        "compaction",
+        (event) => {
+          try {
+            event.result = { summary: compactSummary(event.messages) };
+          } catch {
+            event.result = { summary: COMPACTION_FALLBACK };
+          }
+        },
+        { providerID: PROVIDER_ID },
+      );
 
       return async () => {
+        await compactionRegistration.dispose();
         await sessionRegistration.dispose();
         await sdkRegistration.dispose();
         await providerRegistration.dispose();

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { promptToTask, thinkingOf } from "../../src/prompt.js";
+import {
+  MAX_TASK_CHARS_HARD_CAP,
+  promptToTask,
+  taskCharsForContext,
+  thinkingOf,
+} from "../../src/prompt.js";
 
 describe("promptToTask", () => {
   it("renders system, user, assistant and tool parts as a transcript", () => {
@@ -54,6 +59,21 @@ describe("promptToTask", () => {
     ]);
     expect(task).toContain("[attachment: image/png]");
     expect(task).not.toContain("aGVsbG8=");
+  });
+
+  it("caps at the caller-supplied max and scales caps from model context", () => {
+    const big = [
+      { role: "user" as const, content: [{ type: "text" as const, text: "y".repeat(5_000) }] },
+    ];
+    const scaled = promptToTask(big, 1_000);
+    // Head+tail sum to the cap; the marker itself rides on top.
+    expect(scaled.length).toBeLessThanOrEqual(1_064);
+    expect(scaled).toContain("[...transcript truncated...]");
+
+    expect(taskCharsForContext(1_048_576)).toBe(1_048_576 * 3);
+    expect(taskCharsForContext(10_000_000)).toBe(MAX_TASK_CHARS_HARD_CAP);
+    expect(taskCharsForContext(undefined)).toBeUndefined();
+    expect(taskCharsForContext(0)).toBeUndefined();
   });
 
   it("bounds oversized parts and the whole task", () => {

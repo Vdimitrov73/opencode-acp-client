@@ -98,6 +98,21 @@ describe("provider plugin setup", () => {
     expect(requestEvent.headers[CWD_HEADER]).toBe(sessionDir);
     expect(requestEvent.headers["x-vibe-agent-agent"]).toBe("build");
 
+    const compactionHook = hooks.find((hook) => hook.name === "compaction");
+    expect(compactionHook?.options).toEqual({ providerID: PROVIDER_ID });
+    const compactionEvent: {
+      messages: Array<{ role: string; content: unknown }>;
+      result?: { summary: string };
+    } = {
+      messages: [
+        { role: "user", content: [{ type: "text", text: "Build the thing" }] },
+        { role: "user", content: [{ type: "text", text: "Ship it" }] },
+      ],
+    };
+    (compactionHook?.callback as (e: unknown) => void)(compactionEvent);
+    expect(compactionEvent.result?.summary).toContain("Objective:\nBuild the thing");
+    expect(compactionEvent.result?.summary).toContain("- Ship it");
+
     await cleanup();
     expect(disposed).toHaveBeenCalled();
     expect(process.listenerCount("exit")).toBe(listenersBefore);

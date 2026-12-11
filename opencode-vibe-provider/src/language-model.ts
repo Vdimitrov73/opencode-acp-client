@@ -58,6 +58,8 @@ export interface VibeModelDeps {
   readonly agentArgs?: readonly string[];
   /** Registers the agent with the plugin exit reap; returns its untrack closure. */
   readonly trackAgent?: (agent: VibeAgent) => () => void;
+  /** Flattened-task char cap for a model id (from its published context). */
+  readonly taskCharsForModel?: (modelId: string) => number | undefined;
 }
 
 export class VibeLanguageModel implements LanguageModelV3 {
@@ -218,9 +220,11 @@ export class VibeLanguageModel implements LanguageModelV3 {
           // against a stale catalogue, not a turn failure.
         }
       }
-      const result: PromptResult = await agent.runTask(promptToTask(options.prompt), {
-        ...(signal === undefined ? {} : { signal }),
-      });
+      const maxTaskChars = this.deps.taskCharsForModel?.(this.modelId);
+      const result: PromptResult = await agent.runTask(
+        promptToTask(options.prompt, maxTaskChars),
+        { ...(signal === undefined ? {} : { signal }) },
+      );
       return {
         text,
         finishReason: toFinishReason(result.stopReason),
