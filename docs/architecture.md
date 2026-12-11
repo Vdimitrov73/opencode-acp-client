@@ -54,12 +54,17 @@ The ACP core is consumed through one Ink-free facade, `src/vibe/index.ts`
 |---|---|---|
 | A. Standalone CLI / TUI | `src/cli/main.ts`, `src/app.ts` | process, ACP, session, state and permissions; Ink renders the store |
 | B. OpenCode plugin | `opencode-plugin/src/index.ts`, tool `delegate_to_mistral_vibe` | one subprocess plus one ACP session per tool call, a `ctx.permission.assert` bridge and `context.progress({ status })` |
+| C. OpenCode provider plugin | `opencode-vibe-provider/src/index.ts`, provider `vibe-agent` | throwaway discovery session (model/thinking choices), then one ephemeral subprocess plus ACP session per `LanguageModelV3` call with `setModel`/`setConfigOption` selection and a permission bridge; see `docs/vibe-provider.md` |
 
 `opencode-plugin/` is a separate private package (`opencode-vibe-delegate`) with
 its own `package.json`, `package-lock.json`, build and vitest suite; it depends
 on the root through `file:..`. The root package's dependencies, `bin` and CLI
 behaviour are unchanged. Operator documentation:
 `docs/opencode-plugin.md`; trust boundary: `docs/plugin-security.md`.
+`opencode-vibe-provider/` is a second separate private package
+(`opencode-vibe-provider`, provider id `vibe-agent`) with the same shape,
+consuming the facade for model discovery and per-call language-model
+execution; operator documentation: `docs/vibe-provider.md`.
 
 Import direction: the facade imports `core`, `logging`, `config`, `process`,
 `acp`, `session`, `state` and `permissions`, and nothing from `src/tui/` or

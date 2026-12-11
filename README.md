@@ -176,6 +176,13 @@ session's workspace, surfaces every Vibe permission through OpenCode's native
 prompt (one-time approval only) and returns a structured report whose status
 comes from the ACP prompt result, never from a process exit code.
 
+A second plugin package, `opencode-vibe-provider/`, goes further: it
+registers Vibe as a native OpenCode provider (`vibe-agent`) so every model
+alias `vibe-acp` advertises is selectable like any other OpenCode model
+(`vibe-agent/<alias>`, thinking levels as variants) with no delegation
+prompt needed. Discovery and calls follow the same permission bridge rules.
+Details and limits: [docs/vibe-provider.md](docs/vibe-provider.md).
+
 While a delegation runs, a **Vibe Live Activity** panel can show its progress in
 the OpenCode TUI: lifecycle status, current activity, plan, live assistant text,
 tools and capped diffs, informational permissions, usage and the final summary.

@@ -1,0 +1,114 @@
+/**
+ * OpenCode prompt -> one Vibe task text.
+ *
+ * A provider call carries the whole OpenCode conversation; Vibe runs its own
+ * session per call, so the conversation is rendered as a bounded transcript
+ * whose last user message is the current request. Reasoning parts are not
+ * forwarded (thought text stays out of prompts this package builds), file
+ * parts degrade to an attachment label (the facade sends text prompts only),
+ * and tool calls/results render as ordinary transcript lines.
+ */
+
+import type {
+  LanguageModelV3CallOptions,
+  LanguageModelV3Prompt,
+} from "@ai-sdk/provider";
+
+const MAX_PART_CHARS = 16_000;
+const MAX_TASK_CHARS = 240_000;
+
+const HEADER =
+  "You are Mistral Vibe running inside OpenCode. Continue the conversation " +
+  "below; the last user message is the current request. Filesystem, shell and " +
+  "other tools you use run through your own Vibe tool loop under OpenCode's " +
+  "approval prompts.\n\n";
+
+/** Renders a provider prompt as the single task text sent to Vibe. */
+export function promptToTask(prompt: LanguageModelV3Prompt): string {
+  const system: string[] = [];
+  const lines: string[] = [];
+  for (const message of prompt) {
+    if (message.role === "system") {
+      if (message.content.length > 0) system.push(message.content);
+      continue;
+    }
+    for (const part of message.content) {
+      const rendered = renderPart(message.role, part);
+      if (rendered !== null) lines.push(rendered);
+    }
+  }
+  const sections: string[] = [HEADER];
+  if (system.length > 0) {
+    sections.push(`System instructions:\n${truncate(system.join("\n\n"), MAX_PART_CHARS)}\n\n`);
+  }
+  sections.push(lines.join("\n"));
+  return capTotal(sections.join(""));
+}
+
+function renderPart(role: string, part: unknown): string | null {
+  if (typeof part !== "object" || part === null) return null;
+  const record = part as Record<string, unknown>;
+  switch (record["type"]) {
+    case "text": {
+      const text = typeof record["text"] === "string" ? record["text"] : "";
+      if (text.length === 0) return null;
+      return `${roleLabel(role)}: ${truncate(text, MAX_PART_CHARS)}`;
+    }
+    case "file": {
+      const mediaType =
+        typeof record["mediaType"] === "string" ? record["mediaType"] : "unknown";
+      return `${roleLabel(role)}: [attachment: ${mediaType}]`;
+    }
+    case "reasoning":
+      // Deliberately not forwarded: prior reasoning text is not prompt data.
+      return null;
+    case "tool-call": {
+      const name = typeof record["toolName"] === "string" ? record["toolName"] : "?";
+      return `${roleLabel(role)}: [tool call ${name}: ${boundedJson(record["input"])}]`;
+    }
+    case "tool-result": {
+      const name = typeof record["toolName"] === "string" ? record["toolName"] : "?";
+      return `[tool result ${name}: ${boundedJson(record["output"])}]`;
+    }
+    case "tool-approval-response":
+      return `${roleLabel(role)}: [tool approval response]`;
+    default:
+      return null;
+  }
+}
+
+function roleLabel(role: string): string {
+  return role === "user" ? "User" : role === "assistant" ? "Assistant" : "Tool";
+}
+
+function boundedJson(value: unknown): string {
+  try {
+    return truncate(JSON.stringify(value) ?? "null", MAX_PART_CHARS);
+  } catch {
+    return "[unserializable]";
+  }
+}
+
+function truncate(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const tail = Math.floor(maxChars / 3);
+  const head = maxChars - tail;
+  return `${text.slice(0, head)}\n[...truncated...]\n${text.slice(text.length - tail)}`;
+}
+
+function capTotal(text: string): string {
+  if (text.length <= MAX_TASK_CHARS) return text;
+  const tail = Math.floor(MAX_TASK_CHARS / 3);
+  const head = MAX_TASK_CHARS - tail;
+  return `${text.slice(0, head)}\n[...transcript truncated...]\n${text.slice(text.length - tail)}`;
+}
+
+/** The `thinking` variant OpenCode selected, from providerOptions["vibe-agent"]. */
+export function thinkingOf(
+  providerOptions: LanguageModelV3CallOptions["providerOptions"],
+): string | null {
+  const value = providerOptions?.["vibe-agent"];
+  if (typeof value !== "object" || value === null) return null;
+  const thinking = (value as Record<string, unknown>)["thinking"];
+  return typeof thinking === "string" && thinking.length > 0 ? thinking : null;
+}

@@ -1,0 +1,139 @@
+/**
+ * In-memory VibeAgent stub for unit tests. Records every facade call the
+ * provider makes and replays scripted text chunks through the captured
+ * onEvent handler during runTask.
+ */
+import type {
+  SessionHandle,
+  VibeAgent,
+  VibeCoreOptions,
+} from "opencode-acp-client/vibe";
+
+export interface StubConfig {
+  readonly version?: string;
+  readonly image?: boolean;
+  readonly models?: readonly string[];
+  /** Thinking choices advertised after selecting each model. */
+  readonly thinkingByModel?: Readonly<Record<string, readonly string[]>>;
+  readonly chunks?: readonly string[];
+  readonly stopReason?: string;
+  readonly failSetModelFor?: ReadonlySet<string>;
+  readonly failRunTask?: boolean;
+}
+
+export interface StubCalls {
+  readonly options: VibeCoreOptions[];
+  readonly setModel: string[];
+  readonly setConfigOption: Array<{ configId: string; value: string }>;
+  readonly prompts: string[];
+  disposed: number;
+}
+
+function modelOption(models: readonly string[], current: string) {
+  return {
+    id: "model",
+    name: "Model",
+    type: "select" as const,
+    value: current,
+    options: models.map((value) => ({ value, name: value })),
+  };
+}
+
+function thinkingOption(levels: readonly string[]) {
+  return {
+    id: "thinking",
+    name: "Thinking",
+    type: "select" as const,
+    value: levels[0] ?? "",
+    options: levels.map((value) => ({ value, name: value })),
+  };
+}
+
+export function makeStubCreateAgent(config: StubConfig = {}) {
+  const calls: StubCalls = {
+    options: [],
+    setModel: [],
+    setConfigOption: [],
+    prompts: [],
+    disposed: 0,
+  };
+  const models = config.models ?? ["fake-model-a", "fake-model-b"];
+  let active: SessionHandle | null = null;
+
+  const createAgent = async (options: VibeCoreOptions): Promise<VibeAgent> => {
+    calls.options.push(options);
+    const agent = {
+      ledger: {
+        agentInfo: { name: "fake-vibe", version: config.version ?? "3.2.2" },
+        raw: {
+          agentCapabilities: {
+            promptCapabilities: { image: config.image ?? false },
+          },
+        },
+      },
+      processManager: { killAllSync: () => 0 },
+      session: {
+        get active() {
+          return active;
+        },
+      },
+      createSession: async (): Promise<SessionHandle> => {
+        active = {
+          sessionId: "sess-stub",
+          cwd: options.projectDir,
+          createdAt: 0,
+          modes: null,
+          configOptions: [modelOption(models, models[0] ?? "")],
+          resumed: false,
+        } as SessionHandle;
+        return active;
+      },
+      setModel: async (model: string) => {
+        calls.setModel.push(model);
+        if (config.failSetModelFor?.has(model) === true) {
+          throw new Error(`unknown model '${model}'`);
+        }
+        const levels = config.thinkingByModel?.[model] ?? [];
+        active = {
+          ...(active as SessionHandle),
+          configOptions: [
+            modelOption(models, model),
+            ...(levels.length > 0 ? [thinkingOption(levels)] : []),
+          ],
+        } as SessionHandle;
+        return modelOption(models, model);
+      },
+      setConfigOption: async (configId: string, value: string) => {
+        calls.setConfigOption.push({ configId, value });
+        return { id: configId, name: configId, type: "select", value };
+      },
+      runTask: async (prompt: string) => {
+        calls.prompts.push(prompt);
+        if (config.failRunTask === true) {
+          throw new Error("agent exploded");
+        }
+        for (const [index, text] of (config.chunks ?? ["hello"]).entries()) {
+          options.onEvent?.({
+            sessionId: "sess-stub",
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text },
+              messageId: `msg-${index}`,
+            },
+          } as never);
+        }
+        return {
+          stopReason: config.stopReason ?? "end_turn",
+          durationMs: 1,
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      },
+      dispose: async () => {
+        calls.disposed += 1;
+      },
+    };
+    return agent as unknown as VibeAgent;
+  };
+
+  return { createAgent, calls };
+}

@@ -192,22 +192,32 @@ export class SessionManager {
     return handle;
   }
 
-  /**
-   * Selects the model for the active session via session/set_config_option
-   * (config id "model"). The alias is validated against the choices the agent
-   * advertised in session/new, and the returned config options must confirm
-   * the selection; any mismatch throws before a prompt is sent, so a bad
-   * alias never spends a model turn. Other config ids are not settable here.
-   */
+  /** Selects the `model` config option; see setConfigOption. */
   async setModel(model: string): Promise<ConfigOption> {
+    return this.setConfigOption("model", model);
+  }
+
+  /**
+   * Sets one advertised `select` config option for the active session via
+   * session/set_config_option. The value is validated against the choices the
+   * agent advertised in session/new, and the returned config options must
+   * confirm the selection; any mismatch throws before a prompt is sent, so a
+   * bad value never spends a model turn.
+   */
+  async setConfigOption(configId: string, value: string): Promise<ConfigOption> {
     if (
-      typeof model !== "string" ||
-      model.trim().length === 0 ||
-      model.length > MAX_MODEL_ALIAS_CHARS ||
-      /[\u0000-\u001f\u007f]/.test(model)
+      typeof configId !== "string" ||
+      configId.trim().length === 0 ||
+      configId.length > 100 ||
+      /[\u0000-\u001f\u007f]/.test(configId) ||
+      typeof value !== "string" ||
+      value.trim().length === 0 ||
+      value.length > MAX_MODEL_ALIAS_CHARS ||
+      /[\u0000-\u001f\u007f]/.test(value)
     ) {
       throw new SessionError(
-        `model alias must be a non-empty string of at most ${MAX_MODEL_ALIAS_CHARS} characters without control characters`,
+        `config selection requires a non-empty id and a non-empty value of at most ` +
+          `${MAX_MODEL_ALIAS_CHARS} characters, both without control characters`,
       );
     }
     const handle = this.activeSession;
@@ -220,22 +230,22 @@ export class SessionManager {
           "wait for it to settle or cancel it first",
       );
     }
-    const advertised = handle.configOptions?.find((option) => option.id === "model") ?? null;
+    const advertised = handle.configOptions?.find((option) => option.id === configId) ?? null;
     if (advertised === null || advertised.type !== "select") {
       throw new SessionError(
-        `agent does not advertise a selectable 'model' for session ${handle.sessionId}; ` +
-          `cannot select model '${model}'`,
+        `agent does not advertise a selectable '${configId}' for session ${handle.sessionId}; ` +
+          `cannot select ${configId} '${value}'`,
       );
     }
     const choices = advertised.options ?? [];
-    if (choices.length > 0 && !choices.some((choice) => choice.value === model)) {
+    if (choices.length > 0 && !choices.some((choice) => choice.value === value)) {
       const listed = choices
         .slice(0, 16)
         .map((choice) => choice.value)
         .join(", ");
       const extra = choices.length > 16 ? `, and ${choices.length - 16} more` : "";
       throw new SessionError(
-        `unknown model '${model}' for session ${handle.sessionId}; advertised models: ${listed}${extra}`,
+        `unknown ${configId} '${value}' for session ${handle.sessionId}; advertised values: ${listed}${extra}`,
       );
     }
 
@@ -243,23 +253,25 @@ export class SessionManager {
     try {
       response = await this.client.request<acp.SetSessionConfigOptionResponse>(
         acp.methods.agent.session.setConfigOption,
-        { sessionId: handle.sessionId, configId: "model", value: model },
+        { sessionId: handle.sessionId, configId, value },
       );
     } catch (error) {
       throw this.sessionFailure(error, "session/set_config_option");
     }
 
     const updated = mapConfigOptions(response?.configOptions);
-    const confirmed = updated?.find((option) => option.id === "model") ?? null;
-    if (confirmed === null || confirmed.value !== model) {
+    const confirmed = updated?.find((option) => option.id === configId) ?? null;
+    if (confirmed === null || confirmed.value !== value) {
       const current =
-        confirmed === null ? "no model option in the response" : `value '${String(confirmed.value)}'`;
+        confirmed === null
+          ? `no ${configId} option in the response`
+          : `value '${String(confirmed.value)}'`;
       throw new SessionError(
-        `agent did not confirm model selection '${model}' for session ${handle.sessionId} (${current})`,
+        `agent did not confirm ${configId} selection '${value}' for session ${handle.sessionId} (${current})`,
       );
     }
     this.activeSession = { ...handle, configOptions: updated };
-    this.logger?.info("model selected", { sessionId: handle.sessionId, model });
+    this.logger?.info("config option selected", { sessionId: handle.sessionId, configId, value });
     return confirmed;
   }
 

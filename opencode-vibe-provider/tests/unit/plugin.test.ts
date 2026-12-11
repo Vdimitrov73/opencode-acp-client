@@ -1,0 +1,123 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createProviderPlugin } from "../../src/index.js";
+import { CWD_HEADER, VibeLanguageModel } from "../../src/language-model.js";
+import { PROVIDER_ID } from "../../src/publish.js";
+
+const dirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function makeContext(sessionDir: string) {
+  const added: Array<{ info: Record<string, unknown>; models: Array<Record<string, unknown>> }> = [];
+  const disposed = vi.fn(async () => undefined);
+  const hooks: Array<{ name: string; callback: (event: never) => unknown; options: unknown }> = [];
+  const ctx = {
+    options: {},
+    provider: {
+      reload: vi.fn(async () => undefined),
+      transform: vi.fn(async (callback: (editor: unknown) => void) => {
+        callback({
+          add: (input: never) => added.push(input),
+          list: () => [],
+          get: () => undefined,
+          update: () => undefined,
+          remove: () => undefined,
+          models: { set: () => undefined, update: () => undefined, remove: () => undefined },
+        });
+        return { dispose: disposed };
+      }),
+    },
+    aisdk: {
+      hook: vi.fn(async (name: string, callback: never, options: unknown) => {
+        hooks.push({ name, callback, options });
+        return { dispose: disposed };
+      }),
+    },
+    session: {
+      hook: vi.fn(async (name: string, callback: never, options: unknown) => {
+        hooks.push({ name, callback, options });
+        return { dispose: disposed };
+      }),
+      get: vi.fn(async () => ({ location: { directory: sessionDir } })),
+    },
+    permission: { assert: vi.fn(async () => undefined) },
+  };
+  return { ctx, added, disposed, hooks };
+}
+
+describe("provider plugin setup", () => {
+  it("registers the provider, sdk factory and cwd-stamping session hook", async () => {
+    const sessionDir = mkdtempSync(join("/tmp/opencode", "provider-plugin-"));
+    dirs.push(sessionDir);
+    const { ctx, added, disposed, hooks } = makeContext(sessionDir);
+    const plugin = createProviderPlugin({
+      discover: async () => ({
+        kind: "ok",
+        image: true,
+        models: [{ id: "fake-model-a", thinking: ["low", "high"] }],
+      }),
+    });
+
+    const listenersBefore = process.listenerCount("exit");
+    const cleanup = await plugin.setup(ctx as never);
+    if (cleanup === undefined) throw new Error("setup must return a cleanup");
+
+    expect(ctx.provider.reload).toHaveBeenCalledTimes(1);
+    expect(added).toHaveLength(1);
+    expect(added[0]?.info["id"]).toBe(PROVIDER_ID);
+    expect(added[0]?.info["name"]).toBe("Vibe Agent");
+    const model = added[0]?.models[0] ?? {};
+    expect(model["name"]).toBe("fake-model-a");
+    expect((model["variants"] as unknown[]).length).toBe(2);
+    expect(model["capabilities"]).toMatchObject({ tools: true, input: ["text", "image"] });
+    expect(model["settings"]).toMatchObject({ thinking: "high" });
+
+    const sdkHook = hooks.find((hook) => hook.name === "sdk");
+    expect(sdkHook?.options).toEqual({ providerID: PROVIDER_ID });
+    const event: { package: string; sdk?: { languageModel: (id: string) => unknown } } = {
+      package: "opencode-vibe-provider",
+    };
+    await (sdkHook?.callback as (e: unknown) => unknown)(event);
+    const languageModel = event.sdk?.languageModel("fake-model-a");
+    expect(languageModel).toBeInstanceOf(VibeLanguageModel);
+    expect((languageModel as VibeLanguageModel).modelId).toBe("fake-model-a");
+
+    const sessionHook = hooks.find((hook) => hook.name === "model.request");
+    expect(sessionHook?.options).toEqual({ providerID: PROVIDER_ID });
+    const requestEvent = {
+      sessionID: "ses-1",
+      agent: "build",
+      kind: "primary",
+      headers: {} as Record<string, string>,
+    };
+    await (sessionHook?.callback as (e: unknown) => unknown)(requestEvent);
+    expect(requestEvent.headers[CWD_HEADER]).toBe(sessionDir);
+    expect(requestEvent.headers["x-vibe-agent-agent"]).toBe("build");
+
+    await cleanup();
+    expect(disposed).toHaveBeenCalled();
+    expect(process.listenerCount("exit")).toBe(listenersBefore);
+  });
+
+  it("publishes the placeholder model when discovery finds no runtime", async () => {
+    const { ctx, added } = makeContext("/tmp/opencode");
+    const plugin = createProviderPlugin({
+      discover: async () => ({
+        kind: "placeholder",
+        modelId: "vibe-not-installed",
+        text: "install it",
+      }),
+    });
+    const cleanup = await plugin.setup(ctx as never);
+    if (cleanup === undefined) throw new Error("setup must return a cleanup");
+
+    expect(added[0]?.models).toHaveLength(1);
+    expect(added[0]?.models[0]?.["name"]).toBe("Vibe Agent unavailable");
+
+    await cleanup();
+  });
+});

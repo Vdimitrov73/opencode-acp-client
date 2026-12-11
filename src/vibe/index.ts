@@ -139,6 +139,12 @@ export interface VibeAgent {
    */
   setModel(model: string): Promise<ConfigOption>;
   /**
+   * Sets any advertised `select` config option (e.g. "thinking") for the
+   * active session, with the same advertised-value validation and response
+   * confirmation as setModel. Call after createSession(), before runTask().
+   */
+  setConfigOption(configId: string, value: string): Promise<ConfigOption>;
+  /**
    * One task = one prompt. Aborting `opts.signal` cancels the turn
    * (session/cancel plus deny-all pending permissions) and the d18b70b
    * turn-closed gate drops the agent's trailing notifications.
@@ -327,6 +333,11 @@ export async function createVibeAgent(
   const setModel = async (model: string): Promise<ConfigOption> =>
     requireSession().setModel(model);
 
+  const setConfigOption = async (
+    configId: string,
+    value: string,
+  ): Promise<ConfigOption> => requireSession().setConfigOption(configId, value);
+
   const close = async (): Promise<void> => {
     if (session === null) return;
     await session.shutdown();
@@ -482,6 +493,7 @@ export async function createVibeAgent(
       processManager,
       createSession,
       setModel,
+      setConfigOption,
       runTask,
       cancel,
       close,

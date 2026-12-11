@@ -1,0 +1,151 @@
+import { describe, expect, it, vi } from "vitest";
+import type {
+  LanguageModelV3CallOptions,
+  LanguageModelV3StreamPart,
+} from "@ai-sdk/provider";
+import { VibeLanguageModel, CWD_HEADER } from "../../src/language-model.js";
+import { createSemaphore } from "../../src/semaphore.js";
+import { makeStubCreateAgent } from "../helpers/stub-agent.js";
+
+function callOptions(
+  overrides: Partial<LanguageModelV3CallOptions> = {},
+): LanguageModelV3CallOptions {
+  return {
+    prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+    ...overrides,
+  };
+}
+
+describe("VibeLanguageModel", () => {
+  it("doGenerate selects the model, applies thinking, and maps text and usage", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["Hel", "lo"] });
+    const model = new VibeLanguageModel("fake-model-b", {
+      semaphore: createSemaphore(1),
+      createAgent: stub.createAgent,
+    });
+
+    const result = await model.doGenerate(
+      callOptions({
+        headers: { [CWD_HEADER]: "/tmp/opencode-lm-cwd" },
+        providerOptions: { "vibe-agent": { thinking: "high" } },
+      }),
+    );
+
+    expect(result.content).toEqual([{ type: "text", text: "Hello" }]);
+    expect(result.finishReason).toEqual({ unified: "stop", raw: "end_turn" });
+    expect(result.usage.inputTokens.total).toBe(10);
+    expect(result.usage.outputTokens.total).toBe(5);
+    expect(stub.calls.options[0]?.projectDir).toBe("/tmp/opencode-lm-cwd");
+    expect(stub.calls.setModel).toEqual(["fake-model-b"]);
+    expect(stub.calls.setConfigOption).toEqual([{ configId: "thinking", value: "high" }]);
+    expect(stub.calls.prompts[0]).toContain("User: hi");
+    expect(stub.calls.disposed).toBe(1);
+  });
+
+  it("doStream emits stream-start, text parts and a finish part", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["a", "b"] });
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore: createSemaphore(1),
+      createAgent: stub.createAgent,
+    });
+
+    const { stream } = await model.doStream(callOptions());
+    const parts: LanguageModelV3StreamPart[] = [];
+    const reader = stream.getReader();
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      parts.push(next.value);
+    }
+
+    expect(parts.map((part) => part.type)).toEqual([
+      "stream-start",
+      "text-start",
+      "text-delta",
+      "text-delta",
+      "text-end",
+      "finish",
+    ]);
+    const finish = parts[parts.length - 1];
+    expect(finish?.type).toBe("finish");
+    if (finish?.type === "finish") {
+      expect(finish.finishReason.unified).toBe("stop");
+      expect(finish.usage.outputTokens.total).toBe(5);
+    }
+    expect(stub.calls.disposed).toBe(1);
+  });
+
+  it("placeholder models answer with the fix text and spawn nothing", async () => {
+    const stub = makeStubCreateAgent();
+    const model = new VibeLanguageModel("vibe-not-installed", {
+      semaphore: createSemaphore(1),
+      createAgent: stub.createAgent,
+    });
+
+    const generated = await model.doGenerate(callOptions());
+    expect(generated.content).toEqual([
+      { type: "text", text: expect.stringContaining("uv tool install mistral-vibe") },
+    ]);
+    expect(stub.calls.options).toEqual([]);
+  });
+
+  it("propagates a failed turn and releases the semaphore slot", async () => {
+    const failing = makeStubCreateAgent({ failRunTask: true });
+    const semaphore = createSemaphore(1);
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore,
+      createAgent: failing.createAgent,
+    });
+    await expect(model.doGenerate(callOptions())).rejects.toThrow(/agent exploded/);
+    expect(failing.calls.disposed).toBe(1);
+
+    const working = makeStubCreateAgent({ chunks: ["ok"] });
+    const recovered = new VibeLanguageModel("fake-model-a", {
+      semaphore,
+      createAgent: working.createAgent,
+    });
+    const result = await recovered.doGenerate(callOptions());
+    expect(result.content).toEqual([{ type: "text", text: "ok" }]);
+  });
+
+  it("relays mapped permissions through assert with save: [] and denies unmapped kinds", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const assert = vi.fn(async () => undefined);
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore: createSemaphore(1),
+      createAgent: stub.createAgent,
+      permission: { permission: { assert } },
+    });
+    await model.doGenerate(
+      callOptions({ headers: { "x-opencode-session-id": "ses-1" } }),
+    );
+
+    const handler = stub.calls.options[0]?.permissionHandler;
+    if (handler === undefined) throw new Error("permissionHandler was not wired");
+
+    const readRequest = {
+      id: "req-1",
+      sessionId: "sess-stub",
+      dangerous: false,
+      toolCall: { toolCallId: "tc-1", title: "Read a.txt", kind: "read", name: "read_file" },
+    } as never;
+    await expect(handler(readRequest)).resolves.toEqual({ kind: "allow_once" });
+    expect(assert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionID: "ses-1",
+        action: "read",
+        resources: ["Read a.txt"],
+        save: [],
+      }),
+    );
+
+    const unknownRequest = {
+      id: "req-2",
+      sessionId: "sess-stub",
+      dangerous: true,
+      toolCall: { toolCallId: "tc-2", title: "Fetch example.com", kind: "fetch", name: "web_fetch" },
+    } as never;
+    await expect(handler(unknownRequest)).resolves.toEqual({ kind: "deny" });
+    expect(assert).toHaveBeenCalledTimes(1);
+  });
+});

@@ -1,0 +1,315 @@
+/**
+ * `LanguageModelV3` backed by one ephemeral vibe-acp session per call:
+ * create the facade agent for the request's working directory, open a
+ * session, select this model (and the requested thinking variant), run the
+ * flattened prompt as one task, stream its text deltas back, then dispose.
+ *
+ * Vibe keeps its own agent loop and tools; OpenCode sees one text response
+ * per call plus permission asserts relayed through the bridge. Thought text
+ * is never forwarded. A placeholder model id (runtime unavailable) answers
+ * with the fix-it text and spawns nothing.
+ */
+
+import type {
+  LanguageModelV3,
+  LanguageModelV3CallOptions,
+  LanguageModelV3FinishReason,
+  LanguageModelV3StreamPart,
+  LanguageModelV3Usage,
+} from "@ai-sdk/provider";
+import {
+  createVibeAgent,
+  type PromptResult,
+  type SessionUpdateEvent,
+  type VibeAgent,
+  type VibeCoreOptions,
+} from "opencode-acp-client/vibe";
+import {
+  NOT_INSTALLED_MODEL,
+  NOT_INSTALLED_TEXT,
+  OUTDATED_MODEL,
+  OUTDATED_TEXT,
+} from "./discovery.js";
+import {
+  createPermissionBridge,
+  type PermissionAssertSource,
+} from "./permission-bridge.js";
+import { promptToTask, thinkingOf } from "./prompt.js";
+import { PROVIDER_ID } from "./publish.js";
+import type { Semaphore } from "./semaphore.js";
+
+/** Header the plugin's model.request hook stamps with the session directory. */
+export const CWD_HEADER = "x-vibe-agent-cwd";
+const AGENT_HEADER = "x-vibe-agent-agent";
+const SESSION_HEADER = "x-opencode-session-id";
+const TEXT_ID = "vibe-text";
+
+const PLACEHOLDER_TEXT: Readonly<Record<string, string>> = {
+  [NOT_INSTALLED_MODEL]: NOT_INSTALLED_TEXT,
+  [OUTDATED_MODEL]: OUTDATED_TEXT,
+};
+
+export interface VibeModelDeps {
+  readonly semaphore: Semaphore;
+  /** OpenCode permission surface; absent denies every mapped request. */
+  readonly permission?: PermissionAssertSource;
+  readonly createAgent?: (options: VibeCoreOptions) => Promise<VibeAgent>;
+  readonly executablePath?: string;
+  readonly agentArgs?: readonly string[];
+  /** Registers the agent with the plugin exit reap; returns its untrack closure. */
+  readonly trackAgent?: (agent: VibeAgent) => () => void;
+}
+
+export class VibeLanguageModel implements LanguageModelV3 {
+  readonly specificationVersion = "v3" as const;
+  readonly provider = PROVIDER_ID;
+  readonly supportedUrls: Record<string, RegExp[]> = {};
+  readonly modelId: string;
+  private readonly deps: VibeModelDeps;
+
+  constructor(modelId: string, deps: VibeModelDeps) {
+    this.modelId = modelId;
+    this.deps = deps;
+  }
+
+  async doGenerate(options: LanguageModelV3CallOptions) {
+    const placeholder = PLACEHOLDER_TEXT[this.modelId];
+    if (placeholder !== undefined) {
+      return {
+        content: [{ type: "text" as const, text: placeholder }],
+        finishReason: { unified: "stop" as const, raw: "stop" },
+        usage: emptyUsage(),
+        warnings: [],
+      };
+    }
+    const run = await this.execute(options, null, options.abortSignal);
+    return {
+      content: [{ type: "text" as const, text: run.text }],
+      finishReason: run.finishReason,
+      usage: run.usage,
+      warnings: [],
+    };
+  }
+
+  async doStream(options: LanguageModelV3CallOptions) {
+    const placeholder = PLACEHOLDER_TEXT[this.modelId];
+    if (placeholder !== undefined) {
+      return { stream: placeholderStream(placeholder) };
+    }
+    const abort = new AbortController();
+    const onExternalAbort = (): void => abort.abort();
+    options.abortSignal?.addEventListener("abort", onExternalAbort, { once: true });
+    let cancelled = false;
+    let textStarted = false;
+    let task: Promise<void> = Promise.resolve();
+    const stream = new ReadableStream<LanguageModelV3StreamPart>({
+      start: (controller) => {
+        const enqueue = (part: LanguageModelV3StreamPart): void => {
+          if (cancelled) return;
+          try {
+            controller.enqueue(part);
+          } catch {
+            // Reader went away mid-turn; the task itself is aborted via cancel.
+          }
+        };
+        enqueue({ type: "stream-start", warnings: [] });
+        task = this.execute(
+          options,
+          (delta) => {
+            if (!textStarted) {
+              textStarted = true;
+              enqueue({ type: "text-start", id: TEXT_ID });
+            }
+            enqueue({ type: "text-delta", id: TEXT_ID, delta });
+          },
+          abort.signal,
+        )
+          .then(({ finishReason, usage }) => {
+            if (textStarted) enqueue({ type: "text-end", id: TEXT_ID });
+            enqueue({ type: "finish", finishReason, usage });
+          })
+          .catch((error: unknown) => {
+            enqueue({ type: "error", error });
+            if (textStarted) enqueue({ type: "text-end", id: TEXT_ID });
+            enqueue({
+              type: "finish",
+              finishReason: { unified: "error", raw: "error" },
+              usage: emptyUsage(),
+            });
+          })
+          .finally(() => {
+            options.abortSignal?.removeEventListener("abort", onExternalAbort);
+            if (!cancelled) {
+              try {
+                controller.close();
+              } catch {
+                // Already closed by the reader.
+              }
+            }
+          });
+      },
+      cancel: () => {
+        cancelled = true;
+        abort.abort();
+        return task;
+      },
+    });
+    return { stream };
+  }
+
+  private async execute(
+    options: LanguageModelV3CallOptions,
+    onDelta: ((delta: string) => void) | null,
+    signal: AbortSignal | undefined,
+  ): Promise<{
+    readonly text: string;
+    readonly finishReason: LanguageModelV3FinishReason;
+    readonly usage: LanguageModelV3Usage;
+  }> {
+    const createAgent = this.deps.createAgent ?? createVibeAgent;
+    const headers = options.headers ?? {};
+    const cwd = headers[CWD_HEADER] ?? process.cwd();
+    const release = await this.deps.semaphore.acquire();
+    let agent: VibeAgent | null = null;
+    let untrack: (() => void) | null = null;
+    let text = "";
+    try {
+      if (signal?.aborted === true) {
+        throw signal.reason instanceof Error ? signal.reason : new Error("aborted");
+      }
+      const permissionHandler =
+        this.deps.permission === undefined
+          ? undefined
+          : createPermissionBridge({
+              assert: (input) => this.deps.permission?.permission.assert(input) ?? Promise.reject(new Error("permission surface unavailable")),
+              context: {
+                sessionID: headers[SESSION_HEADER] ?? "unknown",
+                ...(headers[AGENT_HEADER] === undefined
+                  ? {}
+                  : { agent: headers[AGENT_HEADER] }),
+              },
+              signal: signal ?? new AbortController().signal,
+            });
+      agent = await createAgent({
+        projectDir: cwd,
+        ...(permissionHandler === undefined ? {} : { permissionHandler }),
+        onEvent: (event: SessionUpdateEvent) => {
+          const delta = textDeltaOf(event);
+          if (delta !== null && delta.length > 0) {
+            text += delta;
+            onDelta?.(delta);
+          }
+        },
+        ...(this.deps.executablePath === undefined
+          ? {}
+          : { executablePath: this.deps.executablePath }),
+        ...(this.deps.agentArgs === undefined ? {} : { args: [...this.deps.agentArgs] }),
+      });
+      untrack = this.deps.trackAgent?.(agent) ?? null;
+      await agent.createSession();
+      await agent.setModel(this.modelId);
+      const thinking = thinkingOf(options.providerOptions);
+      if (thinking !== null) {
+        try {
+          await agent.setConfigOption("thinking", thinking);
+        } catch {
+          // An unadvertised level keeps the model's own default effort; the
+          // variant menu only offers advertised levels, so this is a guard
+          // against a stale catalogue, not a turn failure.
+        }
+      }
+      const result: PromptResult = await agent.runTask(promptToTask(options.prompt), {
+        ...(signal === undefined ? {} : { signal }),
+      });
+      return {
+        text,
+        finishReason: toFinishReason(result.stopReason),
+        usage: toUsage(result.usage),
+      };
+    } finally {
+      if (agent !== null) {
+        try {
+          await agent.dispose();
+        } catch {
+          // The facade teardown is bounded; nothing else can be done here.
+        }
+      }
+      untrack?.();
+      release();
+    }
+  }
+}
+
+export function toFinishReason(stopReason: string): LanguageModelV3FinishReason {
+  switch (stopReason) {
+    case "end_turn":
+      return { unified: "stop", raw: stopReason };
+    case "max_tokens":
+      return { unified: "length", raw: stopReason };
+    case "refusal":
+    case "cancelled":
+      return { unified: "error", raw: stopReason };
+    default:
+      return { unified: "other", raw: stopReason };
+  }
+}
+
+export function toUsage(usage: PromptResult["usage"]): LanguageModelV3Usage {
+  return {
+    inputTokens: {
+      total: usage?.inputTokens,
+      noCache: usage?.inputTokens,
+      cacheRead: undefined,
+      cacheWrite: undefined,
+    },
+    outputTokens: {
+      total: usage?.outputTokens,
+      text: usage?.outputTokens,
+      reasoning: undefined,
+    },
+    ...(usage === undefined
+      ? {}
+      : {
+          raw: {
+            inputTokens: usage.inputTokens,
+            outputTokens: usage.outputTokens,
+            totalTokens: usage.totalTokens,
+          },
+        }),
+  };
+}
+
+function emptyUsage(): LanguageModelV3Usage {
+  return {
+    inputTokens: { total: undefined, noCache: undefined, cacheRead: undefined, cacheWrite: undefined },
+    outputTokens: { total: undefined, text: undefined, reasoning: undefined },
+  };
+}
+
+function placeholderStream(text: string): ReadableStream<LanguageModelV3StreamPart> {
+  return new ReadableStream<LanguageModelV3StreamPart>({
+    start: (controller) => {
+      controller.enqueue({ type: "stream-start", warnings: [] });
+      controller.enqueue({ type: "text-start", id: TEXT_ID });
+      controller.enqueue({ type: "text-delta", id: TEXT_ID, delta: text });
+      controller.enqueue({ type: "text-end", id: TEXT_ID });
+      controller.enqueue({
+        type: "finish",
+        finishReason: { unified: "stop", raw: "stop" },
+        usage: emptyUsage(),
+      });
+      controller.close();
+    },
+  });
+}
+
+/** Text of an agent_message_chunk update; every other update yields null. */
+function textDeltaOf(event: SessionUpdateEvent): string | null {
+  const update = event.update as unknown as Record<string, unknown>;
+  if (update["sessionUpdate"] !== "agent_message_chunk") return null;
+  const content = update["content"] as Record<string, unknown> | null;
+  if (content === null || typeof content !== "object") return null;
+  return content["type"] === "text" && typeof content["text"] === "string"
+    ? content["text"]
+    : null;
+}
