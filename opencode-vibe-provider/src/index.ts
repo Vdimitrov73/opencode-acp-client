@@ -33,6 +33,7 @@ import {
   type VibeModelDeps,
 } from "./language-model.js";
 import { taskCharsForContext } from "./prompt.js";
+import { SessionRegistry } from "./sessions.js";
 import { buildCatalog, PACKAGE_NAME, PROVIDER_ID, PROVIDER_PACKAGE } from "./publish.js";
 import { createSemaphore } from "./semaphore.js";
 
@@ -79,23 +80,37 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
       // Filled by discovery below; read per call through the closure.
       const contextByModel = new Map<string, number>();
 
-      const modelDeps: VibeModelDeps = {
-        semaphore,
+      const permissionSource: NonNullable<VibeModelDeps["permission"]> = {
         permission: {
-          permission: {
-            assert: (input) =>
-              (ctx.permission.assert as (value: unknown) => Promise<void>)(input),
-          },
+          assert: (input) =>
+            (ctx.permission.assert as (value: unknown) => Promise<void>)(input),
         },
+      };
+      const trackAgent = (agent: VibeAgent): (() => void) => {
+        liveManagers.add(agent.processManager);
+        return () => {
+          liveManagers.delete(agent.processManager);
+        };
+      };
+      // Persistent per-OpenCode-session Vibe sessions (Tier 2); the language
+      // model falls back to ephemeral calls when no session id is present.
+      const sessions = new SessionRegistry({
         ...(createAgent === undefined ? {} : { createAgent }),
         ...(options.binary === undefined ? {} : { executablePath: options.binary }),
         ...(options.args === undefined ? {} : { agentArgs: options.args }),
-        trackAgent: (agent) => {
-          liveManagers.add(agent.processManager);
-          return () => {
-            liveManagers.delete(agent.processManager);
-          };
-        },
+        permission: permissionSource,
+        trackAgent,
+        ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
+      });
+
+      const modelDeps: VibeModelDeps = {
+        semaphore,
+        permission: permissionSource,
+        sessions,
+        ...(createAgent === undefined ? {} : { createAgent }),
+        ...(options.binary === undefined ? {} : { executablePath: options.binary }),
+        ...(options.args === undefined ? {} : { agentArgs: options.args }),
+        trackAgent,
         taskCharsForModel: (modelId) =>
           taskCharsForContext(contextByModel.get(modelId)),
       };
@@ -140,10 +155,16 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         { providerID: PROVIDER_ID },
       );
       // Host compaction is answered deterministically from the request (no
-      // model call, nothing stored here); see src/compaction.ts.
+      // model call); the registry also observes what the checkpoint covered
+      // so the next turn can mirror it into the persistent Vibe session.
       const compactionRegistration = await ctx.session.hook(
         "compaction",
         (event) => {
+          try {
+            sessions.observeCompaction(String(event.sessionID), event.messages);
+          } catch {
+            // Observation is best effort; the summary below still answers.
+          }
           try {
             event.result = { summary: compactSummary(event.messages) };
           } catch {
@@ -153,11 +174,29 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         { providerID: PROVIDER_ID },
       );
 
+      // Deleted OpenCode sessions retire their Vibe session immediately.
+      let stopped = false;
+      void (async () => {
+        try {
+          for await (const event of ctx.event.subscribe({ types: ["session.deleted"] })) {
+            if (stopped) break;
+            const id = deletedSessionID(event);
+            if (id !== null) {
+              void sessions.disposeSession(id).catch(() => undefined);
+            }
+          }
+        } catch {
+          // Event stream unavailable: idle retirement still bounds sessions.
+        }
+      })();
+
       return async () => {
+        stopped = true;
         await compactionRegistration.dispose();
         await sessionRegistration.dispose();
         await sdkRegistration.dispose();
         await providerRegistration.dispose();
+        await sessions.disposeAll();
         detachGuard();
       };
     },
@@ -171,7 +210,26 @@ interface ProviderOptions {
   readonly args?: readonly string[];
   /** Runtime floor override; null disables the check. Absent = default floor. */
   readonly minVersion?: string | null;
+  /** Idle retirement for persistent sessions, in ms; absent = registry default. */
+  readonly idleTimeoutMs?: number;
   readonly concurrency: number;
+}
+
+/** Session id of a session.deleted event payload, wherever the host puts it. */
+function deletedSessionID(event: unknown): string | null {
+  if (typeof event !== "object" || event === null) return null;
+  const record = event as Record<string, unknown>;
+  const candidates = [
+    record["sessionID"],
+    record["sessionId"],
+    (record["properties"] as Record<string, unknown> | null)?.["sessionID"],
+    (record["properties"] as Record<string, unknown> | null)?.["sessionId"],
+    (record["data"] as Record<string, unknown> | null)?.["sessionID"],
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === "string" && candidate.length > 0) return candidate;
+  }
+  return null;
 }
 
 function readOptions(raw: unknown): ProviderOptions {
@@ -181,6 +239,7 @@ function readOptions(raw: unknown): ProviderOptions {
   const args = record["args"];
   const concurrency = record["concurrency"];
   const minVersion = record["minVersion"];
+  const idleMinutes = record["idleTimeoutMinutes"];
   return {
     ...(typeof binary === "string" && isAbsolute(binary) && isExistingFile(binary)
       ? { binary }
@@ -189,6 +248,11 @@ function readOptions(raw: unknown): ProviderOptions {
       ? { args: [...args] }
       : {}),
     ...(minVersion === null || typeof minVersion === "string" ? { minVersion } : {}),
+    ...(idleMinutes === false || idleMinutes === 0
+      ? { idleTimeoutMs: 0 }
+      : typeof idleMinutes === "number" && Number.isFinite(idleMinutes) && idleMinutes > 0
+        ? { idleTimeoutMs: Math.floor(idleMinutes * 60_000) }
+        : {}),
     concurrency:
       typeof concurrency === "number" && Number.isInteger(concurrency) && concurrency >= 1
         ? concurrency

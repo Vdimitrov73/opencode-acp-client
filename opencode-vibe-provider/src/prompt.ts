@@ -13,6 +13,7 @@ import type {
   LanguageModelV3CallOptions,
   LanguageModelV3Prompt,
 } from "@ai-sdk/provider";
+import type { SessionUpdateEvent } from "opencode-acp-client/vibe";
 
 const MAX_PART_CHARS = 16_000;
 /** Default flattened-task cap when the model's context is unknown. */
@@ -122,6 +123,17 @@ function capTotal(text: string, maxTaskChars: number): string {
   const tail = Math.floor(maxTaskChars / 3);
   const head = maxTaskChars - tail;
   return `${text.slice(0, head)}\n[...transcript truncated...]\n${text.slice(text.length - tail)}`;
+}
+
+/** Text of an agent_message_chunk update; every other update yields null. */
+export function agentTextDelta(event: SessionUpdateEvent): string | null {
+  const update = event.update as unknown as Record<string, unknown>;
+  if (update["sessionUpdate"] !== "agent_message_chunk") return null;
+  const content = update["content"] as Record<string, unknown> | null;
+  if (content === null || typeof content !== "object") return null;
+  return content["type"] === "text" && typeof content["text"] === "string"
+    ? content["text"]
+    : null;
 }
 
 /** The `thinking` variant OpenCode selected, from providerOptions["vibe-agent"]. */

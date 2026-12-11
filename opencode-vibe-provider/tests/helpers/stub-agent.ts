@@ -19,6 +19,7 @@ export interface StubConfig {
   readonly stopReason?: string;
   readonly failSetModelFor?: ReadonlySet<string>;
   readonly failRunTask?: boolean;
+  readonly failLoad?: boolean;
 }
 
 export interface StubCalls {
@@ -26,6 +27,8 @@ export interface StubCalls {
   readonly setModel: string[];
   readonly setConfigOption: Array<{ configId: string; value: string }>;
   readonly prompts: string[];
+  readonly loads: string[];
+  creates: number;
   disposed: number;
 }
 
@@ -55,12 +58,15 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
     setModel: [],
     setConfigOption: [],
     prompts: [],
+    loads: [],
+    creates: 0,
     disposed: 0,
   };
   const models = config.models ?? ["fake-model-a", "fake-model-b"];
   let active: SessionHandle | null = null;
 
   const createAgent = async (options: VibeCoreOptions): Promise<VibeAgent> => {
+    calls.creates += 1;
     calls.options.push(options);
     const agent = {
       ledger: {
@@ -74,6 +80,21 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
       processManager: { killAllSync: () => 0 },
       session: {
         get active() {
+          return active;
+        },
+        load: async (sessionId: string) => {
+          calls.loads.push(sessionId);
+          if (config.failLoad === true) {
+            throw new Error(`Session not found: ${sessionId}`);
+          }
+          active = {
+            sessionId,
+            cwd: options.projectDir,
+            createdAt: 0,
+            modes: null,
+            configOptions: [modelOption(models, models[0] ?? "")],
+            resumed: true,
+          } as SessionHandle;
           return active;
         },
       },

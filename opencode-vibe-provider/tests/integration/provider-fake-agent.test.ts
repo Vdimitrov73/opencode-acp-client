@@ -5,7 +5,7 @@
  * process manager, with no network and no model.
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -14,6 +14,7 @@ import { discoverModels } from "../../src/discovery.js";
 import { VibeLanguageModel } from "../../src/language-model.js";
 import { buildCatalog } from "../../src/publish.js";
 import { createSemaphore } from "../../src/semaphore.js";
+import { SessionRegistry } from "../../src/sessions.js";
 
 const FAKE_AGENT = fileURLToPath(
   new URL("../../../tests/fake-agent/fake-agent.mjs", import.meta.url),
@@ -31,6 +32,17 @@ function project(): string {
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
+
+function readJsonl(path: string): Array<Record<string, unknown>> {
+  try {
+    return readFileSync(path, "utf8")
+      .split("\n")
+      .filter((line) => line.trim().length > 0)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+  } catch {
+    return [];
+  }
+}
 
 function fakeAgentProcesses(): Promise<number> {
   return new Promise((resolve) => {
@@ -123,5 +135,59 @@ describe("vibe provider against the fake agent", () => {
     expect(text.length).toBeGreaterThan(0);
     expect(result.finishReason.unified).toBe("stop");
     expect(dirname(FAKE_AGENT)).toContain("fake-agent");
+  });
+
+  it("reuses one Vibe session across same-session provider calls", async () => {
+    const dir = project();
+    const eventsPath = join(dir, ".events.jsonl");
+    const logPath = join(dir, ".requests.jsonl");
+    const before = await fakeAgentProcesses();
+    const registry = new SessionRegistry({
+      executablePath: process.execPath,
+      agentArgs: [...AGENT_ARGS],
+      env: {
+        FAKE_AGENT_EVENTS: eventsPath,
+        FAKE_AGENT_LOG: logPath,
+        FAKE_AGENT_LOG_RESET: "1",
+      },
+    });
+    const model = new VibeLanguageModel("fake-model-b", {
+      semaphore: createSemaphore(2),
+      sessions: registry,
+    });
+    const headers = {
+      "x-opencode-session-id": "ses-persist-1",
+      "x-vibe-agent-cwd": dir,
+    };
+
+    try {
+      const first = await model.doGenerate({
+        prompt: [{ role: "user", content: [{ type: "text", text: "first message" }] }],
+        headers,
+      });
+      expect(first.content[0]?.type).toBe("text");
+
+      const second = await model.doGenerate({
+        prompt: [
+          { role: "user", content: [{ type: "text", text: "first message" }] },
+          {
+            role: "assistant",
+            content: [{ type: "text", text: "first reply" }],
+          },
+          { role: "user", content: [{ type: "text", text: "second message" }] },
+        ],
+        headers,
+      });
+      expect(second.content[0]?.type).toBe("text");
+    } finally {
+      await registry.disposeAll();
+    }
+
+    const events = readJsonl(eventsPath);
+    expect(events.filter((event) => event["event"] === "session_new")).toHaveLength(1);
+    const methods = readJsonl(logPath).map((entry) => entry["method"]);
+    expect(methods.filter((method) => method === "session/prompt")).toHaveLength(2);
+    expect(methods.filter((method) => method === "session/set_config_option")).toHaveLength(1);
+    expect(await fakeAgentProcesses()).toBeLessThanOrEqual(before);
   });
 });

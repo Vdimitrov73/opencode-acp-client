@@ -94,8 +94,9 @@ orchestrating model:
   it. Details: `docs/vibe-live-activity.md`.
 - `opencode-vibe-provider/` registers provider `vibe-agent`: discovery at
   activation (session/new + set_config_option only, never a prompt), one
-  ephemeral facade session per model call. Limits (no session persistence,
-  no host-tools bridge) are in `docs/vibe-provider.md`.
+  persistent facade session per OpenCode session with incremental delivery
+  and `/compact` mirroring of host checkpoints. Limits (no host-tools
+  bridge) are in `docs/vibe-provider.md`.
 - Never send a model prompt from a test, script or automation. The headless
   check is `bash docs/opencode-plugin-verify.sh`; the only live prompt path is
   the manual, warned e2e test in `docs/opencode-plugin.md`.

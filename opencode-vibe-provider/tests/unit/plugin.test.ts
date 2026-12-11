@@ -45,6 +45,11 @@ function makeContext(sessionDir: string) {
       get: vi.fn(async () => ({ location: { directory: sessionDir } })),
     },
     permission: { assert: vi.fn(async () => undefined) },
+    event: {
+      subscribe: vi.fn(async function* () {
+        // No events in unit tests.
+      }),
+    },
   };
   return { ctx, added, disposed, hooks };
 }

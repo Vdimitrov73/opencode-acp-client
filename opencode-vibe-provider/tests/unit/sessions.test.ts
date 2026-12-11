@@ -1,0 +1,226 @@
+import { afterEach, describe, expect, it } from "vitest";
+import type { LanguageModelV3Prompt } from "@ai-sdk/provider";
+import { VibeLanguageModel, CWD_HEADER } from "../../src/language-model.js";
+import { createSemaphore } from "../../src/semaphore.js";
+import {
+  SessionRegistry,
+  hashText,
+  planDelivery,
+  type SessionRunInput,
+} from "../../src/sessions.js";
+import { makeStubCreateAgent } from "../helpers/stub-agent.js";
+
+function userPrompt(...texts: string[]): LanguageModelV3Prompt {
+  return texts.map((text) => ({
+    role: "user" as const,
+    content: [{ type: "text" as const, text }],
+  }));
+}
+
+const registries: SessionRegistry[] = [];
+
+function makeRegistry(stub: ReturnType<typeof makeStubCreateAgent>, idleTimeoutMs = 0) {
+  const registry = new SessionRegistry({
+    createAgent: stub.createAgent,
+    idleTimeoutMs,
+  });
+  registries.push(registry);
+  return registry;
+}
+
+afterEach(async () => {
+  for (const registry of registries.splice(0)) await registry.disposeAll();
+});
+
+function runInput(
+  sessionID: string,
+  texts: string[],
+  overrides: Partial<SessionRunInput> = {},
+): SessionRunInput {
+  return {
+    sessionID,
+    cwd: "/tmp/opencode-sessions",
+    modelId: "fake-model-a",
+    prompt: userPrompt(...texts),
+    ...overrides,
+  };
+}
+
+describe("planDelivery", () => {
+  it("seeds on first contact and delivers incrementally afterwards", () => {
+    const first = planDelivery({ deliveredHashes: [], behind: [] }, ["hello"]);
+    expect(first.seed).toBe(true);
+    expect(first.newDeliveredHashes).toEqual([hashText("hello")]);
+
+    const second = planDelivery(
+      { deliveredHashes: [hashText("hello")], behind: [] },
+      ["hello", "world"],
+    );
+    expect(second).toMatchObject({ seed: false, texts: ["world"] });
+
+    const unchanged = planDelivery(
+      { deliveredHashes: [hashText("hello")], behind: [] },
+      ["hello"],
+    );
+    expect(unchanged.texts).toEqual([]);
+  });
+
+  it("restarts with a seed when history diverges mid-way", () => {
+    const plan = planDelivery(
+      { deliveredHashes: [hashText("a"), hashText("b")], behind: [] },
+      ["a", "edited"],
+    );
+    expect(plan).toMatchObject({ seed: true, restart: true });
+  });
+
+  it("delivers behind + post-checkpoint texts and mirrors once per checkpoint", () => {
+    const checkpoint = "<conversation-checkpoint>\n<summary>S</summary>";
+    const state = {
+      deliveredHashes: [hashText("a")],
+      behind: ["swallowed"],
+      mirroredHash: undefined,
+    };
+    const plan = planDelivery(state, [checkpoint, "next"]);
+    expect(plan.texts).toEqual(["swallowed", "next"]);
+    expect(plan.mirrorHash).toBe(hashText(checkpoint));
+    expect(plan.newDeliveredHashes).toEqual([hashText(checkpoint), hashText("next")]);
+
+    const again = planDelivery({ ...state, mirroredHash: hashText(checkpoint) }, [
+      checkpoint,
+      "next",
+    ]);
+    expect(again.mirrorHash).toBeUndefined();
+  });
+
+  it("seeds and restarts on an unplaced checkpoint", () => {
+    const plan = planDelivery(
+      { deliveredHashes: [hashText("a")], behind: [], unplaced: true },
+      ["a", "b"],
+    );
+    expect(plan).toMatchObject({ seed: true, restart: true });
+  });
+});
+
+describe("SessionRegistry", () => {
+  it("seeds once, then delivers only new user messages on the same agent", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const registry = makeRegistry(stub);
+
+    await registry.run(runInput("ses-1", ["first"]));
+    expect(stub.calls.creates).toBe(1);
+    expect(stub.calls.prompts[0]).toContain("User: first");
+
+    await registry.run(runInput("ses-1", ["first", "second"]));
+    expect(stub.calls.creates).toBe(1);
+    expect(stub.calls.prompts).toHaveLength(2);
+    expect(stub.calls.prompts[1]).toBe("second");
+    expect(stub.calls.setModel).toEqual(["fake-model-a"]);
+  });
+
+  it("applies a model change mid-session via setModel", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const registry = makeRegistry(stub);
+
+    await registry.run(runInput("ses-1", ["first"]));
+    await registry.run(runInput("ses-1", ["first", "second"], { modelId: "fake-model-b" }));
+
+    expect(stub.calls.setModel).toEqual(["fake-model-a", "fake-model-b"]);
+    expect(stub.calls.creates).toBe(1);
+  });
+
+  it("mirrors /compact once after a host checkpoint, delivering swallowed messages first", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const registry = makeRegistry(stub);
+    const checkpoint = "<conversation-checkpoint>\n<summary>sum</summary>";
+
+    await registry.run(runInput("ses-1", ["first"]));
+    registry.observeCompaction("ses-1", [
+      { role: "user", content: [{ type: "text", text: "first" }] },
+      { role: "user", content: [{ type: "text", text: "swallowed" }] },
+    ]);
+    await registry.run(runInput("ses-1", [checkpoint, "next"]));
+
+    expect(stub.calls.prompts[1]).toBe("/compact");
+    expect(stub.calls.prompts[2]).toContain("swallowed");
+    expect(stub.calls.prompts[2]).toContain("next");
+
+    await registry.run(runInput("ses-1", [checkpoint, "next", "more"]));
+    expect(stub.calls.prompts.filter((prompt) => prompt === "/compact")).toHaveLength(1);
+    expect(stub.calls.creates).toBe(1);
+  });
+
+  it("retires idle sessions and resumes them with session/load", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const registry = makeRegistry(stub, 30);
+
+    await registry.run(runInput("ses-1", ["first"]));
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    expect(stub.calls.disposed).toBe(1);
+
+    await registry.run(runInput("ses-1", ["first", "second"]));
+    expect(stub.calls.creates).toBe(2);
+    expect(stub.calls.loads).toEqual(["sess-stub"]);
+    expect(stub.calls.prompts[1]).toBe("second");
+  });
+
+  it("re-seeds when the retired Vibe session cannot be loaded", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"], failLoad: true });
+    const registry = makeRegistry(stub, 30);
+
+    await registry.run(runInput("ses-1", ["first"]));
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    await registry.run(runInput("ses-1", ["first", "second"]));
+
+    expect(stub.calls.creates).toBe(2);
+    expect(stub.calls.loads).toEqual(["sess-stub"]);
+    expect(stub.calls.prompts[1]).toContain("User: first");
+    expect(stub.calls.prompts[1]).toContain("User: second");
+  });
+
+  it("poisons the entry after a failed turn so the next turn re-seeds fresh", async () => {
+    const stub = makeStubCreateAgent({ failRunTask: true });
+    const registry = makeRegistry(stub);
+
+    await expect(registry.run(runInput("ses-1", ["first"]))).rejects.toThrow(/agent exploded/);
+    await expect(registry.run(runInput("ses-1", ["first"]))).rejects.toThrow(/agent exploded/);
+    expect(stub.calls.creates).toBe(2);
+  });
+
+  it("different OpenCode sessions never share a Vibe session", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const registry = makeRegistry(stub);
+
+    await registry.run(runInput("ses-1", ["first"]));
+    await registry.run(runInput("ses-2", ["first"]));
+
+    expect(stub.calls.creates).toBe(2);
+  });
+});
+
+describe("VibeLanguageModel with persistent sessions", () => {
+  it("routes same-session calls onto one reused Vibe agent", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const registry = makeRegistry(stub);
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore: createSemaphore(2),
+      createAgent: stub.createAgent,
+      sessions: registry,
+    });
+    const headers = {
+      "x-opencode-session-id": "ses-lm-1",
+      [CWD_HEADER]: "/tmp/opencode-sessions",
+    };
+
+    await model.doGenerate({
+      prompt: userPrompt("first"),
+      headers,
+    });
+    await model.doGenerate({
+      prompt: userPrompt("first", "second"),
+      headers,
+    });
+
+    expect(stub.calls.creates).toBe(1);
+    expect(stub.calls.prompts[1]).toBe("second");
+  });
+});

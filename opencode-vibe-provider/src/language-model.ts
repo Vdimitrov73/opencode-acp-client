@@ -34,8 +34,9 @@ import {
   createPermissionBridge,
   type PermissionAssertSource,
 } from "./permission-bridge.js";
-import { promptToTask, thinkingOf } from "./prompt.js";
+import { agentTextDelta, promptToTask, thinkingOf } from "./prompt.js";
 import { PROVIDER_ID } from "./publish.js";
+import type { SessionRegistry } from "./sessions.js";
 import type { Semaphore } from "./semaphore.js";
 
 /** Header the plugin's model.request hook stamps with the session directory. */
@@ -60,6 +61,14 @@ export interface VibeModelDeps {
   readonly trackAgent?: (agent: VibeAgent) => () => void;
   /** Flattened-task char cap for a model id (from its published context). */
   readonly taskCharsForModel?: (modelId: string) => number | undefined;
+  /**
+   * Persistent-session registry (Tier 2): when present and the request
+   * carries an OpenCode session id, turns run on the reused Vibe session
+   * with incremental delivery instead of an ephemeral flattened prompt.
+   */
+  readonly sessions?: SessionRegistry;
+  /** Env overrides forwarded to the facade child (tests). */
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 export class VibeLanguageModel implements LanguageModelV3 {
@@ -179,6 +188,27 @@ export class VibeLanguageModel implements LanguageModelV3 {
       if (signal?.aborted === true) {
         throw signal.reason instanceof Error ? signal.reason : new Error("aborted");
       }
+      const sessionID = headers[SESSION_HEADER];
+      if (this.deps.sessions !== undefined && sessionID !== undefined) {
+        const res = await this.deps.sessions.run({
+          sessionID,
+          cwd,
+          modelId: this.modelId,
+          thinking: thinkingOf(options.providerOptions),
+          prompt: options.prompt,
+          ...(signal === undefined ? {} : { signal }),
+          ...(headers[AGENT_HEADER] === undefined
+            ? {}
+            : { agentName: headers[AGENT_HEADER] }),
+          ...(onDelta === null ? {} : { onDelta }),
+          maxTaskChars: this.deps.taskCharsForModel?.(this.modelId),
+        });
+        return {
+          text: res.text,
+          finishReason: toFinishReason(res.stopReason),
+          usage: toUsage(res.usage),
+        };
+      }
       const permissionHandler =
         this.deps.permission === undefined
           ? undefined
@@ -196,12 +226,13 @@ export class VibeLanguageModel implements LanguageModelV3 {
         projectDir: cwd,
         ...(permissionHandler === undefined ? {} : { permissionHandler }),
         onEvent: (event: SessionUpdateEvent) => {
-          const delta = textDeltaOf(event);
+          const delta = agentTextDelta(event);
           if (delta !== null && delta.length > 0) {
             text += delta;
             onDelta?.(delta);
           }
         },
+        ...(this.deps.env === undefined ? {} : { env: this.deps.env }),
         ...(this.deps.executablePath === undefined
           ? {}
           : { executablePath: this.deps.executablePath }),
@@ -305,15 +336,4 @@ function placeholderStream(text: string): ReadableStream<LanguageModelV3StreamPa
       controller.close();
     },
   });
-}
-
-/** Text of an agent_message_chunk update; every other update yields null. */
-function textDeltaOf(event: SessionUpdateEvent): string | null {
-  const update = event.update as unknown as Record<string, unknown>;
-  if (update["sessionUpdate"] !== "agent_message_chunk") return null;
-  const content = update["content"] as Record<string, unknown> | null;
-  if (content === null || typeof content !== "object") return null;
-  return content["type"] === "text" && typeof content["text"] === "string"
-    ? content["text"]
-    : null;
 }

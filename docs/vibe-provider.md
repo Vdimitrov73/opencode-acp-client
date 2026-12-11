@@ -14,11 +14,12 @@ The mechanism follows the public reference package
 `opencode-vibe-agent` (PVLPM): discovery from a throwaway vibe-acp session,
 models published through the provider editor, and an AI SDK `LanguageModelV3`
 backed by the ACP runtime. This implementation is deliberately narrower: no
-persistent per-session child, no host-tools bridge, no title/compaction
-hooks. Each model call spawns one ephemeral `vibe-acp` through the shared
-facade (`opencode-acp-client/vibe`), opens a session, selects the model (and
-variant) with `session/set_config_option`, sends the flattened OpenCode
-conversation as one task, and streams the reply text back. Vibe keeps its own
+host-tools bridge and no title hook. Each OpenCode session gets one
+persistent `vibe-acp` through the shared facade (`opencode-acp-client/vibe`)
+— seeded once with the flattened conversation, then fed only new user
+messages — with the model (and variant) selected via
+`session/set_config_option`; requests without a session id fall back to one
+ephemeral session per call. Vibe keeps its own
 agent loop and tools; OpenCode keeps sessions, permissions UI and accounting.
 
 ## Install (executed by the user)
@@ -44,6 +45,7 @@ Options (all optional):
 | `binary` | Absolute path to the `vibe-acp` executable (must exist; otherwise ignored and the facade discovery chain is used). |
 | `args` | Extra argv for `vibe-acp` (list of strings). |
 | `minVersion` | Runtime floor for the outdated placeholder (default `3.2.0`); `null` disables the check. |
+| `idleTimeoutMinutes` | Minutes before an idle persistent session's Vibe child is retired (resume reopens it); `false`/`0` never retires; default 15. |
 | `concurrency` | Parallel model calls (one subprocess each); default 2, invalid values fall back to 2. |
 
 ## Discovery
@@ -74,24 +76,43 @@ either streams the install/upgrade command as the reply and spawns nothing.
 1. The `model.request` hook stamps the OpenCode session's directory on the
    request headers; the language model runs the call there (falling back to
    the server cwd when the session lookup fails).
-2. The conversation is flattened to one task text (system block first, then
-   user/assistant/tool transcript; reasoning parts are not forwarded, file
-   parts degrade to `[attachment: <media type>]` labels).
-3. One ephemeral facade agent: session, `setModel`, optional
-   `setConfigOption("thinking", <variant>)`, one prompt turn. Thought chunks
-   are dropped; text chunks stream as `text-delta` parts; usage and the stop
-   reason map to the AI SDK finish/usage shapes.
-4. Vibe permission requests are relayed through the same bridge rules as the
+2. **Persistent sessions (Tier 2):** when the request carries an OpenCode
+   session id, the call runs on that session's reused Vibe session
+   (`src/sessions.ts`). The first turn seeds it with the flattened
+   conversation (system block first, then user/assistant/tool transcript;
+   reasoning parts are not forwarded, file parts degrade to
+   `[attachment: <media type>]` labels); later turns deliver only
+   undelivered user messages, tracked by count + per-message hash.
+   `setModel`/`setConfigOption("thinking", …)` are applied only when they
+   change. Idle sessions retire after `idleTimeoutMinutes` (default 15) to
+   a tombstone and resume via `session/load`; a failed resume re-seeds. A
+   turn that throws after its prompt was sent poisons the entry (next turn
+   re-seeds instead of risking a replay). Requests without a session id
+   fall back to the pre-Tier-2 ephemeral path: one throwaway session per
+   call with the full flattened prompt.
+3. **Compaction mirroring:** the deterministic compaction hook also records
+   what the checkpoint covered. The next turn whose request opens with
+   OpenCode's `<conversation-checkpoint>` first asks Vibe to `/compact`
+   once per checkpoint (best-effort), then delivers the swallowed messages
+   followed by the post-checkpoint ones — so Vibe's native compaction
+   (your `auto_compact_threshold`) does the heavy lifting inside the
+   session, and the published 1M context is real, not a flattening cap.
+4. Thought chunks are dropped; text chunks stream as `text-delta` parts;
+   usage and the stop reason map to the AI SDK finish/usage shapes. Vibe
+   permission requests are relayed through the same bridge rules as the
    delegate plugin: mapped kinds (`read`, `edit` family, `execute`) assert
    through OpenCode with `save: []` and one-time-only answers; anything else
-   is denied without asking.
+   is denied without asking. Deleted OpenCode sessions dispose their Vibe
+   session immediately.
 
 ## Limitations (vs. the reference provider)
 
-- **No session persistence:** each call is a fresh Vibe session with the
-  conversation re-sent as text. Vibe-side history, compaction and caching do
-  not carry over; multi-turn coherence is whatever the transcript plus
-  Vibe's own context files give it.
+- **Sessions are persistent per OpenCode session, with a seed ceiling:**
+  steady-state turns deliver only new user messages, but a first turn (or a
+  re-seed after retirement/resume failure) flattens the whole conversation
+  under the context-scaled cap above; a history larger than that cap seeds
+  truncated. Assistant/tool turns are not re-delivered incrementally —
+  Vibe already has its own replies in its session history.
 - **No host-tools bridge:** OpenCode's own tools (including `subagent`,
   plugin tools and MCP tools served by OpenCode) are not callable by the
   Vibe model; it uses Vibe's native tools only.
@@ -105,8 +126,9 @@ either streams the install/upgrade command as the reply and spawns nothing.
   still run as ordinary prompts. The flattened-task cap scales with each
   model's published context (≈3 chars/token, hard-capped), so formal
   OpenCode compaction — not silent truncation — bounds long sessions.
-- Cold start per call: every model call pays one `vibe-acp` spawn and
-  handshake before its first token.
+- Cold start per session (and per resume): a session's first turn pays one
+  `vibe-acp` spawn and handshake; later turns on the persistent child do
+  not. Ephemeral fallback calls pay it every call.
 
 ## Trust boundary
 
