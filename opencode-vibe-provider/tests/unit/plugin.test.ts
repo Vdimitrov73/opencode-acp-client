@@ -60,6 +60,11 @@ describe("provider plugin setup", () => {
     dirs.push(sessionDir);
     const { ctx, added, disposed, hooks } = makeContext(sessionDir);
     const plugin = createProviderPlugin({
+      // Phase 2 state files stay in the test temp dir, never the real config.
+      settingsPath: join(sessionDir, "vibe-agent.json"),
+      catalogCachePath: join(sessionDir, "catalog.json"),
+      sessionStorePath: join(sessionDir, "sessions.json"),
+      attachmentDir: join(sessionDir, "attachments"),
       discover: async () => ({
         kind: "ok",
         image: true,
@@ -102,6 +107,20 @@ describe("provider plugin setup", () => {
     await (sessionHook?.callback as (e: unknown) => unknown)(requestEvent);
     expect(requestEvent.headers[CWD_HEADER]).toBe(sessionDir);
     expect(requestEvent.headers["x-vibe-agent-agent"]).toBe("build");
+    // Phase 1 R9: the serving generation is stamped for router resolution.
+    expect(typeof requestEvent.headers["x-vibe-agent-generation"]).toBe("string");
+
+    const titleHook = hooks.find((hook) => hook.name === "title");
+    expect(titleHook?.options).toEqual({ providerID: PROVIDER_ID });
+    const titleEvent = {
+      sessionID: "ses-title",
+      messages: [
+        { role: "user", content: [{ type: "text", text: "Fix the parser" }] },
+      ],
+      result: undefined as string | undefined,
+    };
+    (titleHook?.callback as (e: unknown) => void)(titleEvent);
+    expect(titleEvent.result).toBe("Fix the parser");
 
     const compactionHook = hooks.find((hook) => hook.name === "compaction");
     expect(compactionHook?.options).toEqual({ providerID: PROVIDER_ID });
@@ -126,6 +145,10 @@ describe("provider plugin setup", () => {
   it("publishes the placeholder model when discovery finds no runtime", async () => {
     const { ctx, added } = makeContext("/tmp/opencode");
     const plugin = createProviderPlugin({
+      settingsPath: join("/tmp/opencode", "vibe-agent-test-missing.json"),
+      catalogCachePath: join("/tmp/opencode", "vibe-agent-test-catalog.json"),
+      sessionStorePath: join("/tmp/opencode", "vibe-agent-test-sessions.json"),
+      attachmentDir: join("/tmp/opencode", "vibe-agent-test-attachments"),
       discover: async () => ({
         kind: "placeholder",
         modelId: "vibe-not-installed",

@@ -38,6 +38,7 @@ import { PermissionManager, pickAutoAllowOption } from "../permissions/index.js"
 import { ProcessManager, type ManagedProcessHandle } from "../process/index.js";
 import {
   SessionManager,
+  type PromptBlock,
   type PromptResult,
   type SessionHandle,
 } from "../session/index.js";
@@ -46,7 +47,12 @@ import { ActivityEmitter, type ActivityEvent } from "./activity.js";
 
 export type { PendingPermission } from "../core/permissions.js";
 export type { CapabilityLedger, DisconnectEvent, SessionUpdateEvent } from "../acp/index.js";
-export type { PromptResult, SessionHandle, WorkspaceTrust } from "../session/index.js";
+export type {
+  PromptBlock,
+  PromptResult,
+  SessionHandle,
+  WorkspaceTrust,
+} from "../session/index.js";
 export { MAX_MODEL_ALIAS_CHARS } from "../session/index.js";
 export type { ConfigOption, ConfigOptionChoice } from "../core/types.js";
 export type { Unsubscribe } from "../core/types.js";
@@ -158,7 +164,7 @@ export interface VibeAgent {
    * turn-closed gate drops the agent's trailing notifications.
    */
   runTask(
-    prompt: string,
+    prompt: string | readonly PromptBlock[],
     opts?: { readonly signal?: AbortSignal },
   ): Promise<PromptResult>;
   /** session/cancel + cancelAllPending("session-cancel"). */
@@ -308,7 +314,7 @@ export async function createVibeAgent(
   };
 
   const runTask = async (
-    prompt: string,
+    prompt: string | readonly PromptBlock[],
     opts: { readonly signal?: AbortSignal } = {},
   ): Promise<PromptResult> => {
     const signal = opts.signal;
@@ -321,7 +327,9 @@ export async function createVibeAgent(
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      const result = await active.prompt(prompt);
+      const result = await active.promptContent(
+        typeof prompt === "string" ? [{ type: "text", text: prompt }] : prompt,
+      );
       activity?.settleCompleted(result.stopReason);
       return result;
     } catch (error) {

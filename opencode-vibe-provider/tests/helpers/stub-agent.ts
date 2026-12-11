@@ -34,6 +34,15 @@ export interface StubConfig {
   readonly eventsOnRun?: readonly Record<string, unknown>[];
   /** `_meta.thinking_levels` advertised per model choice (R8). */
   readonly thinkingLevelsByModel?: Readonly<Record<string, readonly string[]>>;
+  /** First N runTask calls refuse with the stale-turn message. */
+  readonly failStaleTimes?: number;
+  /** Every runTask refuses pre-admission (-32602). */
+  readonly failPreAdmission?: boolean;
+  /** user_message_chunk texts replayed by session/load. */
+  readonly replayUserTexts?: readonly string[];
+  /** Billing fixtures (R12); defaults are a ready chat account at 10%. */
+  readonly identity?: unknown;
+  readonly account?: unknown;
 }
 
 export interface StubCalls {
@@ -41,6 +50,7 @@ export interface StubCalls {
   readonly setModel: string[];
   readonly setConfigOption: Array<{ configId: string; value: string }>;
   readonly prompts: string[];
+  readonly promptBlocks: unknown[][];
   readonly loads: string[];
   creates: number;
   disposed: number;
@@ -88,12 +98,14 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
     setModel: [],
     setConfigOption: [],
     prompts: [],
+    promptBlocks: [],
     loads: [],
     creates: 0,
     disposed: 0,
   };
   const models = config.models ?? ["fake-model-a", "fake-model-b"];
   let active: SessionHandle | null = null;
+  let runAttempts = 0;
 
   const createAgent = async (options: VibeCoreOptions): Promise<VibeAgent> => {
     calls.creates += 1;
@@ -108,6 +120,27 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
         },
       },
       processManager: { killAllSync: () => 0 },
+      client: {
+        request: async (method: string) => {
+          if (method === "_identity/read") {
+            return config.identity ?? { id: "acct-stub" };
+          }
+          if (method === "_account/read") {
+            return (
+              config.account ?? {
+                status: "ready",
+                plan: { kind: "chat", title: "Pro" },
+                budget: {
+                  usagePercentage: 10,
+                  resetAt: "2099-01-01T00:00:00.000Z",
+                  paygEnabled: false,
+                },
+              }
+            );
+          }
+          throw new Error(`unexpected method ${method}`);
+        },
+      },
       session: {
         get active() {
           return active;
@@ -116,6 +149,16 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
           calls.loads.push(sessionId);
           if (config.failLoad === true) {
             throw new Error(`Session not found: ${sessionId}`);
+          }
+          for (const [index, text] of (config.replayUserTexts ?? []).entries()) {
+            options.onEvent?.({
+              sessionId,
+              update: {
+                sessionUpdate: "user_message_chunk",
+                content: { type: "text", text },
+                messageId: `replay-${index}`,
+              },
+            } as never);
           }
           active = {
             sessionId,
@@ -169,8 +212,22 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
         }
         return { id: configId, name: configId, type: "select", value };
       },
-      runTask: async (prompt: string) => {
-        calls.prompts.push(prompt);
+      runTask: async (prompt: string | readonly unknown[]) => {
+        const blocks = typeof prompt === "string" ? [{ type: "text", text: prompt }] : [...prompt];
+        calls.promptBlocks.push(blocks);
+        const firstText = blocks.find(
+          (block): block is { type: "text"; text: string } =>
+            typeof block === "object" && block !== null && (block as { type?: unknown }).type === "text",
+        );
+        calls.prompts.push(firstText?.text ?? "");
+        if (config.failPreAdmission === true) {
+          throw Object.assign(new Error("invalid params"), { code: -32602 });
+        }
+        if (runAttempts < (config.failStaleTimes ?? 0)) {
+          runAttempts += 1;
+          throw new Error("A turn is already running for this session");
+        }
+        runAttempts += 1;
         if (config.failRunTask === true) {
           throw new Error("agent exploded");
         }

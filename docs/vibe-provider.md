@@ -130,9 +130,15 @@ either streams the install/upgrade command as the reply and spawns nothing.
 - **No host-tools bridge:** OpenCode's own tools (including `subagent`,
   plugin tools and MCP tools served by OpenCode) are not callable by the
   Vibe model; it uses Vibe's native tools only.
-- **No image input:** models publish text input only (plus image when the
-  runtime advertises image prompt capability, in which case attachments
-  still degrade to labels because the facade prompt is text-only).
+- **Image input is capability-gated (Phase 2).** When the runtime
+  advertises `promptCapabilities.image` and the model is not
+  catalogue-marked text-only, delivered messages carry real ACP image
+  blocks (accepted types only, <=10 MiB decoded each, <=8 per prompt;
+  anything else stays an `[attachment: ...]` label, marked not-sent for
+  unsupported image types). Payloads are stored content-addressed in
+  `vibe-agent-attachments/` (config dir) and referenced by hash in session
+  rows; a missing/corrupt payload refuses the turn rather than sending a
+  degraded prompt. Ephemeral calls forward the same way.
 - **Compaction is host-side and deterministic.** OpenCode's `compaction`
   hook is answered from the request itself (objective + carried previous
   summary + latest asks; adapted from PVLPM/opencode-vibe-agent, see the
@@ -160,14 +166,45 @@ either streams the install/upgrade command as the reply and spawns nothing.
   plugin options they are refused with a warning naming the file, so a
   cloned project cannot relax them. `thinking`/`thinkingByModel` set the
   published default variant (unadvertised levels fall back to the model's
-  strongest, with a warning); `allowPayg`/`hostTools`/`containment` are
-  decoded and reserved for Phases 2-3 and have no effect yet.
+  strongest, with a warning); `allowPayg` gates PAYG draw (Phase 2,
+  default false - see Trust boundary); `hostTools`/`containment` are
+  decoded and reserved for Phase 3 and have no effect yet.
+- **Durable sessions (Phase 2).** Delivery lineage (canonical prompt
+  fingerprints = SHA-256 over rendered text + ordered image identities),
+  journal counts, inflight markers, usage baselines, spend and titles
+  persist in `vibe-agent-sessions.json` (config dir, capped 50 rows) -
+  ids/counts/hashes/references only, never message text. An inflight
+  marker is written before dispatch; pre-admission refusals unmark,
+  stale-turn refusals cancel-and-resend under bounded backoff, and any
+  other interrupted turn must be proven against a `session/load` replay
+  (count + tail) before anything is sent again. Behind-checkpoint texts
+  remain memory-only: a restart between compaction and its turn re-seeds.
+- **Allowance gate (Phase 2, see Trust boundary).** Before the first
+  prompt of a session (and after model changes) the provider reads
+  `_identity/read` + `_account/read` and fails closed unless the account
+  is ready, on the subscription chat plan (not managed Team), with a
+  Vibe-scoped/absent key and a decodable budget whose PAYG flag is a
+  literal boolean. At >=100% spent with `allowPayg` not enabled in
+  `vibe-agent.json` (the default), turns refuse before dispatch; with it
+  enabled they run and a once-per-period notice fires. Vibe's own
+  allowance-exhausted error is translated to dashboard/reset guidance.
+- **Elicitation is surface-gated (Phase 2).** When the host exposes
+  `ctx.session.form`, Vibe's `ask_user_question` renders in OpenCode's own
+  question dock (30-minute bound, password-format fields refused, URL
+  elicitation refused). Hosts without the form domain simply never
+  advertise the capability; everything else is unaffected.
 
 ## Trust boundary
 
 The plugin adds no credential handling: it never reads Vibe credentials
-(the facade's discovery and child-env allowlist apply). The one exception
-to "never reads the Vibe home" is model metadata: the catalogue cache and
+(the facade's discovery and child-env allowlist apply). Two narrow,
+documented exceptions: (1) model metadata (below); (2) the Phase 2
+allowance gate (D2): `src/billing.ts` alone may call the read-only ACP
+extension methods `_identity/read` and `_account/read` for minimum
+necessary account/subscription/budget/PAYG metadata - the raw answers are
+never logged, persisted or forwarded (only the derived balance is held in
+memory), and `npm run audit:mandate` restricts those literals to that one
+file across all scanned plugin sources. For (1): the catalogue cache and
 the `[[models]]` fields of the managed-config cache/local `config.toml` are
 read for context limits, vision flags and name/alias pairs only — no other
 keys are parsed and nothing from those files is logged. Children advertise

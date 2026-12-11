@@ -35,10 +35,15 @@ import {
   VibeLanguageModel,
   type VibeModelDeps,
 } from "./language-model.js";
+import { AttachmentStore, attachmentDirOf } from "./attachments.js";
+import { accountReaders } from "./billing.js";
+import { handleElicitation, type FormSurface } from "./forms.js";
+import { opencodeConfigOf } from "./instructions.js";
 import { outputLimitsFor } from "./limits.js";
 import { Notifier } from "./notify.js";
 import { taskCharsForContext } from "./prompt.js";
 import { createProviderRpcHandlers, PROVIDER_RPC } from "./rpc.js";
+import { FileSessionStore, sessionStorePath } from "./store.js";
 import {
   catalogCachePath,
   readSettingsFile,
@@ -79,6 +84,10 @@ export interface ProviderPluginDeps {
   readonly catalogCachePath?: string;
   /** Clock for cache TTL decisions (tests). */
   readonly now?: () => number;
+  /** Session-row store file override (tests). */
+  readonly sessionStorePath?: string;
+  /** Attachment store directory override (tests). */
+  readonly attachmentDir?: string;
 }
 
 function createReapTarget(live: Set<AgentProcessManager>): AgentProcessManager {
@@ -128,8 +137,10 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         }
       };
       notifier.setSink((level, message) => emitRpc("notice", { level, message }));
-      // Filled by discovery below; read per call through the closure.
+      // Filled by discovery below; read per call through the closures.
       const contextByModel = new Map<string, number>();
+      const visionByModel = new Map<string, boolean>();
+      const configDir = opencodeConfigOf(process.env);
 
       const permissionSource: NonNullable<VibeModelDeps["permission"]> = {
         permission: {
@@ -143,6 +154,16 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
           liveManagers.delete(agent.processManager);
         };
       };
+      // Elicitation surface (R14): the host's own session.form domain.
+      // Using the plugin ctx means the surface is this host process by
+      // construction; when the domain is absent the capability is simply
+      // never advertised and everything else is unaffected.
+      const formSurface = formSurfaceOf(ctx);
+      const elicitation = formSurface
+        ? (request: unknown, ectx: { sessionID: string; signal: AbortSignal }) =>
+            handleElicitation(formSurface, request, ectx)
+        : undefined;
+
       // Persistent per-OpenCode-session Vibe sessions (Tier 2); the language
       // model falls back to ephemeral calls when no session id is present.
       const sessionsHolder: { current?: SessionRegistry } = {};
@@ -154,6 +175,17 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         trackAgent,
         getPrice: (modelId) => prices.get(modelId),
         onCost: (sessionID, usd) => emitRpc("cost", { sessionID, usd }),
+        store: new FileSessionStore(
+          deps.sessionStorePath ?? sessionStorePath(configDir),
+        ),
+        attachments: new AttachmentStore(
+          deps.attachmentDir ?? attachmentDirOf(configDir),
+        ),
+        visionForModel: (modelId) => visionByModel.get(modelId),
+        ...accountReaders(),
+        allowPayg: options.allowPayg ?? false,
+        onNotice: (level, message) => notifier.notice(level, message),
+        ...(elicitation === undefined ? {} : { elicitation }),
         // A later Vibe title replaces the host title only while the host
         // still shows a title this plugin owns; a user rename wins forever.
         onVibeTitle: async (sessionID, title) => {
@@ -187,6 +219,11 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         semaphore,
         permission: permissionSource,
         sessions,
+        visionForModel: (modelId) => visionByModel.get(modelId),
+        attachments: new AttachmentStore(
+          deps.attachmentDir ?? attachmentDirOf(configDir),
+        ),
+        ...(elicitation === undefined ? {} : { elicitation }),
         ...(createAgent === undefined ? {} : { createAgent }),
         ...(options.binary === undefined ? {} : { executablePath: options.binary }),
         ...(options.args === undefined ? {} : { agentArgs: options.args }),
@@ -208,6 +245,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
       if (discovery.kind === "ok") {
         for (const model of discovery.models) {
           if (model.context !== undefined) contextByModel.set(model.id, model.context);
+          if (model.vision !== undefined) visionByModel.set(model.id, model.vision);
         }
         // thinkingByModel entries naming models this catalogue does not
         // carry are reported once and otherwise inert.
@@ -384,6 +422,82 @@ function deletedSessionID(event: unknown): string | null {
     if (typeof candidate === "string" && candidate.length > 0) return candidate;
   }
   return null;
+}
+
+/**
+ * The host form surface from `ctx.session.form`, or undefined when the
+ * host build does not expose it (capability then stays unadvertised).
+ * All host calls are narrowed defensively: shapes are the installed
+ * plugin client's promise wrappers, cast through unknown.
+ */
+function formSurfaceOf(ctx: {
+  readonly session: { readonly form?: unknown };
+  readonly event: { subscribe(input: unknown): AsyncIterable<unknown> };
+}): FormSurface | undefined {
+  const domain = ctx.session.form as
+    | {
+        create?: (input: unknown) => Promise<unknown>;
+        get?: (input: unknown) => Promise<unknown>;
+        cancel?: (input: unknown) => Promise<unknown>;
+      }
+    | undefined;
+  if (
+    domain === undefined ||
+    typeof domain.create !== "function" ||
+    typeof domain.get !== "function" ||
+    typeof domain.cancel !== "function"
+  ) {
+    return undefined;
+  }
+  const create = domain.create;
+  const get = domain.get;
+  const cancel = domain.cancel;
+  return {
+    create: async (input) => {
+      const out = (await create(input)) as { readonly id?: unknown } | null;
+      if (typeof out?.id !== "string" || out.id.length === 0) {
+        throw new Error("form create returned no id");
+      }
+      return { id: out.id };
+    },
+    get: async (sessionID, formID) => {
+      const detail = (await get({ sessionID, formID })) as
+        | { readonly state?: { readonly status?: unknown; readonly answer?: unknown } }
+        | null;
+      const state = detail?.state;
+      if (state === undefined) return undefined;
+      if (state.status === "answered") {
+        const answer =
+          typeof state.answer === "object" && state.answer !== null
+            ? (state.answer as Record<string, unknown>)
+            : {};
+        return { state: { status: "answered", answer } };
+      }
+      if (state.status === "cancelled") return { state: { status: "cancelled" } };
+      return { state: { status: "pending" } };
+    },
+    cancel: async (sessionID, formID) => {
+      await cancel({ sessionID, formID });
+    },
+    subscribe: async (listener) => {
+      let stopped = false;
+      void (async () => {
+        try {
+          for await (const event of ctx.event.subscribe({
+            types: ["form.replied", "form.cancelled"],
+          })) {
+            if (stopped) break;
+            listener(event);
+          }
+        } catch {
+          // Stream unavailable: the waiter's poll re-reads still settle it.
+        }
+      })();
+      return () => {
+        stopped = true;
+      };
+    },
+  };
 }
 
 async function resolveSessionCwd(

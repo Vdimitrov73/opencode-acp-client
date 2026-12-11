@@ -34,9 +34,15 @@ import {
   createPermissionBridge,
   type PermissionAssertSource,
 } from "./permission-bridge.js";
+import { MAX_IMAGES_PER_PROMPT, type AttachmentStore } from "./attachments.js";
 import { resolveInstructionSources } from "./instructions.js";
 import { GENERATION_HEADER, resolveGeneration } from "./router.js";
-import { promptToTask, thinkingOf, thinkingOptionId } from "./prompt.js";
+import {
+  extractUserMessages,
+  promptToTask,
+  thinkingOf,
+  thinkingOptionId,
+} from "./prompt.js";
 import { TurnConverter } from "./stream.js";
 import { UsageTracker } from "./usage.js";
 import { PROVIDER_ID } from "./publish.js";
@@ -71,6 +77,15 @@ export interface VibeModelDeps {
    * with incremental delivery instead of an ephemeral flattened prompt.
    */
   readonly sessions?: SessionRegistry;
+  /** Content-addressed image store for ephemeral calls (R13). */
+  readonly attachments?: AttachmentStore;
+  /** Catalogue vision per model id; false forbids image blocks. */
+  readonly visionForModel?: (modelId: string) => boolean | undefined;
+  /** ACP form elicitation handler (R14), when the host surface is proven. */
+  readonly elicitation?: (
+    request: unknown,
+    ctx: { readonly sessionID: string; readonly signal: AbortSignal },
+  ) => Promise<unknown>;
   /** Env overrides forwarded to the facade child (tests). */
   readonly env?: Readonly<Record<string, string | undefined>>;
 }
@@ -234,7 +249,21 @@ export class VibeLanguageModel implements LanguageModelV3 {
         projectDir: cwd,
         // No client fs/terminal in plugin mode: Vibe keeps its native tools,
         // so every operation is an ACP permission request OpenCode decides.
-        handlers: { fs: false, terminal: false },
+        // Elicitation is advertised only when the handler is wired (the
+        // host form surface was proven at plugin activation).
+        handlers: {
+          fs: false,
+          terminal: false,
+          ...(this.deps.elicitation === undefined
+            ? {}
+            : {
+                elicitationCreate: (request: unknown) =>
+                  this.deps.elicitation?.(request, {
+                    sessionID: headers[SESSION_HEADER] ?? "unknown",
+                    signal: signal ?? new AbortController().signal,
+                  }) as never,
+              }),
+        },
         ...(permissionHandler === undefined ? {} : { permissionHandler }),
         onEvent: (event: SessionUpdateEvent) => {
           tracker.observe(event);
@@ -263,10 +292,42 @@ export class VibeLanguageModel implements LanguageModelV3 {
       const maxTaskChars = this.deps.taskCharsForModel?.(this.modelId);
       const sources = resolveInstructionSources(cwd, handle.workspaceTrust);
       tracker.beginTurn();
-      const result: PromptResult = await agent.runTask(
-        promptToTask(options.prompt, maxTaskChars, sources),
-        { ...(signal === undefined ? {} : { signal }) },
-      );
+      const text = promptToTask(options.prompt, maxTaskChars, sources);
+      const runtimeImage =
+        (agent.ledger.raw as { agentCapabilities?: { promptCapabilities?: { image?: unknown } } })
+          .agentCapabilities?.promptCapabilities?.image === true;
+      const blocks: import("opencode-acp-client/vibe").PromptBlock[] = [
+        { type: "text", text },
+      ];
+      if (
+        runtimeImage &&
+        this.deps.visionForModel?.(this.modelId) !== false &&
+        this.deps.attachments !== undefined
+      ) {
+        const store = this.deps.attachments;
+        let forwarded = 0;
+        for (const message of extractUserMessages(options.prompt)) {
+          for (const image of message.images) {
+            if (forwarded >= MAX_IMAGES_PER_PROMPT) break;
+            const ref = store.put(image.bytes, image.mediaType);
+            const bytes = store.get(ref);
+            if (bytes === null) {
+              throw new Error(
+                `vibe-agent: stored image attachment ${ref.sha256.slice(0, 12)} is missing or corrupted; refusing to send.`,
+              );
+            }
+            blocks.push({
+              type: "image",
+              data: bytes.toString("base64"),
+              mimeType: ref.mediaType,
+            });
+            forwarded += 1;
+          }
+        }
+      }
+      const result: PromptResult = await agent.runTask(blocks, {
+        ...(signal === undefined ? {} : { signal }),
+      });
       for (const part of converter.finishParts()) onPart?.(part);
       return {
         text: converter.text,

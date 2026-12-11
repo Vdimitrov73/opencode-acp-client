@@ -581,29 +581,29 @@ Status vocabulary: Not Started / In Progress / Implemented / Verified / Deferred
 - Tests: unit settings.test.ts (missing/malformed/unknown/per-key/thinkingByModel-whole/file-only/binary cases). Pass. Provider loading integration still passes (default missing file path).
 - Outstanding: key list finalized for Phase 1; Phase 2/3 keys reserved as above.
 
-### R11 Persistence/inflight/replay - Status: Not Started
-- Notes: keystone; schema freeze waits on R13 decision.
-- Files changed: - 
-- Tests: - 
-- Outstanding: `ctx.storage` adapter shape in tests (fake storage fixture).
+### R11 Persistence/inflight/replay - Status: Verified (Phase 2, uncommitted working tree at time of writing)
+- Notes: Integrated with R13 (schema frozen WITH image refs, v1). Decision: config-dir file store (vibe-agent-sessions.json via store.ts FileSessionStore, atomic tmp+rename, capped 50 rows), NOT ctx.storage - the host Effect storage shape is unverified from the promise plugin ctx; recorded deviation, adapter interface (SessionStore) allows a later swap. Row = ids/counts/hashes/refs/baseline/spend/titles/inflight/stale only, never message text; behind-checkpoint texts stay memory-only (restart re-seeds). Inflight written pre-dispatch (persist failure = refuse, nothing sent); acceptance modeled by settle; pre-admission (-32600/-32601/-32602 + stale + allowance) unmarks; stale-turn cancels once and resends identical blocks at 250ms-4s backoff with recovering-update drop; other post-dispatch failures keep the marker, retire the child, and the next turn confirms against session/load replay (count + tail match) or refuses stale forever (positive-only). Restart resume proven by two-registry test; proven-recovery and unproven-refusal tests included.
+- Files changed: opencode-vibe-provider/src/store.ts (new), sessions.ts (rewrite: rows/inflight/recovery/confirm/persist), index.ts (FileSessionStore wiring), tests/helpers/stub-agent.ts (failure modes + replay + promptBlocks).
+- Tests: unit persistence.test.ts (restart resume, replay-proven recovery, unproven refusal), sessions.test.ts stale-resend/pre-admission/unverified cases. Pass.
+- Outstanding: behind texts not persisted by design; ctx.storage migration is a possible future adapter swap, not scheduled.
 
-### R12 Billing gate - Status: Not Started (Blocked on D2)
-- Notes: - 
-- Files changed: - 
-- Tests: - 
-- Outstanding: D2 mandate amendment wording; D3 dependency surface.
+### R12 Billing gate - Status: Verified (Phase 2, uncommitted working tree at time of writing). D2 RESOLVED by explicit user approved design.
+- Notes: Mandate amended in AGENTS.md (sole exception clause) and scripts/audit-mandate.mjs (scan dirs extended to both plugin src trees; _identity/read, _account/read, paygEnabled, usagePercentage literals permitted ONLY in opencode-vibe-provider/src/billing.ts - verified catching a deliberate index.ts placement, then clean at 153 files). Gate: identity+account read before first prompt and after model change; fail-closed branches per PVLPM decideAllowance; derived Balance held in memory only (never logged/persisted/forwarded - raw answers are consumed and dropped in billing.ts). allowPayg: settings-file only, DEFAULT FALSE per approved design (deviation from PVLPM account-follow, recorded): at >=100% unset/false refuses pre-dispatch (reset-day passed => one re-read first), true runs and notices once per period via followAccount. -31001-style allowance sentence treated as pre-admission (unmark) and translated to dashboard/reset guidance (user-visible outcome matches PVLPM; marker semantics differ intentionally because the refusal precedes execution).
+- Files changed: opencode-vibe-provider/src/billing.ts (new), sessions.ts (allowanceGate/followAccount/translation), index.ts (accountReaders wiring, allowPayg), AGENTS.md, scripts/audit-mandate.mjs, docs/vibe-provider.md.
+- Tests: unit billing.test.ts (decideAllowance branches incl. password-free shape, gate refuse-before-prompt, PAYG notice-once). Audit clean. Pass.
+- Outstanding: live account shapes sampled only from PVLPM-documented fields; no live reads run (automation never sends prompts, and account reads ride live sessions).
 
-### R13 Images - Status: Not Started
-- Notes: schedule with R11 schema freeze.
-- Files changed: - 
-- Tests: - 
-- Outstanding: delegate string-path compatibility.
+### R13 Images - Status: Verified (Phase 2, uncommitted working tree at time of writing)
+- Notes: Canonical fingerprint = SHA-256 over {text, [[content-sha256, mediaType, decodedBytes]...]} in prompt order (prompt.ts fingerprintOf); lineage now compares fingerprints, so image swaps diverge. Facade: PromptBlock (text|image) through SessionManager.promptContent/runTask (string path unchanged for delegate/CLI). Forwarding gates: runtime promptCapabilities.image AND catalogue vision !== false AND attachment store wired; accepted types png/jpeg/gif/webp, canonical Base64 or bytes, <=10 MiB decoded each, <=8 forwarded per prompt (store.put fail-closed; get() rehash+size verify, missing/corrupt refuses the turn - tested). Payloads content-addressed in vibe-agent-attachments/ (0600 files, 0700 dir), refs-only in rows, swept when unreferenced (load/dispose/evict; 256 MiB soft cap sweeps before put). Seed forwards all visible accepted images up to cap; incremental forwards the delivered slice's. Unsupported image types render "[attachment: type, not sent: unsupported type]".
+- Files changed: src/session/types.ts + manager.ts (promptContent), src/vibe/index.ts (runTask union), opencode-vibe-provider/src/attachments.ts (new), prompt.ts (extract/fingerprint/labels), sessions.ts (delivery blocks), language-model.ts (ephemeral blocks).
+- Tests: unit attachments.test.ts (store/verify/corrupt/sweep/decode limits), persistence.test.ts image forward + swap-reseed + corruption refusal, prompt fingerprint sensitivity via extract paths. Pass.
+- Outstanding: images on behind-checkpoint (swallowed) deliveries are text-only (documented); ephemeral store is a second AttachmentStore instance on the same dir (stateless, safe).
 
-### R14 Elicitation - Status: Not Started
-- Notes: needs facade handler injection + handshake retry (section 11 V3).
-- Files changed: - 
-- Tests: - 
-- Outstanding: D3 (`@opencode/client` service discovery minimal surface).
+### R14 Elicitation - Status: Verified with capability gating (Phase 2, uncommitted working tree at time of writing). D3 RESOLVED by reusing the host ctx surface (no new dependency).
+- Notes: Design deviation recorded: instead of PVLPM's discovered-HTTP-service pid proof, the surface is the host's own ctx.session.form domain obtained in-process by the plugin entry - same-process is inherent, so no @opencode/client dependency was added (audit allowlist unchanged). Capability advertised ONLY when ctx.session.form.create/get/cancel exist; otherwise no handler is passed and provider behaves exactly as before. Mapping (elicitation.ts, adapted): strict schema validation, password-format refusal (structural only), URL mode refused, question vs mcp-elicitation kind by field types, labels never raw keys. Wait (forms.ts): event wake (form.replied/form.cancelled subscription) + bounded re-reads, 30-min default bound (injectable), abort/timeout cancels the form, gone form declines, missing required/empty-selection declines. Facade fallback: AcpClient retries initialize once WITHOUT elicitation if the runtime refuses the handshake over it (core client.ts). Covered at unit/fake level; subscribe payload shapes are parsed defensively (ids/state), and the poll re-read settles the wait even if events never arrive.
+- Files changed: opencode-vibe-provider/src/elicitation.ts (new), forms.ts (new), sessions.ts (handler wiring per entry), language-model.ts (ephemeral handler), index.ts (formSurfaceOf), src/acp/client.ts (initialize retry).
+- Tests: unit elicitation.test.ts (mapping matrix incl. password/token-label, answerOf, fake-surface accept/abort/timeout/decline). Pass. No live form was rendered (automation discipline).
+- Outstanding: live dock rendering unverified; if a host build's form domain shape differs, surfaceOf returns undefined and elicitation stays off (fail-safe).
 
 ### R15 Host-tools bridge - Status: Not Started (Deferred default-on per D4)
 - Notes: phased (a)-(d) in section 5 R15.
@@ -698,6 +698,31 @@ R12 without it; R14 (elicitation) needs D3's service-discovery decision.
 and usage baselines currently live in registry memory + retired tombstones;
 R11 rows should absorb them (spend `{usd,reading}`, usage baseline counts).
 
+**Phase 2 completion record (2026-12-11):** R11+R13 integrated (durable rows +
+canonical fingerprints + content-addressed attachments + inflight/replay/stale
+recovery), R12 billing gate with D2 mandate amendment + audit enforcement, R14
+elicitation via host ctx.session.form with D3 resolved without new deps - all
+Verified at unit/fake-agent level (see section 8 per item). Gates: root
+build/typecheck/lint/audit clean (audit now scans 153 files incl. both plugin
+src trees); root unit 333 + integration 49; provider 124 tests (21 files,
+incl. real-server loading); delegate suite 365. Recorded deviations: file-backed
+session store instead of ctx.storage (unverified Effect shape from promise
+ctx; SessionStore adapter allows later swap); R12 allowance refusal treated as
+pre-admission; R14 surface via plugin ctx instead of discovered HTTP service.
+No live model prompt, live account read, or live form render was performed
+(automation discipline). Working tree uncommitted at time of writing.
+
+**Phase 3 prerequisites (entry conditions):** (1) Phase 2 committed. (2) R15
+host-tools bridge ships `hostTools:false` default (D4): facade mcpServers
+plumbing exists only as hardcoded [] today (manager.ts new/load) - that is the
+first R15 step; bridge endpoint/token/park protocol follows; the four
+live-verification points in D4 must pass in a manual warned session before any
+default-on discussion. (3) R16 depends on R11 journal entries - Phase 2 rows
+carry messages count but NOT per-entry journal covers; R16 must add covers
+(schema v2) plus facade fork/rewind and the context-hook anchor. (4) R17 spare
+last, after R15/R16 fencing is stable. (5) Settings already reserve
+`hostTools` (file-only) - R15 consumes it.
+
 Per-item "Verified" additionally requires: tracking entry (section 8) completed in the
 implementing commit; no live model prompt sent by automation at any point.
 
@@ -705,13 +730,16 @@ implementing commit; no live model prompt sent by automation at any point.
 
 - **D1 - Incremental ports, no rewrite.** Adopt PVLPM behaviours into our
  `sessions.ts`/facade in section 4 order. (Review conclusion; rationale section 5 intro, section 7.3.)
-- **D2 - Billing-gate mandate (OPEN, blocks R12).** Question: amend mandate to
- allow exactly `_identity/read` + `_account/read` ACP extension reads (account
- metadata, never credential material/values logged)? Recommendation: yes, with
- method allowlist enforced in facade + audit-mandate pattern. Owner decision needed.
-- **D3 - Service-discovery dependency for R14 (OPEN).** Pid-proof needs OpenCode
- local-service discovery. Prefer minimal host surface; if `@opencode/client` is
- required, record allowlist exception + version pin.
+- **D2 - Billing-gate mandate (RESOLVED Phase 2, approved design).** Amended:
+ AGENTS.md sole-exception clause + audit-mandate allowlist restricting
+ `_identity/read`/`_account/read` and budget literals to
+ `opencode-vibe-provider/src/billing.ts` (scan extended to both plugin src
+ trees). Defaults: `allowPayg` false (file-only), fail closed, raw answers
+ never logged/persisted/forwarded.
+- **D3 - Service-discovery dependency for R14 (RESOLVED Phase 2).** No new
+ dependency: the surface is the host's own `ctx.session.form` domain
+ (in-process, so same-host proof is inherent). Capability advertised only
+ when that domain exists; absent domain = feature off, provider unaffected.
 - **D4 - Host-tools default (OPEN, default: OFF).** Flip to on only after live
  verification of: context-hook wakes published, inbox-id == carrying message-id,
  `permission.asked` payload incl. `source.id`, continuation last-tool-message

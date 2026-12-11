@@ -4,9 +4,15 @@
  * and docs/architecture.md 9.4.
  *
  * Deterministic, offline check with two phases:
- *   1. source scan of src/, tests/, scripts/, bin/ for forbidden patterns:
+ *   1. source scan of src/, tests/, scripts/, bin/, opencode-plugin/src/ and
+ *      opencode-vibe-provider/src/ for forbidden patterns:
  *      direct Mistral API hosts/SDKs, API-key handling, Vibe credential reads,
- *      keyring modules, shell-string execution, network modules/servers;
+ *      keyring modules, shell-string execution, network modules/servers.
+ *      One narrow exception (Phase 2, R12/D2): the read-only ACP extension
+ *      methods `_identity/read` and `_account/read` - and the budget field
+ *      literals they decode - are permitted only in
+ *      opencode-vibe-provider/src/billing.ts, which derives an in-memory
+ *      balance and never logs, persists or forwards the raw answers;
  *   2. package.json manifest checks: dependency allowlist (docs/architecture.md
  *      5.1), ESM, engines.node >= 20, a dist/ bin entry, committed lockfile.
  *
@@ -24,7 +30,26 @@ import { fileURLToPath } from "node:url";
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SELF_PATH = fileURLToPath(import.meta.url);
-const SCAN_DIRS = ["src", "tests", "scripts", "bin"];
+const SCAN_DIRS = [
+  "src",
+  "tests",
+  "scripts",
+  "bin",
+  "opencode-plugin/src",
+  "opencode-vibe-provider/src",
+];
+
+/**
+ * R12/D2 exception: account-metadata reads live in exactly one file. The
+ * method literals and the decoded budget field names may not appear in
+ * any other scanned source (tests under opencode-vibe-provider/tests are
+ * not scanned sources; their fixtures are data, not production reads).
+ */
+const BILLING_FILE = "opencode-vibe-provider/src/billing.ts";
+const BILLING_LITERAL_RE = /_(?:identity|account)\/read|paygEnabled|usagePercentage/;
+const BILLING_ALLOWED_RE = new RegExp(
+  `^${BILLING_FILE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+);
 const SKIP_DIR_NAMES = new Set(["node_modules", "dist", "coverage", ".git"]);
 const TEXT_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".mjs", ".cjs", ".json", ".md"]);
 const ALLOW_MARKER = "audit-mandate:allow";
@@ -140,6 +165,19 @@ function scanSources() {
           line: index + 1,
           id: pattern.id,
           message: pattern.message,
+          text: line.trim(),
+        });
+      }
+      if (
+        BILLING_LITERAL_RE.test(line) &&
+        !BILLING_ALLOWED_RE.test(toDisplayPath(file))
+      ) {
+        hits.push({
+          file: toDisplayPath(file),
+          line: index + 1,
+          id: "billing-read-outside-allowlist",
+          message:
+            "account metadata reads (_identity/read, _account/read, budget fields) are permitted only in opencode-vibe-provider/src/billing.ts (R12/D2)",
           text: line.trim(),
         });
       }

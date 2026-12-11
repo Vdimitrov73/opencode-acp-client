@@ -18,6 +18,7 @@ export {
   AuthError,
   PromptInFlightError,
   SessionError,
+  type PromptBlock,
   type PromptResult,
   type SessionHandle,
   type SessionListOptions,

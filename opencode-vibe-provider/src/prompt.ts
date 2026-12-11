@@ -13,7 +13,14 @@ import type {
   LanguageModelV3CallOptions,
   LanguageModelV3Prompt,
 } from "@ai-sdk/provider";
+import { createHash } from "node:crypto";
 import type { ConfigOption, SessionUpdateEvent } from "opencode-acp-client/vibe";
+import {
+  ACP_IMAGE_TYPES,
+  decodeImageData,
+  hashBytes,
+  type ImageRef,
+} from "./attachments.js";
 import {
   resolveInstructionSources,
   stripLoadedInstructions,
@@ -43,6 +50,82 @@ const HEADER =
   "below; the last user message is the current request. Filesystem, shell and " +
   "other tools you use run through your own Vibe tool loop under OpenCode's " +
   "approval prompts.\n\n";
+
+/** One user message as delivered: rendered text plus its accepted images. */
+export interface ExtractedUserMessage {
+  readonly text: string;
+  readonly images: readonly ExtractedImage[];
+}
+
+export interface ExtractedImage {
+  readonly mediaType: string;
+  readonly bytes: Buffer;
+  readonly ref: ImageRef;
+}
+
+/**
+ * Canonical prompt fingerprint (Phase 2, R11+R13): SHA-256 over the
+ * rendered text and the ordered identities of its accepted images
+ * (content hash, MIME type, decoded size, position). The same text with
+ * a replaced image fingerprints differently, so an attachment swap is a
+ * lineage divergence, never a silent no-op.
+ */
+export function fingerprintOf(
+  text: string,
+  images: readonly ExtractedImage[] | readonly ImageRef[],
+): string {
+  const identity = images.map((image) => {
+    const ref = "ref" in image ? image.ref : image;
+    return [ref.sha256, ref.mediaType, ref.bytes];
+  });
+  return createHash("sha256")
+    .update(JSON.stringify({ t: text, i: identity }))
+    .digest("hex");
+}
+
+/**
+ * User messages of a prompt with their accepted images (ACP types,
+ * canonical Base64/bytes, <=10 MiB). Unsupported or undecodable
+ * attachments stay out of the image list; their text render keeps the
+ * `[attachment: ...]` label, marked not-sent for unsupported image types.
+ */
+export function extractUserMessages(
+  prompt: LanguageModelV3Prompt,
+): ExtractedUserMessage[] {
+  const out: ExtractedUserMessage[] = [];
+  for (const message of prompt) {
+    if (message.role !== "user") continue;
+    const lines: string[] = [];
+    const images: ExtractedImage[] = [];
+    for (const part of message.content) {
+      const record =
+        typeof part === "object" && part !== null
+          ? (part as unknown as Record<string, unknown>)
+          : undefined;
+      if (record?.["type"] === "text" && typeof record["text"] === "string") {
+        const trimmed = record["text"].trim();
+        if (trimmed.length > 0) lines.push(trimmed);
+      } else if (record?.["type"] === "file") {
+        const mediaType =
+          typeof record["mediaType"] === "string" ? record["mediaType"] : "unknown";
+        lines.push(`[attachment: ${mediaType}]`);
+        if (ACP_IMAGE_TYPES.has(mediaType)) {
+          const bytes = decodeImageData(record["data"]);
+          if (bytes !== null) {
+            images.push({
+              mediaType,
+              bytes,
+              ref: { sha256: hashBytes(bytes), mediaType, bytes: bytes.length },
+            });
+          }
+        }
+      }
+    }
+    const text = lines.join("\n");
+    if (text.length > 0) out.push({ text, images });
+  }
+  return out;
+}
 
 /**
  * Config id of the reasoning-effort selector: the option ACP categorises as
@@ -109,7 +192,9 @@ function renderPart(role: string, part: unknown): string | null {
     case "file": {
       const mediaType =
         typeof record["mediaType"] === "string" ? record["mediaType"] : "unknown";
-      return `${roleLabel(role)}: [attachment: ${mediaType}]`;
+      const unsupported =
+        mediaType.startsWith("image/") && !ACP_IMAGE_TYPES.has(mediaType);
+      return `${roleLabel(role)}: [attachment: ${mediaType}${unsupported ? ", not sent: unsupported type" : ""}]`;
     }
     case "reasoning":
       // Deliberately not forwarded: prior reasoning text is not prompt data.

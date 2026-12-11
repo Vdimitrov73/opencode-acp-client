@@ -63,8 +63,8 @@ function vibeHomeOf(
 
 /** OpenCode's global config directory (XDG on every platform). */
 export function opencodeConfigOf(
-  env: Readonly<Record<string, string | undefined>>,
-  home: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  home: string = homedir(),
 ): string {
   const explicit = env["OPENCODE_CONFIG_DIR"];
   if (explicit !== undefined && explicit.length > 0) return resolve(explicit);

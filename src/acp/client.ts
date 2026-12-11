@@ -154,6 +154,8 @@ export class AcpClient {
   private fsMethods: FsMethods | null = null;
   private terminalHostValue: TerminalHost | null = null;
 
+  /** Set when an initialize retry dropped the elicitation capability. */
+  private elicitationDropped = false;
   private statusValue: AcpClientStatus = "idle";
   private ledgerValue: CapabilityLedger | null = null;
   private disconnectError: ConnectionClosedError | null = null;
@@ -257,11 +259,13 @@ export class AcpClient {
 
       this.fsMethods = this.resolveFsMethods();
       this.terminalHostValue = this.resolveTerminalHost();
-      const advertised = buildAdvertisedCapabilities(
-        this.fsMethods,
-        this.terminalHostValue,
-        this.options.handlers?.elicitationCreate ?? null,
-      );
+      const advertisedFor = (): ClientCapabilities =>
+        buildAdvertisedCapabilities(
+          this.fsMethods,
+          this.terminalHostValue,
+          this.elicitationDropped ? null : (this.options.handlers?.elicitationCreate ?? null),
+        );
+      let advertised = advertisedFor();
 
       this.buildApp();
       this.attachProcess();
@@ -282,15 +286,32 @@ export class AcpClient {
       });
 
       this.statusValue = "initializing";
-      const init = await this.request<InitializeResponse>(
-        acp.methods.agent.initialize,
-        {
-          protocolVersion: acp.PROTOCOL_VERSION,
-          clientCapabilities: advertised,
-          clientInfo: this.options.clientInfo,
-        },
-        { timeoutMs: this.requestTimeoutMs },
-      );
+      const initializeOnce = (): Promise<InitializeResponse> =>
+        this.request<InitializeResponse>(
+          acp.methods.agent.initialize,
+          {
+            protocolVersion: acp.PROTOCOL_VERSION,
+            clientCapabilities: advertised,
+            clientInfo: this.options.clientInfo,
+          },
+          { timeoutMs: this.requestTimeoutMs },
+        );
+      let init: InitializeResponse;
+      try {
+        init = await initializeOnce();
+      } catch (error) {
+        // Elicitation is UNSTABLE in ACP: a runtime may refuse the
+        // handshake over it. Retry once without the capability on the
+        // same connection; the session then lives without ask_user_question
+        // instead of failing the turn over a UI capability.
+        if (this.elicitationDropped || advertised.elicitation === undefined) throw error;
+        this.elicitationDropped = true;
+        advertised = advertisedFor();
+        this.logger?.warn("elicitation capability refused; retrying initialize without it", {
+          reason: String(error),
+        });
+        init = await initializeOnce();
+      }
 
       if (init.protocolVersion !== acp.PROTOCOL_VERSION) {
         const error = new ProtocolError(

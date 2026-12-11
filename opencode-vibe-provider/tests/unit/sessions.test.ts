@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { LanguageModelV3Prompt } from "@ai-sdk/provider";
 import { VibeLanguageModel, CWD_HEADER } from "../../src/language-model.js";
 import { createSemaphore } from "../../src/semaphore.js";
+import { fingerprintOf } from "../../src/prompt.js";
 import {
   SessionRegistry,
-  hashText,
   planDelivery,
   type SessionRunInput,
 } from "../../src/sessions.js";
@@ -47,28 +47,32 @@ function runInput(
 }
 
 describe("planDelivery", () => {
+  const fp = (text: string) => fingerprintOf(text, []);
+  const msgs = (...texts: string[]) => texts.map((text) => ({ text, fingerprint: fp(text) }));
+
   it("seeds on first contact and delivers incrementally afterwards", () => {
-    const first = planDelivery({ deliveredHashes: [], behind: [] }, ["hello"]);
+    const first = planDelivery({ deliveredFingerprints: [], behind: [] }, msgs("hello"));
     expect(first.seed).toBe(true);
-    expect(first.newDeliveredHashes).toEqual([hashText("hello")]);
+    expect(first.newFingerprints).toEqual([fp("hello")]);
 
     const second = planDelivery(
-      { deliveredHashes: [hashText("hello")], behind: [] },
-      ["hello", "world"],
+      { deliveredFingerprints: [fp("hello")], behind: [] },
+      msgs("hello", "world"),
     );
-    expect(second).toMatchObject({ seed: false, texts: ["world"] });
+    expect(second.seed).toBe(false);
+    expect(second.units).toEqual([{ text: "world", messageIndex: 1 }]);
 
     const unchanged = planDelivery(
-      { deliveredHashes: [hashText("hello")], behind: [] },
-      ["hello"],
+      { deliveredFingerprints: [fp("hello")], behind: [] },
+      msgs("hello"),
     );
-    expect(unchanged.texts).toEqual([]);
+    expect(unchanged.units).toEqual([]);
   });
 
   it("restarts with a seed when history diverges mid-way", () => {
     const plan = planDelivery(
-      { deliveredHashes: [hashText("a"), hashText("b")], behind: [] },
-      ["a", "edited"],
+      { deliveredFingerprints: [fp("a"), fp("b")], behind: [] },
+      msgs("a", "edited"),
     );
     expect(plan).toMatchObject({ seed: true, restart: true });
   });
@@ -76,26 +80,26 @@ describe("planDelivery", () => {
   it("delivers behind + post-checkpoint texts and mirrors once per checkpoint", () => {
     const checkpoint = "<conversation-checkpoint>\n<summary>S</summary>";
     const state = {
-      deliveredHashes: [hashText("a")],
+      deliveredFingerprints: [fp("a")],
       behind: ["swallowed"],
       mirroredHash: undefined,
     };
-    const plan = planDelivery(state, [checkpoint, "next"]);
-    expect(plan.texts).toEqual(["swallowed", "next"]);
-    expect(plan.mirrorHash).toBe(hashText(checkpoint));
-    expect(plan.newDeliveredHashes).toEqual([hashText(checkpoint), hashText("next")]);
+    const plan = planDelivery(state, msgs(checkpoint, "next"));
+    expect(plan.units.map((unit) => unit.text)).toEqual(["swallowed", "next"]);
+    expect(plan.mirrorHash).toBe(fp(checkpoint));
+    expect(plan.newFingerprints).toEqual([fp(checkpoint), fp("next")]);
 
-    const again = planDelivery({ ...state, mirroredHash: hashText(checkpoint) }, [
-      checkpoint,
-      "next",
-    ]);
+    const again = planDelivery(
+      { ...state, mirroredHash: fp(checkpoint) },
+      msgs(checkpoint, "next"),
+    );
     expect(again.mirrorHash).toBeUndefined();
   });
 
   it("seeds and restarts on an unplaced checkpoint", () => {
     const plan = planDelivery(
-      { deliveredHashes: [hashText("a")], behind: [], unplaced: true },
-      ["a", "b"],
+      { deliveredFingerprints: [fp("a")], behind: [], unplaced: true },
+      msgs("a", "b"),
     );
     expect(plan).toMatchObject({ seed: true, restart: true });
   });
@@ -177,13 +181,47 @@ describe("SessionRegistry", () => {
     expect(stub.calls.prompts[1]).toContain("User: second");
   });
 
-  it("poisons the entry after a failed turn so the next turn re-seeds fresh", async () => {
+  it("keeps an unverified marker after a failed turn and refuses the next turn without replay proof", async () => {
     const stub = makeStubCreateAgent({ failRunTask: true });
     const registry = makeRegistry(stub);
 
     await expect(registry.run(runInput("ses-1", ["first"]))).rejects.toThrow(/agent exploded/);
-    await expect(registry.run(runInput("ses-1", ["first"]))).rejects.toThrow(/agent exploded/);
+    // The stub's load replays no user messages, so delivery of the failed
+    // prompt cannot be proven: refuse instead of resending blind.
+    await expect(registry.run(runInput("ses-1", ["first"]))).rejects.toThrow(
+      /could not be proven/,
+    );
     expect(stub.calls.creates).toBe(2);
+    // And it stays refused (stale), never silently re-seeded.
+    await expect(registry.run(runInput("ses-1", ["first"]))).rejects.toThrow(
+      /could not be proven/,
+    );
+  });
+
+  it("recovers from a stale-turn refusal by cancelling and resending the identical prompt", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"], failStaleTimes: 2 });
+    const registry = makeRegistry(stub);
+
+    const result = await registry.run(runInput("ses-1", ["first"]));
+
+    expect(result.text).toBe("ok");
+    // Three dispatches of the identical seed (initial + 2 resends).
+    expect(stub.calls.prompts).toHaveLength(3);
+    expect(stub.calls.prompts[1]).toBe(stub.calls.prompts[0]);
+    expect(stub.calls.prompts[2]).toBe(stub.calls.prompts[0]);
+    expect(stub.calls.creates).toBe(1);
+  });
+
+  it("redelivers after a pre-admission refusal (nothing ran)", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"], failPreAdmission: true });
+    const registry = makeRegistry(stub);
+
+    await expect(registry.run(runInput("ses-1", ["first"]))).rejects.toThrow(/invalid params/);
+    await expect(registry.run(runInput("ses-1", ["first", "second"]))).rejects.toThrow(
+      /invalid params/,
+    );
+    // Same agent kept (no poison, no re-seed): the marker was unmarked.
+    expect(stub.calls.creates).toBe(1);
   });
 
   it("resolves the thinking option by ACP category, not by historical id", async () => {

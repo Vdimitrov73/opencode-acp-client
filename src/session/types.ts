@@ -39,6 +39,16 @@ export interface SessionHandle {
   readonly resumed: boolean;
 }
 
+/**
+ * One ACP prompt content block. Text blocks carry the rendered prompt;
+ * image blocks carry Base64 payloads for runtimes that advertised
+ * `promptCapabilities.image`. Consumers validate type/size/counts before
+ * building these (the manager only bounds the block count).
+ */
+export type PromptBlock =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "image"; readonly data: string; readonly mimeType: string };
+
 export interface PromptResult {
   readonly stopReason: StopReason;
   readonly usage?: Usage;

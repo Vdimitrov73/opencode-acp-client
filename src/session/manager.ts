@@ -41,6 +41,7 @@ import {
   AuthError,
   PromptInFlightError,
   SessionError,
+  type PromptBlock,
   type PromptResult,
   type SessionHandle,
   type SessionListOptions,
@@ -279,10 +280,26 @@ export class SessionManager {
 
   /** Sends one text prompt and resolves with the agent's stop reason. */
   async prompt(text: string, options: PromptOptions = {}): Promise<PromptResult> {
+    return this.promptContent([{ type: "text", text }], options);
+  }
+
+  /** Sends one multi-block prompt (text plus optional image blocks). */
+  async promptContent(
+    blocks: readonly PromptBlock[],
+    options: PromptOptions = {},
+  ): Promise<PromptResult> {
     const sessionId = this.getSessionId();
     this.assertSessionId(options.sessionId);
-    if (typeof text !== "string" || text.length === 0) {
-      throw new SessionError("prompt text must be a non-empty string");
+    if (
+      blocks.length === 0 ||
+      blocks[0]?.type !== "text" ||
+      typeof blocks[0].text !== "string" ||
+      blocks[0].text.length === 0
+    ) {
+      throw new SessionError("prompt requires a non-empty leading text block");
+    }
+    if (blocks.length > 64) {
+      throw new SessionError("prompt exceeds the maximum block count");
     }
     if (this.pendingPrompt !== null) {
       throw new PromptInFlightError(
@@ -326,7 +343,7 @@ export class SessionManager {
     void this.client
       .request<acp.PromptResponse>(acp.methods.agent.session.prompt, {
         sessionId,
-        prompt: [{ type: "text", text }],
+        prompt: [...blocks],
       })
       .then(
         (response) => {
