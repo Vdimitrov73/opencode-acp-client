@@ -104,6 +104,12 @@ export interface ConfigOption {
   readonly name: string;
   readonly type: string;
   readonly value: ConfigOptionValue;
+  /**
+   * ACP option category when the agent advertises one (e.g. "thought_level"
+   * for the reasoning-effort selector, whose id is historical). Consumers
+   * resolve such options by category, never by guessing the id.
+   */
+  readonly category?: string;
   /** Advertised choices for `select` options; absent for other types. */
   readonly options?: readonly ConfigOptionChoice[];
 }

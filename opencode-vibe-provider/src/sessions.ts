@@ -26,13 +26,16 @@ import {
   type SessionUpdateEvent,
   type VibeAgent,
   type VibeCoreOptions,
+  type WorkspaceTrust,
 } from "opencode-acp-client/vibe";
 import { textLines, type CompactMessage } from "./compaction.js";
 import {
   createPermissionBridge,
   type PermissionAssertSource,
 } from "./permission-bridge.js";
-import { agentTextDelta, promptToTask } from "./prompt.js";
+import { resolveInstructionSources } from "./instructions.js";
+import { agentTextDelta, promptToTask, thinkingOptionId } from "./prompt.js";
+import { cleanTitle } from "./title.js";
 
 const COMPACT_COMMAND = "/compact";
 const CHECKPOINT_OPEN = "<conversation-checkpoint>";
@@ -69,6 +72,12 @@ export interface SessionRegistryDeps {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly permission?: PermissionAssertSource;
   readonly trackAgent?: (agent: VibeAgent) => () => void;
+  /**
+   * A Vibe title arrived for a session whose current title this plugin owns.
+   * The host wiring decides whether the host still carries that title and
+   * adopts the new one; a user rename must win (callback clears the claim).
+   */
+  readonly onVibeTitle?: (sessionID: string, title: string) => Promise<void>;
   /** Idle retirement in ms; 0 disables. Default 15 minutes. */
   readonly idleTimeoutMs?: number;
   readonly maxEntries?: number;
@@ -76,6 +85,8 @@ export interface SessionRegistryDeps {
 
 interface LiveEntry {
   readonly kind: "live";
+  readonly sessionID: string;
+  workspaceTrust?: WorkspaceTrust;
   agent: VibeAgent;
   untrack: (() => void) | null;
   vibeSessionId: string;
@@ -96,6 +107,7 @@ interface LiveEntry {
 interface RetiredEntry {
   readonly kind: "retired";
   vibeSessionId: string;
+  workspaceTrust?: WorkspaceTrust;
   cwd: string;
   modelId: string;
   thinking: string | null;
@@ -195,6 +207,10 @@ export class SessionRegistry {
   private readonly deps: SessionRegistryDeps;
   private readonly entries = new Map<string, Entry>();
   private readonly locks = new Map<string, Promise<void>>();
+  /** Latest cleaned Vibe title per OpenCode session (session_info_update). */
+  private readonly titles = new Map<string, string>();
+  /** Last title this plugin owns per session (hook-claimed or adopted). */
+  private readonly claimedTitles = new Map<string, string>();
   private disposed = false;
 
   constructor(deps: SessionRegistryDeps = {}) {
@@ -245,8 +261,48 @@ export class SessionRegistry {
     entry.unplaced = false;
   }
 
+  /** Latest Vibe-provided title for a session, when one has arrived. */
+  titleFor(sessionID: string): string | undefined {
+    return this.titles.get(sessionID);
+  }
+
+  /** Records that the title hook answered with `title` for this session. */
+  claimTitle(sessionID: string, title: string): void {
+    this.claimedTitles.set(sessionID, title);
+  }
+
+  /** True when `title` is the last title this plugin claimed or adopted. */
+  ownsTitle(sessionID: string, title: string): boolean {
+    return this.claimedTitles.get(sessionID) === title;
+  }
+
+  /** Marks `title` as plugin-owned after the host adopted it. */
+  adoptTitle(sessionID: string, title: string): void {
+    this.claimedTitles.set(sessionID, title);
+  }
+
+  /** Drops ownership (the user renamed the session; their title wins). */
+  clearClaimedTitle(sessionID: string): void {
+    this.claimedTitles.delete(sessionID);
+  }
+
+  private observeTitleEvent(sessionID: string, event: SessionUpdateEvent): void {
+    const update = event.update as unknown as Record<string, unknown>;
+    if (update["sessionUpdate"] !== "session_info_update") return;
+    const raw = update["title"];
+    if (typeof raw !== "string") return;
+    const title = cleanTitle(raw);
+    if (title === null) return;
+    this.titles.set(sessionID, title);
+    if (this.claimedTitles.has(sessionID)) {
+      void this.deps.onVibeTitle?.(sessionID, title)?.catch(() => undefined);
+    }
+  }
+
   async disposeSession(sessionID: string): Promise<void> {
     const entry = this.entries.get(sessionID);
+    this.titles.delete(sessionID);
+    this.claimedTitles.delete(sessionID);
     if (entry === undefined) return;
     this.entries.delete(sessionID);
     if (entry.kind === "live") await this.disposeLive(entry);
@@ -256,6 +312,8 @@ export class SessionRegistry {
     this.disposed = true;
     const entries = [...this.entries.values()];
     this.entries.clear();
+    this.titles.clear();
+    this.claimedTitles.clear();
     await Promise.allSettled(
       entries.map((entry) => (entry.kind === "live" ? this.disposeLive(entry) : Promise.resolve())),
     );
@@ -289,19 +347,25 @@ export class SessionRegistry {
     }
     const live = entry as LiveEntry;
 
-    // Model / thinking pinning: apply only on change.
+    // Model / thinking pinning: a fresh child always writes both (its
+    // modelId/thinking start empty, and Vibe persists both in shared user
+    // config, so an unwritten value could be another session's pick);
+    // later turns repeat the write only when the value changed. The
+    // thinking write resolves its option id by ACP category and is NOT
+    // swallowed: the facade confirms the returned snapshot, and a level
+    // Vibe does not hold refuses the turn before any prompt is sent rather
+    // than silently running at a different effort.
     if (live.modelId !== input.modelId) {
       await live.agent.setModel(input.modelId);
       live.modelId = input.modelId;
       live.thinking = null;
     }
     if (input.thinking !== undefined && input.thinking !== null && live.thinking !== input.thinking) {
-      try {
-        await live.agent.setConfigOption("thinking", input.thinking);
-        live.thinking = input.thinking;
-      } catch {
-        // An unadvertised level keeps the model's own default effort.
-      }
+      await live.agent.setConfigOption(
+        thinkingOptionId(live.agent.session.active?.configOptions),
+        input.thinking,
+      );
+      live.thinking = input.thinking;
     }
 
     const seedNow = live.seedPending;
@@ -312,7 +376,11 @@ export class SessionRegistry {
 
     const task =
       seedNow || plan.seed
-        ? promptToTask(input.prompt, input.maxTaskChars)
+        ? promptToTask(
+            input.prompt,
+            input.maxTaskChars,
+            resolveInstructionSources(input.cwd, live.workspaceTrust),
+          )
         : plan.texts.join("\n\n");
     if (!seedNow && !plan.seed && task.trim().length === 0) {
       live.deliveredHashes = [...plan.newDeliveredHashes];
@@ -371,6 +439,10 @@ export class SessionRegistry {
     const createAgent = this.deps.createAgent ?? createVibeAgent;
     const entry: LiveEntry = {
       kind: "live",
+      sessionID: input.sessionID,
+      ...(existing?.workspaceTrust === undefined
+        ? {}
+        : { workspaceTrust: existing.workspaceTrust }),
       agent: null as unknown as VibeAgent,
       untrack: null,
       vibeSessionId: "",
@@ -388,9 +460,12 @@ export class SessionRegistry {
     };
     const agent = await createAgent({
       projectDir: input.cwd,
+      // No client fs/terminal in plugin mode (see language-model.ts).
+      handlers: { fs: false, terminal: false },
       permissionHandler: (request) =>
         entry.bridge.current?.(request) ?? Promise.resolve({ kind: "deny" as const }),
       onEvent: (event) => {
+        this.observeTitleEvent(entry.sessionID, event);
         entry.onEvent.current?.(event);
       },
       ...(this.deps.env === undefined ? {} : { env: this.deps.env }),
@@ -407,6 +482,7 @@ export class SessionRegistry {
       try {
         const loaded = await agent.session.load(retired.vibeSessionId);
         entry.vibeSessionId = loaded.sessionId;
+        entry.workspaceTrust = loaded.workspaceTrust;
         entry.deliveredHashes = [...retired.deliveredHashes];
         entry.behind = [...retired.behind];
         opened = true;
@@ -418,6 +494,7 @@ export class SessionRegistry {
     if (!opened) {
       const created = await agent.createSession();
       entry.vibeSessionId = created.sessionId;
+      entry.workspaceTrust = created.workspaceTrust;
       // A fresh session needs a seed this turn, even if the plan expected
       // incremental delivery onto a resumed session (load failed above).
       entry.deliveredHashes = [];
@@ -459,6 +536,7 @@ export class SessionRegistry {
     this.entries.set(sessionID, {
       kind: "retired",
       vibeSessionId: entry.vibeSessionId,
+      ...(entry.workspaceTrust === undefined ? {} : { workspaceTrust: entry.workspaceTrust }),
       cwd: entry.cwd,
       modelId: entry.modelId,
       thinking: entry.thinking,

@@ -14,7 +14,9 @@ The mechanism follows the public reference package
 `opencode-vibe-agent` (PVLPM): discovery from a throwaway vibe-acp session,
 models published through the provider editor, and an AI SDK `LanguageModelV3`
 backed by the ACP runtime. This implementation is deliberately narrower: no
-host-tools bridge and no title hook. Each OpenCode session gets one
+host-tools bridge; title requests are answered by a provider-scoped hook
+(cached Vibe title or first user line, no model call) since Phase 0. Each
+OpenCode session gets one
 persistent `vibe-acp` through the shared facade (`opencode-acp-client/vibe`)
 — seeded once with the flattened conversation, then fed only new user
 messages — with the model (and variant) selected via
@@ -122,8 +124,11 @@ either streams the install/upgrade command as the reply and spawns nothing.
 - **Compaction is host-side and deterministic.** OpenCode's `compaction`
   hook is answered from the request itself (objective + carried previous
   summary + latest asks; adapted from PVLPM/opencode-vibe-agent, see the
-  package NOTICE) with no model call and nothing stored. Title requests
-  still run as ordinary prompts. The flattened-task cap scales with each
+  package NOTICE) with no model call and nothing stored. Title requests are
+  answered by the provider's `title` hook (Vibe's cached session title when
+  it has arrived, else the first user line; a later Vibe title replaces the
+  host title only while the host still shows the plugin-owned one, so a
+  user rename wins). The flattened-task cap scales with each
   model's published context (≈3 chars/token, hard-capped), so formal
   OpenCode compaction — not silent truncation — bounds long sessions.
 - Cold start per session (and per resume): a session's first turn pays one
@@ -137,7 +142,13 @@ The plugin adds no credential handling: it never reads Vibe credentials
 to "never reads the Vibe home" is model metadata: the catalogue cache and
 the `[[models]]` fields of the managed-config cache/local `config.toml` are
 read for context limits, vision flags and name/alias pairs only — no other
-keys are parsed and nothing from those files is logged. It spawns with an
+keys are parsed and nothing from those files is logged. Children advertise
+no ACP client fs/terminal capability (Phase 0): Vibe uses its native tools,
+so every operation arrives as a permission request OpenCode decides; the
+standalone CLI keeps the jail-guarded client handlers. The one other Vibe
+home read is the VIBE_HOME `AGENTS.md` content compared (never logged)
+when a forwarded system block matches it exactly, for the trust-gated
+instruction dedup. It spawns with an
 argument array and `shell: false`, bounds concurrency, and reaps every
 child on unload or call failure. The runtime is `>= 3.2.0` by default
 because model/thinking selection over `session/set_config_option` and the

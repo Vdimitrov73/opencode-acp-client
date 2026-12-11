@@ -34,7 +34,8 @@ import {
   createPermissionBridge,
   type PermissionAssertSource,
 } from "./permission-bridge.js";
-import { agentTextDelta, promptToTask, thinkingOf } from "./prompt.js";
+import { resolveInstructionSources } from "./instructions.js";
+import { agentTextDelta, promptToTask, thinkingOf, thinkingOptionId } from "./prompt.js";
 import { PROVIDER_ID } from "./publish.js";
 import type { SessionRegistry } from "./sessions.js";
 import type { Semaphore } from "./semaphore.js";
@@ -224,6 +225,9 @@ export class VibeLanguageModel implements LanguageModelV3 {
             });
       agent = await createAgent({
         projectDir: cwd,
+        // No client fs/terminal in plugin mode: Vibe keeps its native tools,
+        // so every operation is an ACP permission request OpenCode decides.
+        handlers: { fs: false, terminal: false },
         ...(permissionHandler === undefined ? {} : { permissionHandler }),
         onEvent: (event: SessionUpdateEvent) => {
           const delta = agentTextDelta(event);
@@ -239,21 +243,23 @@ export class VibeLanguageModel implements LanguageModelV3 {
         ...(this.deps.agentArgs === undefined ? {} : { args: [...this.deps.agentArgs] }),
       });
       untrack = this.deps.trackAgent?.(agent) ?? null;
-      await agent.createSession();
+      const handle = await agent.createSession();
       await agent.setModel(this.modelId);
       const thinking = thinkingOf(options.providerOptions);
       if (thinking !== null) {
-        try {
-          await agent.setConfigOption("thinking", thinking);
-        } catch {
-          // An unadvertised level keeps the model's own default effort; the
-          // variant menu only offers advertised levels, so this is a guard
-          // against a stale catalogue, not a turn failure.
-        }
+        // Resolved by ACP category (the id is historical) and confirmed by
+        // the facade. A mismatch fails the call before any prompt is sent:
+        // silently running at another effort would misreport the variant
+        // the user selected.
+        await agent.setConfigOption(
+          thinkingOptionId(agent.session.active?.configOptions),
+          thinking,
+        );
       }
       const maxTaskChars = this.deps.taskCharsForModel?.(this.modelId);
+      const sources = resolveInstructionSources(cwd, handle.workspaceTrust);
       const result: PromptResult = await agent.runTask(
-        promptToTask(options.prompt, maxTaskChars),
+        promptToTask(options.prompt, maxTaskChars, sources),
         { ...(signal === undefined ? {} : { signal }) },
       );
       return {
@@ -277,13 +283,15 @@ export class VibeLanguageModel implements LanguageModelV3 {
 
 export function toFinishReason(stopReason: string): LanguageModelV3FinishReason {
   switch (stopReason) {
+    // Deliberate turn ends are ordinary stops for the host: OpenCode reports
+    // `other` as a provider failure, and a refusal or a user cancel is not one.
     case "end_turn":
+    case "cancelled":
+    case "refusal":
+    case "max_turn_requests":
       return { unified: "stop", raw: stopReason };
     case "max_tokens":
       return { unified: "length", raw: stopReason };
-    case "refusal":
-    case "cancelled":
-      return { unified: "error", raw: stopReason };
     default:
       return { unified: "other", raw: stopReason };
   }

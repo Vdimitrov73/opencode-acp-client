@@ -18,6 +18,9 @@ import type {
   Usage,
 } from "../core/index.js";
 
+/** Workspace-trust status the agent reported for this session, when it did. */
+export type WorkspaceTrust = "trusted" | "session" | "untrusted";
+
 export interface SessionHandle {
   readonly sessionId: SessionId;
   /** Absolute, realpath-resolved project directory sent as session/new cwd. */
@@ -25,6 +28,13 @@ export interface SessionHandle {
   readonly createdAt: number;
   readonly modes: readonly SessionMode[] | null;
   readonly configOptions: readonly ConfigOption[] | null;
+  /**
+   * `_meta.workspace_trust.status` from the session/new or session/load
+   * answer, validated to the three ACP words; absent when the agent did not
+   * report a usable one. Only "trusted" proves the agent loaded the
+   * directory's own instruction files itself.
+   */
+  readonly workspaceTrust?: WorkspaceTrust;
   /** True for a session adopted through session/load. */
   readonly resumed: boolean;
 }

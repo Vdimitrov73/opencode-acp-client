@@ -13,7 +13,12 @@ import type {
   LanguageModelV3CallOptions,
   LanguageModelV3Prompt,
 } from "@ai-sdk/provider";
-import type { SessionUpdateEvent } from "opencode-acp-client/vibe";
+import type { ConfigOption, SessionUpdateEvent } from "opencode-acp-client/vibe";
+import {
+  resolveInstructionSources,
+  stripLoadedInstructions,
+  type InstructionSources,
+} from "./instructions.js";
 
 const MAX_PART_CHARS = 16_000;
 /** Default flattened-task cap when the model's context is unknown. */
@@ -32,10 +37,24 @@ export function taskCharsForContext(contextTokens: number | undefined): number |
 }
 
 const HEADER =
-  "You are Mistral Vibe running inside OpenCode. Continue the conversation " +
+  "You are Mistral Vibe running inside OpenCode: the user reads your replies " +
+  "here and answers your approval asks here, and titles, compaction and slash " +
+  "commands are OpenCode's, not your terminal's. Continue the conversation " +
   "below; the last user message is the current request. Filesystem, shell and " +
   "other tools you use run through your own Vibe tool loop under OpenCode's " +
   "approval prompts.\n\n";
+
+/**
+ * Config id of the reasoning-effort selector: the option ACP categorises as
+ * `thought_level`, whatever id it holds, falling back to the historical
+ * `thinking` id when the snapshot carries no such option.
+ */
+export function thinkingOptionId(
+  configOptions: readonly ConfigOption[] | null | undefined,
+): string {
+  const byCategory = configOptions?.find((option) => option.category === "thought_level");
+  return byCategory?.id ?? "thinking";
+}
 
 /**
  * Renders a provider prompt as the single task text sent to Vibe, capped at
@@ -46,7 +65,12 @@ const HEADER =
 export function promptToTask(
   prompt: LanguageModelV3Prompt,
   maxTaskChars: number = MAX_TASK_CHARS,
+  sources?: InstructionSources,
+  cwd?: string,
 ): string {
+  const resolved =
+    sources ??
+    (cwd === undefined ? undefined : resolveInstructionSources(cwd, undefined));
   const system: string[] = [];
   const lines: string[] = [];
   for (const message of prompt) {
@@ -61,7 +85,13 @@ export function promptToTask(
   }
   const sections: string[] = [HEADER];
   if (system.length > 0) {
-    sections.push(`System instructions:\n${truncate(system.join("\n\n"), MAX_PART_CHARS)}\n\n`);
+    const joined = system.join("\n\n");
+    // VIBE_HOME's AGENTS.md is stripped on content match alone; the project
+    // file needs proven trust, which the caller passes via `sources`.
+    const stripped = resolved === undefined ? joined : stripLoadedInstructions(joined, resolved);
+    if (stripped.trim().length > 0) {
+      sections.push(`System instructions:\n${truncate(stripped, MAX_PART_CHARS)}\n\n`);
+    }
   }
   sections.push(lines.join("\n"));
   return capTotal(sections.join(""), maxTaskChars);

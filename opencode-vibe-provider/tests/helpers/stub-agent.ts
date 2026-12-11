@@ -20,6 +20,16 @@ export interface StubConfig {
   readonly failSetModelFor?: ReadonlySet<string>;
   readonly failRunTask?: boolean;
   readonly failLoad?: boolean;
+  /** Wire id of the thinking option (default "thinking"). */
+  readonly thinkingOptionId?: string;
+  /** ACP category advertised on the thinking option, when any. */
+  readonly thinkingCategory?: string;
+  /** When true, setConfigOption rejects (surfaced, never swallowed). */
+  readonly failSetConfigOption?: boolean;
+  /** session_info_update title emitted at the start of every runTask. */
+  readonly titleOnRun?: string;
+  /** workspaceTrust reported on created/loaded session handles. */
+  readonly workspaceTrust?: "trusted" | "session" | "untrusted";
 }
 
 export interface StubCalls {
@@ -42,12 +52,17 @@ function modelOption(models: readonly string[], current: string) {
   };
 }
 
-function thinkingOption(levels: readonly string[]) {
+function thinkingOption(
+  levels: readonly string[],
+  id = "thinking",
+  category?: string,
+) {
   return {
-    id: "thinking",
+    id,
     name: "Thinking",
     type: "select" as const,
     value: levels[0] ?? "",
+    ...(category === undefined ? {} : { category }),
     options: levels.map((value) => ({ value, name: value })),
   };
 }
@@ -93,6 +108,9 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
             createdAt: 0,
             modes: null,
             configOptions: [modelOption(models, models[0] ?? "")],
+            ...(config.workspaceTrust === undefined
+              ? {}
+              : { workspaceTrust: config.workspaceTrust }),
             resumed: true,
           } as SessionHandle;
           return active;
@@ -105,6 +123,9 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
           createdAt: 0,
           modes: null,
           configOptions: [modelOption(models, models[0] ?? "")],
+          ...(config.workspaceTrust === undefined
+            ? {}
+            : { workspaceTrust: config.workspaceTrust }),
           resumed: false,
         } as SessionHandle;
         return active;
@@ -119,19 +140,30 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
           ...(active as SessionHandle),
           configOptions: [
             modelOption(models, model),
-            ...(levels.length > 0 ? [thinkingOption(levels)] : []),
+            ...(levels.length > 0
+              ? [thinkingOption(levels, config.thinkingOptionId, config.thinkingCategory)]
+              : []),
           ],
         } as SessionHandle;
         return modelOption(models, model);
       },
       setConfigOption: async (configId: string, value: string) => {
         calls.setConfigOption.push({ configId, value });
+        if (config.failSetConfigOption === true) {
+          throw new Error(`unknown ${configId} '${value}'`);
+        }
         return { id: configId, name: configId, type: "select", value };
       },
       runTask: async (prompt: string) => {
         calls.prompts.push(prompt);
         if (config.failRunTask === true) {
           throw new Error("agent exploded");
+        }
+        if (config.titleOnRun !== undefined) {
+          options.onEvent?.({
+            sessionId: "sess-stub",
+            update: { sessionUpdate: "session_info_update", title: config.titleOnRun },
+          } as never);
         }
         for (const [index, text] of (config.chunks ?? ["hello"]).entries()) {
           options.onEvent?.({

@@ -222,10 +222,16 @@ if (logPath !== null) {
 
 // Log entries are {kind:"recv", method, id}; tests can assert e.g. that no
 // session/prompt was ever received by the --check flow.
-function logRecv(method, id) {
+function logRecv(method, id, params) {
   if (!logActive) return;
   if (logPath !== null) {
-    appendJsonl(logPath, { kind: "recv", method, id: id ?? null });
+    const entry = { kind: "recv", method, id: id ?? null };
+    // Initialize params carry only clientCapabilities the tests assert on;
+    // the value is a small capability map by construction.
+    if (params !== undefined && params !== null && typeof params === "object") {
+      entry.clientCapabilities = params.clientCapabilities ?? null;
+    }
+    appendJsonl(logPath, entry);
   } else {
     logErr(`recv ${method} id=${id ?? "null"}`);
   }
@@ -964,7 +970,7 @@ const app = agent({ name: "fake-vibe" });
 // and notification, including the ones that fail.
 function handleRequest(method, handler) {
   app.onRequest(method, async (ctx) => {
-    logRecv(method, ctx.requestId);
+    logRecv(method, ctx.requestId, method === methods.agent.initialize ? ctx.params : undefined);
     return handler(ctx);
   });
 }

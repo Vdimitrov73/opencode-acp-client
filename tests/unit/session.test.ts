@@ -45,6 +45,8 @@ interface AgentConfig {
     | ((value: string) => readonly acp.SessionConfigOption[])
     | undefined;
   readonly setConfigOptionError?: acp.RequestError | undefined;
+  /** `_meta` returned on session/new and session/load answers, when set. */
+  readonly sessionMeta?: Record<string, unknown>;
 }
 
 interface InProcessAgent {
@@ -135,6 +137,7 @@ function createAgent(config: AgentConfig = {}): InProcessAgent {
       ...(config.configOptions === undefined
         ? {}
         : { configOptions: [...config.configOptions] }),
+      ...(config.sessionMeta === undefined ? {} : { _meta: config.sessionMeta }),
     };
   });
   app.onRequest(acp.methods.agent.session.setConfigOption, (ctx) => {
@@ -174,7 +177,7 @@ function createAgent(config: AgentConfig = {}): InProcessAgent {
         textChunk("Replayed answer.", "hist-2"),
       );
     }
-    return {};
+    return config.sessionMeta === undefined ? {} : { _meta: config.sessionMeta };
   });
   app.onRequest(acp.methods.agent.session.close, (ctx) => {
     requests.push("session/close");
@@ -757,5 +760,36 @@ describe("SessionManager error mapping and session guard", () => {
     expect(harness.manager.getSessionId()).toBe(handle.sessionId);
     expect(harness.agent.requests).not.toContain("session/prompt");
     expect(harness.agent.requests).not.toContain("session/close");
+  });
+
+  it("keeps config option categories and validated workspace trust", async () => {
+    const options = [
+      ...modelOptions("fake-model-a"),
+      {
+        id: "effort",
+        name: "Thinking",
+        type: "select" as const,
+        currentValue: "high",
+        category: "thought_level",
+        options: [{ value: "high", name: "High" }],
+      },
+    ];
+    const harness = await startHarness({
+      configOptions: options,
+      sessionMeta: { workspace_trust: { status: "trusted" } },
+    });
+    const handle = await harness.manager.newSession(harness.project);
+    expect(handle.workspaceTrust).toBe("trusted");
+    expect(
+      handle.configOptions?.find((option) => option.category === "thought_level")?.id,
+    ).toBe("effort");
+  });
+
+  it("drops unusable workspace-trust words instead of guessing", async () => {
+    const harness = await startHarness({
+      sessionMeta: { workspace_trust: { status: "probably-fine" } },
+    });
+    const handle = await harness.manager.newSession(harness.project);
+    expect(handle.workspaceTrust).toBeUndefined();
   });
 });

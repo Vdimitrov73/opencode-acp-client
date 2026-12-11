@@ -186,6 +186,63 @@ describe("SessionRegistry", () => {
     expect(stub.calls.creates).toBe(2);
   });
 
+  it("resolves the thinking option by ACP category, not by historical id", async () => {
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      thinkingByModel: { "fake-model-a": ["low", "high"] },
+      thinkingOptionId: "effort",
+      thinkingCategory: "thought_level",
+    });
+    const registry = makeRegistry(stub);
+
+    await registry.run(runInput("ses-1", ["first"], { thinking: "high" }));
+
+    expect(stub.calls.setConfigOption).toEqual([{ configId: "effort", value: "high" }]);
+    // Same child, same level: no redundant rewrite on the next turn.
+    await registry.run(runInput("ses-1", ["first", "second"], { thinking: "high" }));
+    expect(stub.calls.setConfigOption).toHaveLength(1);
+    expect(stub.calls.options[0]?.handlers).toEqual({ fs: false, terminal: false });
+  });
+
+  it("surfaces a rejected thinking write instead of running at another effort", async () => {
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      thinkingByModel: { "fake-model-a": ["low", "high"] },
+      failSetConfigOption: true,
+    });
+    const registry = makeRegistry(stub);
+
+    await expect(
+      registry.run(runInput("ses-1", ["first"], { thinking: "high" })),
+    ).rejects.toThrow(/unknown thinking 'high'/);
+    expect(stub.calls.prompts).toEqual([]);
+  });
+
+  it("caches Vibe titles and reports them only for claimed sessions", async () => {
+    const observed: Array<[string, string]> = [];
+    const stub = makeStubCreateAgent({ chunks: ["ok"], titleOnRun: "  Fix   the parser  " });
+    const registry = new SessionRegistry({
+      createAgent: stub.createAgent,
+      idleTimeoutMs: 0,
+      onVibeTitle: async (sessionID, title) => {
+        observed.push([sessionID, title]);
+      },
+    });
+    registries.push(registry);
+
+    await registry.run(runInput("ses-1", ["first"]));
+    expect(registry.titleFor("ses-1")).toBe("Fix the parser");
+    // Unclaimed: the host title is not ours to replace, so no callback.
+    expect(observed).toEqual([]);
+
+    registry.claimTitle("ses-1", "Fix the parser");
+    await registry.run(runInput("ses-1", ["first", "second"]));
+    expect(observed).toEqual([["ses-1", "Fix the parser"]]);
+    expect(registry.ownsTitle("ses-1", "Fix the parser")).toBe(true);
+    registry.clearClaimedTitle("ses-1");
+    expect(registry.ownsTitle("ses-1", "Fix the parser")).toBe(false);
+  });
+
   it("different OpenCode sessions never share a Vibe session", async () => {
     const stub = makeStubCreateAgent({ chunks: ["ok"] });
     const registry = makeRegistry(stub);

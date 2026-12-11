@@ -521,35 +521,35 @@ prompt from automation, 30 s timeouts, cleanup assertions) applies throughout.
 Status vocabulary: Not Started / In Progress / Implemented / Verified / Deferred.
 "Implemented" = code merged; "Verified" = tests + required live/manual checks done.
 
-### R1 Finish-reason mapping - Status: Not Started
-- Notes: - 
-- Files changed: - 
-- Tests: - 
-- Outstanding: - 
+### R1 Finish-reason mapping - Status: Verified (Phase 0, uncommitted working tree at time of writing)
+- Notes: Deliberate ends (end_turn/cancelled/refusal/max_turn_requests) map to stop; max_tokens to length; unknown stays other. Implemented exactly as specified.
+- Files changed: opencode-vibe-provider/src/language-model.ts (toFinishReason).
+- Tests: provider unit language-model.test.ts toFinishReason matrix (8/8 in file). Pass.
+- Outstanding: none.
 
-### R2 Title hook - Status: Not Started
-- Notes: - 
-- Files changed: - 
-- Tests: - 
-- Outstanding: - 
+### R2 Title hook - Status: Verified (Phase 0, uncommitted working tree at time of writing)
+- Notes: Provider-scoped title hook answers cached Vibe title (cleaned) or fallback first user line; answer claimed in registry. Later Vibe titles adopt via ctx.session.get/update only while the host still shows the plugin-owned title; a user rename clears the claim forever. Title adoption relies on Session.Info.title + update({sessionID,title}) verified in installed @opencode/client types (api.d.ts SessionUpdateInput).
+- Files changed: opencode-vibe-provider/src/title.ts (new), sessions.ts (title cache/claim/observe + onVibeTitle dep), index.ts (title hook + adoption wiring + dispose).
+- Tests: unit title.test.ts (clean/fallback matrix), sessions.test.ts title cache/claim/callback case, provider loading integration on real opencode serve (hook registers). Pass.
+- Outstanding: live adoption against a real Vibe title was not exercised (no live prompt from automation, per discipline); covered by fake-agent + stub paths.
 
-### R3 thought_level + first-write - Status: Not Started
-- Notes: prerequisite core-type extension (section 11 V1).
-- Files changed: - 
-- Tests: - 
-- Outstanding: decide raw `_meta` retention vs narrow fields.
+### R3 thought_level + first-write - Status: Verified (Phase 0, uncommitted working tree at time of writing)
+- Notes: Prerequisite done (V1): ConfigOption.category preserved in core mapping (narrow field only; no raw _meta retained - decision: narrow fields, consistent with existing bounded mapping). thinkingOptionId() resolves by category with thinking fallback. Fresh children always write model (modelId starts empty) and write thinking on first configured level (thinking starts null); repeats skip. Thinking write errors now surface and refuse the turn before any prompt (was swallowed).
+- Files changed: src/core/types.ts, src/session/manager.ts (mapConfigOptions), opencode-vibe-provider/src/prompt.ts (thinkingOptionId), sessions.ts, language-model.ts; tests/helpers/stub-agent.ts (category/id/fail knobs).
+- Tests: root session.test.ts category case; provider sessions.test.ts category-resolution + rejection-surfaces cases; language-model thinking case. Pass.
+- Outstanding: none for Phase 0. Verify/attest beyond facade confirm deferred (not in Phase 0 scope as worded).
 
-### R4 fs/terminal opt-out - Status: Not Started
-- Notes: prerequisite `VibeCoreOptions` handlers plumbing (section 11 V3).
-- Files changed: - 
-- Tests: - 
-- Outstanding: confirm delegate plugin also opts out (expected yes).
+### R4 fs/terminal opt-out - Status: Verified (Phase 0, uncommitted working tree at time of writing)
+- Notes: Prerequisite done (V3): VibeCoreOptions.handlers passed to AcpClient. Provider persistent + ephemeral paths and delegate execute pass {fs:false, terminal:false}; CLI defaults unchanged. Wire note: the ACP SDK serialises fs with false flags even when nothing is offered, so "not offered" is asserted as read/write !== true (fake-agent log gained initialize clientCapabilities).
+- Files changed: src/vibe/index.ts, opencode-vibe-provider/src/sessions.ts, language-model.ts, opencode-plugin/src/execute.ts, tests/fake-agent/fake-agent.mjs (log params for initialize).
+- Tests: provider integration wire assertion (initialize capabilities), stub options assertions (provider + delegate execute.test.ts), root capability tests unchanged. Pass.
+- Outstanding: none.
 
-### R5 AGENTS dedup + identity note - Status: Not Started
-- Notes: prerequisite `SessionHandle._meta` (section 11 V2).
-- Files changed: - 
-- Tests: - 
-- Outstanding: - 
+### R5 AGENTS dedup + identity note - Status: Verified (Phase 0, uncommitted working tree at time of writing)
+- Notes: Prerequisite done (V2): validated WorkspaceTrust on SessionHandle from session/new + session/load _meta (unknown words dropped, trust never guessed). Strip is exact-content (BOM/CRLF tolerant), project file trusted-only, VIBE_HOME ungated, config-dir/parent/CLAUDE.md untouched. Identity note prepended via prompt HEADER on seed/ephemeral renders. Trust threaded through registry entries (incl. retired) and ephemeral handle.
+- Files changed: src/session/types.ts, src/session/index.ts, src/session/manager.ts (workspaceTrustOf), src/vibe/index.ts (type export), opencode-vibe-provider/src/instructions.ts (new), prompt.ts, sessions.ts, language-model.ts, NOTICE.
+- Tests: root session.test.ts trust cases (trusted kept, bogus dropped); provider instructions.test.ts matrix (trusted/untrusted/session/unknown, content mismatch, parent/config/CLAUDE kept, CRLF) + promptToTask seed case. Pass.
+- Outstanding: dedup decisions depend on the delivering session/new|load answer; ephemeral calls use their fresh session answer. No live Vibe trust answer sampled (automation discipline).
 
 ### R6 Streaming parts - Status: Not Started
 - Notes: - 
@@ -650,6 +650,34 @@ changes) in the implementing commit.
  live-verification points pass in a manual warned session (default-on decision
  recorded in section 10); R16 fork/rewind/catch-up scenarios green; R17 spawn-count tests
  green or formally Deferred with rationale.
+
+**Phase 0 completion record (2026-12-11):** R1-R5 Implemented + Verified in the
+working tree (uncommitted at the time of writing, per task instruction; commit
+follows as its own Phase 0 commit with this file). Root gates: build, typecheck,
+lint, audit:mandate clean; root unit 333 tests and integration 49 tests pass
+(baselines 323/48 - new Phase 0 cases added); provider full suite 63 tests pass
+(11 files; baseline 48) including fake-agent integration with the R4 wire
+assertion and real-server loading; delegate plugin full suite 365 tests pass
+(29 files). No live model
+prompt was sent by automation. Known honest limits: R2 adoption and R5 trust
+answers are proven against fake/stub agents, not sampled from a live Vibe session;
+the ACP SDK serialises fs with false flags when unadvertised, so R4 asserts
+capability truth rather than key absence.
+
+**Phase 1 prerequisites (entry conditions):** (1) Phase 0 committed. (2) R7 needs
+real `usage_update` counter shapes - capture from fake-agent scenarios first; if
+real captures are wanted they require a manual, warned live session (never from
+automation). (3) R8 needs `_meta.thinking_levels` on model choices - core
+`ConfigOptionChoice` has no `_meta` yet (same narrow-extension pattern as R3's
+category: add bounded fields, do not retain raw meta); storage adapter from R11 is
+Phase 2, so R8 caching uses the config-dir file or an interim storage shim -
+decide in R8 PR. (4) R6 needs the facade activity/reducer mapping for
+thought/tool/plan in provider-consumable form (`src/vibe/activity.ts` exists;
+provider `onEvent` is raw - choose mapping reuse vs raw parse in R6 PR).
+(5) R10 key list must include future Phase 2/3 keys reserved (`allowPayg`,
+`thinking`, `thinkingByModel`, `hostTools`) or be extended then - decide in R10 PR.
+(6) R9 router is independent and may land first in Phase 1. D2/D3 (section 10)
+remain open but do not block Phase 1 (R12/R14 are Phase 2).
 
 Per-item "Verified" additionally requires: tracking entry (section 8) completed in the
 implementing commit; no live model prompt sent by automation at any point.

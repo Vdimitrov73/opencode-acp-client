@@ -10,7 +10,8 @@
  * reload, `ctx.aisdk.hook` ("sdk" supplies the language-model factory),
  * `ctx.session.hook` ("model.request" stamps the session directory the call
  * must run in; "compaction" answers host compaction deterministically with
- * no model call, src/compaction.ts).
+ * no model call, src/compaction.ts; "title" answers title requests from
+ * the cached Vibe title or the first user line, src/title.ts).
  * The cleanup disposes the registrations and then the guard.
  *
  * Global process handlers: exactly one (`installReapOnlyGuard`), removed in
@@ -34,6 +35,7 @@ import {
 } from "./language-model.js";
 import { taskCharsForContext } from "./prompt.js";
 import { SessionRegistry } from "./sessions.js";
+import { fallbackTitle } from "./title.js";
 import { buildCatalog, PACKAGE_NAME, PROVIDER_ID, PROVIDER_PACKAGE } from "./publish.js";
 import { createSemaphore } from "./semaphore.js";
 
@@ -94,14 +96,37 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
       };
       // Persistent per-OpenCode-session Vibe sessions (Tier 2); the language
       // model falls back to ephemeral calls when no session id is present.
+      const sessionsHolder: { current?: SessionRegistry } = {};
       const sessions = new SessionRegistry({
         ...(createAgent === undefined ? {} : { createAgent }),
         ...(options.binary === undefined ? {} : { executablePath: options.binary }),
         ...(options.args === undefined ? {} : { agentArgs: options.args }),
         permission: permissionSource,
         trackAgent,
+        // A later Vibe title replaces the host title only while the host
+        // still shows a title this plugin owns; a user rename wins forever.
+        onVibeTitle: async (sessionID, title) => {
+          const registry = sessionsHolder.current;
+          if (registry === undefined) return;
+          const located = (await (ctx.session.get as (input: unknown) => Promise<unknown>)({
+            sessionID,
+          })) as { readonly title?: unknown } | null;
+          const current =
+            typeof located?.title === "string" ? located.title : undefined;
+          if (current === undefined) return;
+          if (!registry.ownsTitle(sessionID, current)) {
+            registry.clearClaimedTitle(sessionID);
+            return;
+          }
+          await (ctx.session.update as (input: unknown) => Promise<void>)({
+            sessionID,
+            title,
+          });
+          registry.adoptTitle(sessionID, title);
+        },
         ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
       });
+      sessionsHolder.current = sessions;
 
       const modelDeps: VibeModelDeps = {
         semaphore,
@@ -174,6 +199,26 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         { providerID: PROVIDER_ID },
       );
 
+      // Title requests are answered without a model call: Vibe's cached
+      // session title when it has arrived, else the first user line. The
+      // answer is claimed so a later Vibe title can still be adopted while
+      // the host shows it (see onVibeTitle above).
+      const titleRegistration = await ctx.session.hook(
+        "title",
+        (event) => {
+          const sessionID = String(event.sessionID);
+          let answer: string;
+          try {
+            answer = sessions.titleFor(sessionID) ?? fallbackTitle(event.messages);
+          } catch {
+            answer = "Vibe session";
+          }
+          event.result = answer;
+          sessions.claimTitle(sessionID, answer);
+        },
+        { providerID: PROVIDER_ID },
+      );
+
       // Deleted OpenCode sessions retire their Vibe session immediately.
       let stopped = false;
       void (async () => {
@@ -192,6 +237,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
 
       return async () => {
         stopped = true;
+        await titleRegistration.dispose();
         await compactionRegistration.dispose();
         await sessionRegistration.dispose();
         await sdkRegistration.dispose();

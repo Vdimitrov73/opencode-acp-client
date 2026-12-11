@@ -45,6 +45,7 @@ import {
   type SessionHandle,
   type SessionListOptions,
   type SessionListPage,
+  type WorkspaceTrust,
 } from "./types.js";
 
 export const DEFAULT_CANCEL_TIMEOUT_MS = 5_000;
@@ -179,6 +180,7 @@ export class SessionManager {
       createdAt: this.now(),
       modes: mapModes(response.modes),
       configOptions: mapConfigOptions(response.configOptions),
+      ...workspaceTrustOf(response),
       resumed: false,
     };
     this.activeSession = handle;
@@ -427,6 +429,7 @@ export class SessionManager {
         createdAt: this.now(),
         modes: mapModes(response.modes),
         configOptions: mapConfigOptions(response.configOptions),
+        ...workspaceTrustOf(response),
         resumed: true,
       };
       this.activeSession = handle;
@@ -726,6 +729,25 @@ function mapModes(
   }));
 }
 
+/**
+ * `_meta.workspace_trust.status` of a session/new or session/load answer,
+ * kept only when it is exactly one of the three ACP words. Anything else
+ * (absent, malformed, unknown word) yields no field: consumers must treat a
+ * missing trust as "not proven trusted", never as trusted.
+ */
+function workspaceTrustOf(response: unknown): { readonly workspaceTrust?: WorkspaceTrust } {
+  if (typeof response !== "object" || response === null) return {};
+  const meta = (response as { readonly _meta?: unknown })._meta;
+  if (typeof meta !== "object" || meta === null) return {};
+  const trust = (meta as { readonly workspace_trust?: unknown }).workspace_trust;
+  if (typeof trust !== "object" || trust === null) return {};
+  const status = (trust as { readonly status?: unknown }).status;
+  if (status === "trusted" || status === "session" || status === "untrusted") {
+    return { workspaceTrust: status };
+  }
+  return {};
+}
+
 /** Bounds for advertised select choices kept on the session handle. */
 const MAX_CONFIG_CHOICES = 256;
 const MAX_CONFIG_CHOICE_VALUE_CHARS = 512;
@@ -736,11 +758,15 @@ function mapConfigOptions(
 ): readonly ConfigOption[] | null {
   if (options === null || options === undefined) return null;
   return options.map((option) => {
+    const category = (option as { readonly category?: unknown }).category;
     const mapped: ConfigOption = {
       id: option.id,
       name: option.name,
       type: option.type,
       value: option.currentValue,
+      ...(typeof category === "string" && category.length > 0 && category.length <= 100
+        ? { category }
+        : {}),
     };
     if (option.type === "select") {
       return { ...mapped, options: mapConfigChoices(option.options) };

@@ -202,6 +202,9 @@ export function createExecute(
       progress.note("start", `starting Mistral Vibe in ${cwd}`);
       agent = await createAgent({
         projectDir: cwd,
+        // No client fs/terminal in plugin mode: Vibe keeps its native tools,
+        // so every operation is an ACP permission request OpenCode decides.
+        handlers: { fs: false, terminal: false },
         permissionTimeoutMs,
         permissionHandler: bridge,
         onEvent: (event) => {

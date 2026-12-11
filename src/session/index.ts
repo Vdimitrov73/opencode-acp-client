@@ -22,4 +22,5 @@ export {
   type SessionHandle,
   type SessionListOptions,
   type SessionListPage,
+  type WorkspaceTrust,
 } from "./types.js";

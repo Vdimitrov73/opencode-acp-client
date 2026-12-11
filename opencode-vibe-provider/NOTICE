@@ -1,6 +1,7 @@
 opencode-vibe-provider
 
-This package's compaction summary (src/compaction.ts) is adapted from
+This package's compaction summary (src/compaction.ts), instruction dedup
+(src/instructions.ts) and session titles (src/title.ts) are adapted from
 PVLPM/opencode-vibe-agent (https://github.com/PVLPM/opencode-vibe-agent),
 used under the MIT License:
 

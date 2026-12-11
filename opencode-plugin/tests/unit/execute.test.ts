@@ -192,6 +192,8 @@ describe("createExecute: happy path and identity", () => {
 
     expect(plugin.sessionGet).toHaveBeenCalledWith({ sessionID: "ses_test" });
     expect(agent.options().projectDir).toBe(realpathSync(project));
+    // Phase 0 R4: delegate children advertise no client fs/terminal.
+    expect(agent.options().handlers).toEqual({ fs: false, terminal: false });
     expect(agent.options().projectDir).not.toBe(PLUGIN_DIR);
     expect(trackProcessManager).toHaveBeenCalledWith(agent.agent.processManager);
     expect(untrack).toHaveBeenCalledTimes(1);

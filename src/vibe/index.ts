@@ -22,7 +22,7 @@ import type {
   DisconnectEvent,
   SessionUpdateEvent,
 } from "../acp/index.js";
-import { AcpClient, CLIENT_NAME } from "../acp/index.js";
+import { AcpClient, CLIENT_NAME, type AcpClientHandlers } from "../acp/index.js";
 import type { AppConfig } from "../core/config.js";
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
@@ -46,7 +46,7 @@ import { ActivityEmitter, type ActivityEvent } from "./activity.js";
 
 export type { PendingPermission } from "../core/permissions.js";
 export type { CapabilityLedger, DisconnectEvent, SessionUpdateEvent } from "../acp/index.js";
-export type { PromptResult, SessionHandle } from "../session/index.js";
+export type { PromptResult, SessionHandle, WorkspaceTrust } from "../session/index.js";
 export { MAX_MODEL_ALIAS_CHARS } from "../session/index.js";
 export type { ConfigOption, ConfigOptionChoice } from "../core/types.js";
 export type { Unsubscribe } from "../core/types.js";
@@ -107,6 +107,14 @@ export interface VibeCoreOptions {
     request: PendingPermission,
   ) => Promise<{ readonly kind: "allow_once" } | { readonly kind: "deny" }>;
   readonly onEvent?: (event: SessionUpdateEvent) => void;
+  /**
+   * ACP client handler overrides handed to `AcpClient`. Passing
+   * `{ fs: false, terminal: false }` advertises neither client capability,
+   * so the agent keeps its native tools (plugin consumers do this so every
+   * operation flows through OpenCode permission asserts). Omitted keeps the
+   * CLI defaults: jail-guarded fs/terminal handlers for the project root.
+   */
+  readonly handlers?: AcpClientHandlers;
   /**
    * Normalized activity stream (layer-1 sanitized, thought text discarded).
    * Additive: `onEvent` and its consumers keep their exact behavior.
@@ -398,6 +406,7 @@ export async function createVibeAgent(
       process: handle,
       clientInfo: options.clientInfo ?? DEFAULT_CLIENT_INFO,
       projectRoot: projectDir,
+      ...(options.handlers === undefined ? {} : { handlers: options.handlers }),
       logger,
       requestTimeoutMs,
     });

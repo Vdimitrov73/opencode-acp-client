@@ -3,7 +3,11 @@ import type {
   LanguageModelV3CallOptions,
   LanguageModelV3StreamPart,
 } from "@ai-sdk/provider";
-import { VibeLanguageModel, CWD_HEADER } from "../../src/language-model.js";
+import {
+  VibeLanguageModel,
+  CWD_HEADER,
+  toFinishReason,
+} from "../../src/language-model.js";
 import { createSemaphore } from "../../src/semaphore.js";
 import { makeStubCreateAgent } from "../helpers/stub-agent.js";
 
@@ -168,5 +172,25 @@ describe("VibeLanguageModel", () => {
     } as never;
     await expect(handler(unknownRequest)).resolves.toEqual({ kind: "deny" });
     expect(assert).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables client fs/terminal for provider children", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore: createSemaphore(1),
+      createAgent: stub.createAgent,
+    });
+    await model.doGenerate(callOptions({ headers: { [CWD_HEADER]: "/tmp/opencode-lm-cwd" } }));
+    expect(stub.calls.options[0]?.handlers).toEqual({ fs: false, terminal: false });
+  });
+});
+
+describe("toFinishReason", () => {
+  it("maps deliberate turn ends to stop, never error/other", () => {
+    for (const raw of ["end_turn", "cancelled", "refusal", "max_turn_requests"]) {
+      expect(toFinishReason(raw)).toEqual({ unified: "stop", raw });
+    }
+    expect(toFinishReason("max_tokens")).toEqual({ unified: "length", raw: "max_tokens" });
+    expect(toFinishReason("something-new")).toEqual({ unified: "other", raw: "something-new" });
   });
 });

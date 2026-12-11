@@ -185,7 +185,19 @@ describe("vibe provider against the fake agent", () => {
 
     const events = readJsonl(eventsPath);
     expect(events.filter((event) => event["event"] === "session_new")).toHaveLength(1);
-    const methods = readJsonl(logPath).map((entry) => entry["method"]);
+    const requests = readJsonl(logPath);
+    const initialize = requests.find((entry) => entry["method"] === "initialize");
+    const capabilities = initialize?.["clientCapabilities"] as
+      | Record<string, unknown>
+      | null
+      | undefined;
+    // Phase 0 R4: provider children do not offer client fs/terminal. The
+    // SDK may still serialise fs with false flags; offered means true.
+    const fs = capabilities?.["fs"] as Record<string, unknown> | undefined;
+    expect(fs?.["readTextFile"]).not.toBe(true);
+    expect(fs?.["writeTextFile"]).not.toBe(true);
+    expect(capabilities?.["terminal"]).not.toBe(true);
+    const methods = requests.map((entry) => entry["method"]);
     expect(methods.filter((method) => method === "session/prompt")).toHaveLength(2);
     expect(methods.filter((method) => method === "session/set_config_option")).toHaveLength(1);
     expect(await fakeAgentProcesses()).toBeLessThanOrEqual(before);
