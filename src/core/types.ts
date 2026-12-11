@@ -93,11 +93,19 @@ export interface SessionMode {
 /** Boolean config options are gated on an advertised client capability. */
 export type ConfigOptionValue = string | boolean;
 
+/** One selectable value of a `select` config option (bounded choice list). */
+export interface ConfigOptionChoice {
+  readonly value: string;
+  readonly name: string;
+}
+
 export interface ConfigOption {
   readonly id: string;
   readonly name: string;
   readonly type: string;
   readonly value: ConfigOptionValue;
+  /** Advertised choices for `select` options; absent for other types. */
+  readonly options?: readonly ConfigOptionChoice[];
 }
 
 export interface SessionSummary {

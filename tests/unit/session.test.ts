@@ -39,6 +39,12 @@ interface AgentConfig {
   readonly closeError?: ((sessionId: string) => acp.RequestError | null) | undefined;
   readonly replayOnLoad?: boolean;
   readonly sessions?: readonly acp.SessionInfo[];
+  readonly configOptions?: readonly acp.SessionConfigOption[];
+  readonly setConfigOptions?:
+    | readonly acp.SessionConfigOption[]
+    | ((value: string) => readonly acp.SessionConfigOption[])
+    | undefined;
+  readonly setConfigOptionError?: acp.RequestError | undefined;
 }
 
 interface InProcessAgent {
@@ -47,6 +53,7 @@ interface InProcessAgent {
   readonly notifications: string[];
   readonly newSessionParams: acp.NewSessionRequest[];
   readonly listParams: acp.ListSessionsRequest[];
+  readonly setConfigOptionParams: acp.SetSessionConfigOptionRequest[];
   close(): void;
 }
 
@@ -56,6 +63,21 @@ function textChunk(text: string, messageId = "msg-unit-1"): acp.SessionUpdate {
     content: { type: "text", text },
     messageId,
   };
+}
+
+function modelOptions(current: string): acp.SessionConfigOption[] {
+  return [
+    {
+      id: "model",
+      name: "Model",
+      type: "select",
+      currentValue: current,
+      options: [
+        { value: "fake-model-a", name: "Fake Model A" },
+        { value: "fake-model-b", name: "Fake Model B" },
+      ],
+    },
+  ];
 }
 
 async function sendUpdate(
@@ -73,6 +95,7 @@ function createAgent(config: AgentConfig = {}): InProcessAgent {
   const notifications: string[] = [];
   const newSessionParams: acp.NewSessionRequest[] = [];
   const listParams: acp.ListSessionsRequest[] = [];
+  const setConfigOptionParams: acp.SetSessionConfigOptionRequest[] = [];
   let counter = 0;
 
   const handle: ProcessHandle = {
@@ -107,7 +130,24 @@ function createAgent(config: AgentConfig = {}): InProcessAgent {
       throw config.newSessionError;
     }
     counter += 1;
-    return { sessionId: `sess-unit-${counter}` };
+    return {
+      sessionId: `sess-unit-${counter}`,
+      ...(config.configOptions === undefined
+        ? {}
+        : { configOptions: [...config.configOptions] }),
+    };
+  });
+  app.onRequest(acp.methods.agent.session.setConfigOption, (ctx) => {
+    requests.push("session/set_config_option");
+    setConfigOptionParams.push(ctx.params);
+    if (config.setConfigOptionError !== undefined) {
+      throw config.setConfigOptionError;
+    }
+    const options =
+      typeof config.setConfigOptions === "function"
+        ? config.setConfigOptions(String(ctx.params.value))
+        : (config.setConfigOptions ?? config.configOptions ?? []);
+    return { configOptions: [...options] };
   });
   app.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
     requests.push("session/prompt");
@@ -163,6 +203,7 @@ function createAgent(config: AgentConfig = {}): InProcessAgent {
     notifications,
     newSessionParams,
     listParams,
+    setConfigOptionParams,
     close: () => {
       connection.close();
     },
@@ -320,6 +361,131 @@ describe("SessionManager prompt streaming", () => {
     deferred.resolve({ stopReason: "end_turn" });
     await expect(first).resolves.toMatchObject({ stopReason: "end_turn" });
     expect(harness.agent.requests.filter((r) => r === "session/prompt")).toHaveLength(1);
+  });
+});
+
+describe("SessionManager setModel", () => {
+  it("applies an advertised model, sends the exact request and updates the handle", async () => {
+    const harness = await startHarness({
+      configOptions: modelOptions("fake-model-a"),
+      setConfigOptions: (value) => modelOptions(value),
+    });
+    const handle = await harness.manager.newSession(harness.project);
+    const advertised = handle.configOptions?.find((option) => option.id === "model");
+    expect(advertised?.options?.map((choice) => choice.value)).toEqual([
+      "fake-model-a",
+      "fake-model-b",
+    ]);
+
+    const confirmed = await harness.manager.setModel("fake-model-b");
+    expect(confirmed.value).toBe("fake-model-b");
+    expect(harness.agent.setConfigOptionParams).toHaveLength(1);
+    expect(harness.agent.setConfigOptionParams[0]).toMatchObject({
+      sessionId: handle.sessionId,
+      configId: "model",
+      value: "fake-model-b",
+    });
+    expect(
+      harness.manager.active?.configOptions?.find((option) => option.id === "model")?.value,
+    ).toBe("fake-model-b");
+  });
+
+  it("flattens grouped advertised choices onto the handle", async () => {
+    const grouped: acp.SessionConfigOption[] = [
+      {
+        id: "model",
+        name: "Model",
+        type: "select",
+        currentValue: "fake-model-a",
+        options: [
+          {
+            group: "fake-group",
+            name: "Fake group",
+            options: [{ value: "fake-model-a", name: "Fake Model A" }],
+          },
+        ],
+      },
+    ];
+    const harness = await startHarness({ configOptions: grouped });
+    const handle = await harness.manager.newSession(harness.project);
+    expect(
+      handle.configOptions
+        ?.find((option) => option.id === "model")
+        ?.options?.map((choice) => choice.value),
+    ).toEqual(["fake-model-a"]);
+  });
+
+  it("rejects an unadvertised model before sending anything", async () => {
+    const harness = await startHarness({
+      configOptions: modelOptions("fake-model-a"),
+      setConfigOptions: (value) => modelOptions(value),
+    });
+    await harness.manager.newSession(harness.project);
+    await expect(harness.manager.setModel("nope")).rejects.toThrow(
+      /unknown model 'nope'.*fake-model-a/,
+    );
+    expect(harness.agent.requests).not.toContain("session/set_config_option");
+  });
+
+  it("rejects when the agent advertises no model option", async () => {
+    const harness = await startHarness({});
+    await harness.manager.newSession(harness.project);
+    await expect(harness.manager.setModel("fake-model-b")).rejects.toThrow(
+      /does not advertise a selectable 'model'/,
+    );
+    expect(harness.agent.requests).not.toContain("session/set_config_option");
+  });
+
+  it("rejects when the agent response does not confirm the selection", async () => {
+    const harness = await startHarness({ configOptions: modelOptions("fake-model-a") });
+    await harness.manager.newSession(harness.project);
+    await expect(harness.manager.setModel("fake-model-b")).rejects.toThrow(
+      /did not confirm model selection 'fake-model-b'.*no model option|did not confirm model selection 'fake-model-b'.*'fake-model-a'/,
+    );
+  });
+
+  it("maps an agent rejection of set_config_option to SessionError", async () => {
+    const harness = await startHarness({
+      configOptions: modelOptions("fake-model-a"),
+      setConfigOptionError: new acp.RequestError(-32602, "Unknown config option value"),
+    });
+    await harness.manager.newSession(harness.project);
+    await expect(harness.manager.setModel("fake-model-b")).rejects.toBeInstanceOf(SessionError);
+    await expect(harness.manager.setModel("fake-model-b")).rejects.toThrow(
+      /session\/set_config_option rejected: Unknown config option value/,
+    );
+  });
+
+  it("rejects invalid aliases and calls without a session without any wire request", async () => {
+    const harness = await startHarness({
+      configOptions: modelOptions("fake-model-a"),
+      setConfigOptions: (value) => modelOptions(value),
+    });
+    await expect(harness.manager.setModel("fake-model-b")).rejects.toThrow(
+      /no session is active/,
+    );
+    await harness.manager.newSession(harness.project);
+    await expect(harness.manager.setModel("")).rejects.toBeInstanceOf(SessionError);
+    await expect(harness.manager.setModel("bad\nalias")).rejects.toBeInstanceOf(SessionError);
+    await expect(harness.manager.setModel("x".repeat(201))).rejects.toBeInstanceOf(SessionError);
+    expect(harness.agent.requests).not.toContain("session/set_config_option");
+  });
+
+  it("rejects while a prompt is in flight and leaves the turn untouched", async () => {
+    const deferred = createDeferred<acp.PromptResponse>();
+    const harness = await startHarness({
+      configOptions: modelOptions("fake-model-a"),
+      setConfigOptions: (value) => modelOptions(value),
+      onPrompt: () => deferred.promise,
+    });
+    await harness.manager.newSession(harness.project);
+    const first = harness.manager.prompt("one");
+    await expect(harness.manager.setModel("fake-model-b")).rejects.toBeInstanceOf(
+      PromptInFlightError,
+    );
+    deferred.resolve({ stopReason: "end_turn" });
+    await expect(first).resolves.toMatchObject({ stopReason: "end_turn" });
+    expect(harness.agent.requests).not.toContain("session/set_config_option");
   });
 });
 

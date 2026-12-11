@@ -8,6 +8,7 @@
 export {
   AUTH_SETUP_HINT,
   DEFAULT_CANCEL_TIMEOUT_MS,
+  MAX_MODEL_ALIAS_CHARS,
   SessionManager,
   type CancelHook,
   type PromptOptions,

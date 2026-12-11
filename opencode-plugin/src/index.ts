@@ -73,7 +73,10 @@ const TOOL_DESCRIPTION =
   "system: every request it makes is surfaced for approval and can only be " +
   "granted one time. Vibe performs the actual work and returns its findings or " +
   "implementation to OpenCode; use it when the task needs real code changes or " +
-  "terminal work rather than advice.";
+  "terminal work rather than advice. The optional model input names a Vibe " +
+  "model alias to select for this call (validated against the aliases " +
+  "vibe-acp advertises for the session); omit it to use Vibe's configured " +
+  "default model.";
 
 /**
  * Exit-only reap over every manager owned by an in-flight invocation. The guard
@@ -297,6 +300,16 @@ export default Plugin.define({
               minimum: 1_000,
               maximum: 3_600_000,
               description: "Optional max execution duration ms.",
+            },
+            model: {
+              type: "string",
+              minLength: 1,
+              maxLength: 200,
+              description:
+                "Optional Vibe model alias to select for this call, as " +
+                "advertised by vibe-acp for the session. Omit to use " +
+                "Vibe's configured default model. An unknown alias fails " +
+                "before any prompt is sent.",
             },
           },
           required: ["task"],

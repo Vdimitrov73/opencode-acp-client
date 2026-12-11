@@ -210,6 +210,7 @@ reasoning.
 | `task` | string, min length 1 | yes | Complete description; the only channel to Vibe |
 | `cwd` | string | no | Must resolve inside the session workspace; relative values resolve against it |
 | `timeoutMs` | integer, 1000..3600000 | no | Execution cap for the prompt turn; default 600000 ms |
+| `model` | string, 1..200 chars | no | Vibe model alias to select for this call (see below); omit for Vibe's configured default |
 
 `additionalProperties` is false; a non-string `cwd`, a non-integer
 `timeoutMs` or an out-of-range value fails the call before anything is spawned.
@@ -221,10 +222,34 @@ reasoning.
 2. Take the concurrency slot (default 1).
 3. Spawn `vibe-acp`, complete the ACP `initialize` handshake, open one session
    for that workspace.
-4. Send one `session/prompt` with the task; surface each Vibe permission
+4. If `model` was given, select it with `session/set_config_option`
+   (config id `model`, see "Model selection"), then send one
+   `session/prompt` with the task; surface each Vibe permission
    request through OpenCode's native prompt; emit throttled status lines.
 5. Dispose the subprocess and the ACP client in a `finally`, then release the
    slot.
+
+### Model selection
+
+`vibe-acp` itself takes no model flag (its argv is only `-h`/`-v`/`--setup`),
+and the child environment is built from a strict allowlist, so a
+`VIBE_ACTIVE_MODEL` variable set for OpenCode does **not** reach the harness.
+Model choice therefore goes through the ACP session: `session/new` returns
+`configOptions` including a selectable `model` whose options are the aliases
+the harness advertises (the same aliases the interactive `vibe` CLI offers;
+the interactive flag is `vibe --model <ALIAS>`).
+
+- Omit `model`: the delegation uses Vibe's configured default
+  (`active_model` in your own Vibe configuration, changed by the interactive
+  `vibe` CLI) and the report has no `model:` line.
+- Give `model`: after session creation the plugin validates the alias
+  against the advertised choices and sends `session/set_config_option`
+  (`configId: "model"`). An unadvertised alias, a missing model option, or a
+  response that does not confirm the value fails the call with `failed`
+  **before any prompt is sent**, so a typo costs no model turn. A confirmed
+  selection is shown as a `model:` header line in the report.
+- Only the `model` config id is settable; `thinking`, `max_turns` and other
+  ids are not exposed by this tool.
 
 ## Result schema
 
@@ -233,7 +258,7 @@ or `failed`). The report is plain text with these sections:
 
 | Section | Meaning |
 |---|---|
-| Header | `status`, `cwd`, `vibe` (agent name + version when known) |
+| Header | `status`, `cwd`, `vibe` (agent name + version when known), `model` (only when a per-call model selection was confirmed) |
 | `stop reason`, `duration`, `usage` | ACP prompt result; usage only when Vibe reports it |
 | `SUMMARY (reported by Vibe)` | First paragraph of Vibe's own text, capped |
 | `IMPLEMENTATION (observed on the wire)` | Mutating/execute tool calls seen in ACP updates |

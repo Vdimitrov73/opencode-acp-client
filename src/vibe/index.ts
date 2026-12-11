@@ -29,6 +29,7 @@ import {
   DEFAULT_STARTUP_TIMEOUT_MS,
 } from "../core/config.js";
 import { AppError } from "../core/errors.js";
+import type { ConfigOption } from "../core/types.js";
 import type { Logger } from "../core/logging.js";
 import type { PendingPermission } from "../core/permissions.js";
 import type { Unsubscribe } from "../core/types.js";
@@ -46,6 +47,8 @@ import { ActivityEmitter, type ActivityEvent } from "./activity.js";
 export type { PendingPermission } from "../core/permissions.js";
 export type { CapabilityLedger, DisconnectEvent, SessionUpdateEvent } from "../acp/index.js";
 export type { PromptResult, SessionHandle } from "../session/index.js";
+export { MAX_MODEL_ALIAS_CHARS } from "../session/index.js";
+export type { ConfigOption, ConfigOptionChoice } from "../core/types.js";
 export type { Unsubscribe } from "../core/types.js";
 export {
   ACTIVITY_CAPS,
@@ -127,6 +130,14 @@ export interface VibeAgent {
   readonly processManager: ProcessManager;
   /** ACP session/new for the project directory; one session per client. */
   createSession(): Promise<SessionHandle>;
+  /**
+   * Selects the model for the active session (session/set_config_option,
+   * config id "model"), validated against the aliases advertised at
+   * session/new and confirmed by the agent's response. Call after
+   * createSession() and before runTask(); throws SessionError (or
+   * PromptInFlightError mid-turn) without sending any prompt.
+   */
+  setModel(model: string): Promise<ConfigOption>;
   /**
    * One task = one prompt. Aborting `opts.signal` cancels the turn
    * (session/cancel plus deny-all pending permissions) and the d18b70b
@@ -313,6 +324,9 @@ export async function createVibeAgent(
     return created;
   };
 
+  const setModel = async (model: string): Promise<ConfigOption> =>
+    requireSession().setModel(model);
+
   const close = async (): Promise<void> => {
     if (session === null) return;
     await session.shutdown();
@@ -467,6 +481,7 @@ export async function createVibeAgent(
       store,
       processManager,
       createSession,
+      setModel,
       runTask,
       cancel,
       close,

@@ -258,8 +258,9 @@ logs under `~/.vibe/logs`.
 
 - Protocol v1 only. A v2 answer closes the connection with an explicit error.
 - No authentication UI: authenticate with the official Vibe CLI.
-- No session resume/fork/delete/config-option UI; `session/load` and
-  `session/list` are used only when the agent advertises them.
+- No session resume/fork/delete/config-option UI in the CLI/TUI (the OpenCode
+  plugin accepts an optional per-call `model` alias instead); `session/load`
+  and `session/list` are used only when the agent advertises them.
 - No live model prompt has been run in this repository; the fake agent covers
   protocol behavior.
 - Windows and macOS behavior is implemented and unit-tested but was not

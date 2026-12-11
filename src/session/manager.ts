@@ -28,6 +28,7 @@ import {
 import type { Logger } from "../core/logging.js";
 import type {
   ConfigOption,
+  ConfigOptionChoice,
   SessionId,
   SessionMode,
   SessionSummary,
@@ -47,6 +48,9 @@ import {
 } from "./types.js";
 
 export const DEFAULT_CANCEL_TIMEOUT_MS = 5_000;
+
+/** Longest accepted model alias for setModel (matches the plugin schema). */
+export const MAX_MODEL_ALIAS_CHARS = 200;
 
 /** Shown on every auth failure; the fix lives in the official CLI, not here. */
 export const AUTH_SETUP_HINT =
@@ -186,6 +190,77 @@ export class SessionManager {
       resumed: false,
     });
     return handle;
+  }
+
+  /**
+   * Selects the model for the active session via session/set_config_option
+   * (config id "model"). The alias is validated against the choices the agent
+   * advertised in session/new, and the returned config options must confirm
+   * the selection; any mismatch throws before a prompt is sent, so a bad
+   * alias never spends a model turn. Other config ids are not settable here.
+   */
+  async setModel(model: string): Promise<ConfigOption> {
+    if (
+      typeof model !== "string" ||
+      model.trim().length === 0 ||
+      model.length > MAX_MODEL_ALIAS_CHARS ||
+      /[\u0000-\u001f\u007f]/.test(model)
+    ) {
+      throw new SessionError(
+        `model alias must be a non-empty string of at most ${MAX_MODEL_ALIAS_CHARS} characters without control characters`,
+      );
+    }
+    const handle = this.activeSession;
+    if (handle === null) {
+      throw new SessionError("no session is active; call newSession() or load() first");
+    }
+    if (this.pendingPrompt !== null) {
+      throw new PromptInFlightError(
+        `a prompt is already in flight for session '${handle.sessionId}'; ` +
+          "wait for it to settle or cancel it first",
+      );
+    }
+    const advertised = handle.configOptions?.find((option) => option.id === "model") ?? null;
+    if (advertised === null || advertised.type !== "select") {
+      throw new SessionError(
+        `agent does not advertise a selectable 'model' for session ${handle.sessionId}; ` +
+          `cannot select model '${model}'`,
+      );
+    }
+    const choices = advertised.options ?? [];
+    if (choices.length > 0 && !choices.some((choice) => choice.value === model)) {
+      const listed = choices
+        .slice(0, 16)
+        .map((choice) => choice.value)
+        .join(", ");
+      const extra = choices.length > 16 ? `, and ${choices.length - 16} more` : "";
+      throw new SessionError(
+        `unknown model '${model}' for session ${handle.sessionId}; advertised models: ${listed}${extra}`,
+      );
+    }
+
+    let response: acp.SetSessionConfigOptionResponse;
+    try {
+      response = await this.client.request<acp.SetSessionConfigOptionResponse>(
+        acp.methods.agent.session.setConfigOption,
+        { sessionId: handle.sessionId, configId: "model", value: model },
+      );
+    } catch (error) {
+      throw this.sessionFailure(error, "session/set_config_option");
+    }
+
+    const updated = mapConfigOptions(response?.configOptions);
+    const confirmed = updated?.find((option) => option.id === "model") ?? null;
+    if (confirmed === null || confirmed.value !== model) {
+      const current =
+        confirmed === null ? "no model option in the response" : `value '${String(confirmed.value)}'`;
+      throw new SessionError(
+        `agent did not confirm model selection '${model}' for session ${handle.sessionId} (${current})`,
+      );
+    }
+    this.activeSession = { ...handle, configOptions: updated };
+    this.logger?.info("model selected", { sessionId: handle.sessionId, model });
+    return confirmed;
   }
 
   /** Sends one text prompt and resolves with the agent's stop reason. */
@@ -639,16 +714,64 @@ function mapModes(
   }));
 }
 
+/** Bounds for advertised select choices kept on the session handle. */
+const MAX_CONFIG_CHOICES = 256;
+const MAX_CONFIG_CHOICE_VALUE_CHARS = 512;
+const MAX_CONFIG_CHOICE_NAME_CHARS = 256;
+
 function mapConfigOptions(
   options: readonly acp.SessionConfigOption[] | null | undefined,
 ): readonly ConfigOption[] | null {
   if (options === null || options === undefined) return null;
-  return options.map((option) => ({
-    id: option.id,
-    name: option.name,
-    type: option.type,
-    value: option.currentValue,
-  }));
+  return options.map((option) => {
+    const mapped: ConfigOption = {
+      id: option.id,
+      name: option.name,
+      type: option.type,
+      value: option.currentValue,
+    };
+    if (option.type === "select") {
+      return { ...mapped, options: mapConfigChoices(option.options) };
+    }
+    return mapped;
+  });
+}
+
+/**
+ * Flattens a select option's advertised choices (flat or grouped) into a
+ * bounded list. Values are kept verbatim (an over-long value is skipped, never
+ * truncated, so equality against a requested value stays exact); labels are
+ * display text and are capped.
+ */
+function mapConfigChoices(
+  options: acp.SessionConfigSelectOptions,
+): readonly ConfigOptionChoice[] {
+  const choices: ConfigOptionChoice[] = [];
+  const push = (value: unknown, name: unknown): void => {
+    if (choices.length >= MAX_CONFIG_CHOICES) return;
+    if (typeof value !== "string" || value.length === 0) return;
+    if (value.length > MAX_CONFIG_CHOICE_VALUE_CHARS) return;
+    choices.push({
+      value,
+      name:
+        typeof name === "string" && name.length > 0
+          ? name.slice(0, MAX_CONFIG_CHOICE_NAME_CHARS)
+          : value,
+    });
+  };
+  for (const entry of options) {
+    if (choices.length >= MAX_CONFIG_CHOICES) break;
+    const record = entry as { value?: unknown; options?: unknown };
+    if (Array.isArray(record.options)) {
+      for (const child of record.options) {
+        const childRecord = child as { value?: unknown; name?: unknown };
+        push(childRecord.value, childRecord.name);
+      }
+    } else {
+      push(record.value, (entry as { name?: unknown }).name);
+    }
+  }
+  return choices;
 }
 
 function mapSessionInfo(info: acp.SessionInfo): SessionSummary {

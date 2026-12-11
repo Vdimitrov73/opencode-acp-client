@@ -23,6 +23,7 @@ import { Error as ToolError } from "@opencode/plugin/promise/tool";
 import type { Result, ToolContext } from "@opencode/plugin/promise/tool";
 import {
   createVibeAgent,
+  MAX_MODEL_ALIAS_CHARS,
   type VibeAgent,
   type VibeCoreOptions,
 } from "opencode-acp-client/vibe";
@@ -67,6 +68,11 @@ export interface DelegateInput {
   readonly cwd?: string;
   /** Optional execution cap in ms; overrides the default. */
   readonly timeoutMs?: number;
+  /**
+   * Optional Vibe model alias, selected via session/set_config_option after
+   * session creation and before the prompt. Omitted uses Vibe's default.
+   */
+  readonly model?: string;
 }
 
 /** The asserted permission subset of the plugin context (method syntax). */
@@ -128,6 +134,7 @@ export function createExecute(
 
     const release = await deps.semaphore.acquire();
     let agent: VibeAgent | undefined;
+    let selectedModel: string | null = null;
     let untrack: (() => void) | undefined;
     const executionTimeoutMs = parsed.timeoutMs ?? defaultExecutionTimeoutMs;
     const runLog: RunLog = createRunLog();
@@ -207,6 +214,13 @@ export function createExecute(
       untrack = deps.trackProcessManager(agent.processManager);
       const session = await agent.createSession();
       progress.note("session", `Vibe session ${session.sessionId} ready`);
+      // Per-call model selection happens before the prompt (and before the
+      // execution cap arms): an unknown alias fails here, spending no turn.
+      if (parsed.model !== undefined) {
+        const selected = await agent.setModel(parsed.model);
+        selectedModel = String(selected.value);
+        progress.note("session", `Vibe model ${selectedModel} selected`);
+      }
       // The cap covers the prompt turn; spawn/initialize/session are already
       // bounded by the core startup (30 s) and ACP request (120 s) timeouts.
       executionBudget.start();
@@ -214,6 +228,7 @@ export function createExecute(
       const formatted = formatResult(result, {
         cwd,
         vibeVersion: versionOf(agent),
+        model: selectedModel,
         observed: runLog.snapshot(),
         aborted: context.signal.aborted,
         timedOutMs: executionBudget.fired ? executionTimeoutMs : null,
@@ -227,6 +242,7 @@ export function createExecute(
       const formatted = formatFailure(error, {
         cwd,
         vibeVersion: agent === undefined ? null : versionOf(agent),
+        model: selectedModel,
         observed: runLog.snapshot(),
         cancelled: context.signal.aborted,
         timedOutMs: executionBudget.fired ? executionTimeoutMs : null,
@@ -438,10 +454,25 @@ function parseInput(input: unknown): DelegateInput {
       message: `delegate_to_mistral_vibe 'timeoutMs' must be an integer between ${MIN_TIMEOUT_MS} and ${MAX_TIMEOUT_MS}`,
     });
   }
+  const model = record["model"];
+  if (
+    model !== undefined &&
+    (typeof model !== "string" ||
+      model.trim().length === 0 ||
+      model.length > MAX_MODEL_ALIAS_CHARS ||
+      /[\u0000-\u001f\u007f]/.test(model))
+  ) {
+    throw new ToolError({
+      message:
+        `delegate_to_mistral_vibe 'model' must be a non-empty string of at ` +
+        `most ${MAX_MODEL_ALIAS_CHARS} characters without control characters`,
+    });
+  }
   return {
     task,
     ...(cwd === undefined ? {} : { cwd }),
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    ...(model === undefined ? {} : { model }),
   };
 }
 

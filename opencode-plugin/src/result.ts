@@ -219,6 +219,8 @@ export interface ResultMeta {
   readonly cwd: string;
   /** `agentInfo.name version` from the initialize response, when known. */
   readonly vibeVersion: string | null;
+  /** Confirmed per-call model selection; absent/null keeps the old header. */
+  readonly model?: string | null;
   readonly observed: RunSnapshot;
   /** The caller's AbortSignal (user stop), not the execution timer. */
   readonly aborted: boolean;
@@ -229,6 +231,8 @@ export interface ResultMeta {
 export interface FailureMeta {
   readonly cwd: string;
   readonly vibeVersion: string | null;
+  /** Confirmed per-call model selection before the failure, when it happened. */
+  readonly model?: string | null;
   readonly observed: RunSnapshot;
   /** True when the user aborted (context.signal); false for a real failure. */
   readonly cancelled: boolean;
@@ -265,7 +269,7 @@ export function statusFromResult(
 
 export function formatResult(result: PromptResult, meta: ResultMeta): FormattedResult {
   const status = statusFromResult(result, meta);
-  const lines = header(status, meta.cwd, meta.vibeVersion);
+  const lines = header(status, meta.cwd, meta.vibeVersion, meta.model);
   lines.push(`stop reason: ${result.stopReason}`);
   lines.push(`duration: ${result.durationMs} ms`);
   if (result.usage !== undefined) {
@@ -285,7 +289,7 @@ export function formatResult(result: PromptResult, meta: ResultMeta): FormattedR
 
 export function formatFailure(error: unknown, meta: FailureMeta): FormattedResult {
   const status: DelegateStatus = meta.cancelled ? "cancelled" : "failed";
-  const lines = header(status, meta.cwd, meta.vibeVersion);
+  const lines = header(status, meta.cwd, meta.vibeVersion, meta.model);
   if (meta.timedOutMs !== null) {
     lines.push(`reason: execution timeout after ${meta.timedOutMs} ms`);
   } else if (meta.cancelled) {
@@ -305,10 +309,14 @@ function header(
   status: DelegateStatus,
   cwd: string,
   vibeVersion: string | null,
+  model?: string | null,
 ): string[] {
   const lines = ["Mistral Vibe delegation report", `status: ${status}`, `cwd: ${cwd}`];
   if (vibeVersion !== null && vibeVersion.trim().length > 0) {
     lines.push(`vibe: ${truncate(vibeVersion, MAX_LINE_CHARS)}`);
+  }
+  if (typeof model === "string" && model.trim().length > 0) {
+    lines.push(`model: ${truncate(model, MAX_LINE_CHARS)}`);
   }
   return lines;
 }

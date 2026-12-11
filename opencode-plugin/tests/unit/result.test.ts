@@ -145,6 +145,21 @@ describe("createRunLog", () => {
 });
 
 describe("formatResult", () => {
+  it("adds a model header line only when a model was selected", () => {
+    const base = {
+      cwd: "/project",
+      vibeVersion: "fake-vibe 0.0.0-test",
+      observed: EMPTY,
+      aborted: false,
+      timedOutMs: null,
+    };
+    const withModel = formatResult(result(), { ...base, model: "fake-model-b" });
+    expect(withModel.content).toContain("\nmodel: fake-model-b\n");
+
+    const withoutModel = formatResult(result(), base);
+    expect(withoutModel.content).not.toContain("\nmodel:");
+  });
+
   it("renders the locked report sections and both evidence classes", () => {
     const formatted = formatResult(result(), {
       cwd: "/project",

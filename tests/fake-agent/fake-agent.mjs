@@ -81,7 +81,27 @@ const MODIFIER_SCENARIOS = new Set([
   "perm-during-cancel",
   "permission-no-once",
   "init-error",
+  "model",
 ]);
+
+// `model` scenario: session/new advertises a selectable `model` config option
+// and session/set_config_option switches it (recorded as a set_config_option
+// event). Any other config id or value is rejected with -32602, like vibe-acp.
+const MODEL_VALUES = ["fake-model-a", "fake-model-b"];
+const MODEL_DEFAULT = MODEL_VALUES[0];
+
+function modelConfigOption(current) {
+  return {
+    id: "model",
+    name: "Model",
+    type: "select",
+    currentValue: current,
+    options: MODEL_VALUES.map((value) => ({
+      value,
+      name: value === "fake-model-a" ? "Fake Model A" : "Fake Model B",
+    })),
+  };
+}
 
 const ALL_SCENARIOS = new Set([...PROMPT_SCENARIOS, ...MODIFIER_SCENARIOS, "default"]);
 
@@ -983,9 +1003,26 @@ handleRequest(methods.agent.session.new, (ctx) => {
   sessionCounter += 1;
   const sessionId = `sess-fake-${sessionCounter}`;
   const cwd = ctx.params.cwd;
-  sessions.set(sessionId, { cwd, cancelled: false, turns: 0 });
+  sessions.set(sessionId, { cwd, cancelled: false, turns: 0, model: MODEL_DEFAULT });
   recordEvent("session_new", { sessionId, cwd });
+  if (hasScenario("model")) {
+    return { sessionId, configOptions: [modelConfigOption(MODEL_DEFAULT)] };
+  }
   return { sessionId };
+});
+
+handleRequest(methods.agent.session.setConfigOption, (ctx) => {
+  const { sessionId, configId, value } = ctx.params;
+  recordEvent("set_config_option", { sessionId, configId, value });
+  const session = sessions.get(sessionId);
+  if (!hasScenario("model") || !session) {
+    throw new RequestError(-32602, `Unknown session: ${sessionId}`, { sessionId });
+  }
+  if (configId !== "model" || !MODEL_VALUES.includes(value)) {
+    throw new RequestError(-32602, `Unknown config option value: ${configId}=${value}`);
+  }
+  session.model = value;
+  return { configOptions: [modelConfigOption(value)] };
 });
 
 handleRequest(methods.agent.session.load, async (ctx) => {

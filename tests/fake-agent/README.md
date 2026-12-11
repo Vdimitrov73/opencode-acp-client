@@ -17,8 +17,8 @@ node tests/fake-agent/fake-agent.mjs [--scenario <name>]... [--error-code <n>] [
 
 `--scenario` may be repeated or take a comma-separated list. At most one *prompt*
 scenario can be selected per process; `auth-required`, `no-caps`, `forget-session`,
-`log-requests`, `late-updates`, `perm-during-cancel`, `permission-no-once` and
-`init-error` are additive modifiers. Exit code `2` means a usage error; `--help` prints usage to
+`log-requests`, `late-updates`, `perm-during-cancel`, `permission-no-once`,
+`init-error` and `model` are additive modifiers. Exit code `2` means a usage error; `--help` prints usage to
 stdout and exits `0`.
 
 ## Scenarios
@@ -47,6 +47,7 @@ stdout and exits `0`.
 | `perm-during-cancel` | Additive with `permission`: while the approval request is pending, polls that session's `cancelled` flag (up to 4 s) and records `permission_cancel_wait`. The prompt waits up to 5 s for the client to answer the pending request (`cancelled`), recording `permission_answer_timeout` if it never does, then resolves `refusal` as usual. |
 | `permission-no-once` | Additive with `permission`: the request offers only `allow_always` and `reject_once` (no one-time allow option). A client that only answers with the request's own one-time option must send `cancelled`. |
 | `init-error` | Additive: `initialize` answers JSON-RPC `-32603` "initialize refused" instead of the normal result. A client must fail startup before sending `session/new`. |
+| `model` | Additive modifier: `session/new` advertises a selectable `model` config option (`fake-model-a` current, `fake-model-b` alternative) and `session/set_config_option` switches it, recording a `set_config_option` event and returning the updated options. Any other config id/value answers `-32602`. Combine with a prompt scenario (e.g. `stream`) to prove selection precedes the prompt. |
 
 `--error-code <negative int>` overrides the code used by the `error` scenario
 (`-32603` is handled explicitly; any other code gets a generic message).

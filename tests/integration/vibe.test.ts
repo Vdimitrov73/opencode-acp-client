@@ -250,4 +250,43 @@ describe("core facade against the fake agent", () => {
 
     await expectReaped(fixture);
   });
+
+  it("selects a model via session/set_config_option before the prompt", async () => {
+    const fixture = await startAgent("stream", {
+      args: [FAKE_AGENT, "--scenario", "stream", "--scenario", "model"],
+    });
+    const handle = await fixture.agent.createSession();
+    const advertised = handle.configOptions?.find((option) => option.id === "model");
+    expect(advertised?.value).toBe("fake-model-a");
+    expect(advertised?.options?.map((choice) => choice.value)).toEqual([
+      "fake-model-a",
+      "fake-model-b",
+    ]);
+
+    await expect(fixture.agent.setModel("nope")).rejects.toThrow(/unknown model 'nope'/);
+
+    const confirmed = await fixture.agent.setModel("fake-model-b");
+    expect(confirmed.value).toBe("fake-model-b");
+
+    const result = await fixture.agent.runTask("say hello");
+    expect(result.stopReason).toBe("end_turn");
+
+    const events = readJsonl<FakeEvent>(fixture.eventsPath);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        event: "set_config_option",
+        configId: "model",
+        value: "fake-model-b",
+      }),
+    );
+    const methods = readJsonl<{ method: string }>(fixture.logPath).map(
+      (entry) => entry.method,
+    );
+    expect(methods.indexOf("session/set_config_option")).toBeGreaterThan(-1);
+    expect(methods.indexOf("session/set_config_option")).toBeLessThan(
+      methods.indexOf("session/prompt"),
+    );
+
+    await expectReaped(fixture);
+  });
 });

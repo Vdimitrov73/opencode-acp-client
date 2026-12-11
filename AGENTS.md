@@ -146,8 +146,9 @@ a root rebuild.
 ## Known gaps (do not pretend they are done)
 
 - No live multi-turn session against the real harness has run.
-- `session/resume`, `session/fork`, `session/delete`, `set_session_mode` and
-  `set_config_option` are not implemented.
+- `session/resume`, `session/fork`, `session/delete` and `set_session_mode`
+  are not implemented; `set_config_option` is implemented only for the
+  plugin's per-call `model` selection (facade `setModel`).
 - Protocol v1 only.
 - The OpenCode plugin (`delegate_to_mistral_vibe`) is verified for loading,
   tool-id registration and its test suite, but no live model prompt has been run

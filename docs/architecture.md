@@ -769,6 +769,7 @@ export class SessionManager {
   get sessions(): readonly SessionSummary[];
   onCancel(handler: CancelHook): Unsubscribe;
   newSession(projectDir: string): Promise<SessionHandle>;
+  setModel(model: string): Promise<ConfigOption>;
   prompt(text: string, options?: PromptOptions): Promise<PromptResult>;
   cancel(expectedSessionId?: SessionId): void;
   list(options?: SessionListOptions): Promise<SessionListPage>;
@@ -785,6 +786,12 @@ and throw `CapabilityError` when absent. `session/load` replays history as
 `session/update`; both `-32002` and `-32602` are treated as "unknown session"
 for close/load. Auth failures (`-32000`) become `AuthError` carrying the
 official setup instruction; no credential is read. No local session database.
+`setModel(model)` selects the model for the active session via
+`session/set_config_option` (config id `model` only): the alias is validated
+against the choices advertised in `session/new` (retained on the handle as a
+bounded `ConfigOption.options` list, groups flattened, 256 choices max),
+rejected while a prompt is in flight, and the response must confirm the new
+value or the call throws `SessionError` before any prompt is sent.
 
 ### 7.4 State store (component 8)
 

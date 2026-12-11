@@ -71,6 +71,7 @@ interface AgentHarness {
     ledger: { agentInfo: { name: string; version: string } };
     processManager: { killAllSync: () => number };
     createSession: ReturnType<typeof vi.fn>;
+    setModel: ReturnType<typeof vi.fn>;
     runTask: ReturnType<typeof vi.fn>;
     dispose: ReturnType<typeof vi.fn>;
   };
@@ -85,6 +86,12 @@ function makeAgent(
     ledger: { agentInfo: { name: "fake-vibe", version: "0.0.0-test" } },
     processManager: { killAllSync: () => 0 },
     createSession: vi.fn(async () => ({ sessionId: "sess-fake-1", cwd: "x" })),
+    setModel: vi.fn(async (model: string) => ({
+      id: "model",
+      name: "Model",
+      type: "select",
+      value: model,
+    })),
     runTask: vi.fn(async (_prompt: string, opts: { signal?: AbortSignal }) =>
       runTask(captured as VibeCoreOptions, opts.signal ?? new AbortController().signal),
     ),
@@ -278,8 +285,60 @@ describe("createExecute: happy path and identity", () => {
     await expect(execute({}, tool.context)).rejects.toThrow(/requires a non-empty 'task'/);
     await expect(execute({ task: "x", timeoutMs: 1 }, tool.context)).rejects.toThrow(/integer between 1000/);
     await expect(execute({ task: "x", cwd: 5 }, tool.context)).rejects.toThrow(/'cwd' must be a string/);
+    await expect(execute({ task: "x", model: 5 }, tool.context)).rejects.toThrow(
+      /'model' must be a non-empty string/,
+    );
+    await expect(execute({ task: "x", model: "" }, tool.context)).rejects.toThrow(
+      /'model' must be a non-empty string/,
+    );
+    await expect(
+      execute({ task: "x", model: "x".repeat(201) }, tool.context),
+    ).rejects.toThrow(/'model' must be a non-empty string/);
+    await expect(
+      execute({ task: "x", model: "bad\nalias" }, tool.context),
+    ).rejects.toThrow(/'model' must be a non-empty string/);
     expect(plugin.sessionGet).not.toHaveBeenCalled();
     expect(agent.createAgent).not.toHaveBeenCalled();
+  });
+});
+
+describe("createExecute: model selection", () => {
+  it("selects the requested model before the prompt and reports it", async () => {
+    const project = makeProject();
+    const agent = makeAgent(async () => resolved());
+    const { result } = await run({ task: "run", model: "fake-model-b" }, { project, agent });
+
+    expect(agent.agent.setModel).toHaveBeenCalledTimes(1);
+    expect(agent.agent.setModel).toHaveBeenCalledWith("fake-model-b");
+    expect(agent.agent.setModel.mock.invocationCallOrder[0]).toBeLessThan(
+      agent.agent.runTask.mock.invocationCallOrder[0] ?? Infinity,
+    );
+    expect(result.metadata).toMatchObject({ status: "completed" });
+    expect(text(result)).toContain("model: fake-model-b");
+  });
+
+  it("does not touch model selection when model is omitted", async () => {
+    const project = makeProject();
+    const agent = makeAgent(async () => resolved());
+    const { result } = await run({ task: "run" }, { project, agent });
+
+    expect(agent.agent.setModel).not.toHaveBeenCalled();
+    expect(result.metadata).toMatchObject({ status: "completed" });
+    expect(text(result)).not.toContain("\nmodel:");
+  });
+
+  it("fails before the prompt when the agent rejects the model alias", async () => {
+    const project = makeProject();
+    const agent = makeAgent(async () => resolved());
+    agent.agent.setModel.mockRejectedValue(
+      new Error("unknown model 'nope' for session sess-fake-1; advertised models: fake-model-a"),
+    );
+    const { result } = await run({ task: "run", model: "nope" }, { project, agent });
+
+    expect(result.metadata).toMatchObject({ status: "failed" });
+    expect(agent.agent.runTask).not.toHaveBeenCalled();
+    expect(text(result)).toContain("unknown model 'nope'");
+    expect(text(result)).not.toContain("\nmodel:");
   });
 });
 
