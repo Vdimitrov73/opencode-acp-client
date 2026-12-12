@@ -18,6 +18,12 @@ export type PermissionPolicy = (typeof PERMISSION_POLICIES)[number];
 
 export const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
+/**
+ * Inactivity window for session/prompt: the prompt fails only when no
+ * session update arrives for this long. Streaming activity resets it, so
+ * long turns are bounded by agent silence, not by total duration.
+ */
+export const DEFAULT_PROMPT_IDLE_TIMEOUT_MS = 300_000;
 
 export const appConfigSchema = z
   .object({
@@ -27,6 +33,7 @@ export const appConfigSchema = z
     logLevel: z.enum(LOG_LEVELS).default("info"),
     startupTimeoutMs: z.number().int().positive().default(DEFAULT_STARTUP_TIMEOUT_MS),
     requestTimeoutMs: z.number().int().positive().default(DEFAULT_REQUEST_TIMEOUT_MS),
+    promptIdleTimeoutMs: z.number().int().positive().default(DEFAULT_PROMPT_IDLE_TIMEOUT_MS),
   })
   .strict();
 

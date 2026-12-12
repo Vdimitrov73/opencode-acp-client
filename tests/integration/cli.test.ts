@@ -169,6 +169,7 @@ describe("facade composition (headless)", () => {
       config: {
         startupTimeoutMs: STABLE_TIMEOUT_MS,
         requestTimeoutMs: STABLE_TIMEOUT_MS,
+        promptIdleTimeoutMs: STABLE_TIMEOUT_MS,
         permissionPolicy: defaultAppConfig().permissionPolicy,
       },
     });

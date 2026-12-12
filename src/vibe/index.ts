@@ -24,6 +24,7 @@ import type {
 import { AcpClient, CLIENT_NAME, type AcpClientHandlers } from "../acp/index.js";
 import type { AppConfig } from "../core/config.js";
 import {
+  DEFAULT_PROMPT_IDLE_TIMEOUT_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
   DEFAULT_STARTUP_TIMEOUT_MS,
 } from "../core/config.js";
@@ -66,9 +67,11 @@ export interface VibeCoreOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly clientInfo?: { readonly name: string; readonly version: string };
   readonly logger?: Logger;
-  readonly config?: Pick<
-    AppConfig,
-    "startupTimeoutMs" | "requestTimeoutMs" | "permissionPolicy"
+  readonly config?: Partial<
+    Pick<
+      AppConfig,
+      "startupTimeoutMs" | "requestTimeoutMs" | "promptIdleTimeoutMs" | "permissionPolicy"
+    >
   >;
   /** How long an unanswered permission request waits before it is denied. */
   readonly permissionTimeoutMs?: number;
@@ -176,6 +179,8 @@ export async function createVibeAgent(
     options.config?.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
   const requestTimeoutMs =
     options.config?.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const promptIdleTimeoutMs =
+    options.config?.promptIdleTimeoutMs ?? DEFAULT_PROMPT_IDLE_TIMEOUT_MS;
   const projectDir = resolve(options.projectDir);
 
   const processManager = new ProcessManager({ logger, startupTimeoutMs });
@@ -398,6 +403,7 @@ export async function createVibeAgent(
       store,
       logger,
       projectDir,
+      promptIdleTimeoutMs,
       ...(options.cancelTimeoutMs === undefined
         ? {}
         : { cancelTimeoutMs: options.cancelTimeoutMs }),

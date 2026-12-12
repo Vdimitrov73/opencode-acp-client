@@ -30,6 +30,7 @@ import {
   AppError,
   AuthRequiredError,
   ConnectionClosedError,
+  PromptIdleTimeoutError,
   ProtocolError,
 } from "../core/errors.js";
 import type { Logger } from "../core/logging.js";
@@ -163,6 +164,9 @@ export class AcpClient {
   private readonly disconnected = createDeferred();
   private disconnectEmitted = false;
   private startPromise: Promise<CapabilityLedger> | null = null;
+
+  /** Reset callbacks for in-flight idle-timeout requests, keyed by session id. */
+  private readonly idleWaiters = new Map<string, Set<() => void>>();
 
   private readonly updateListeners = new Set<(event: SessionUpdateEvent) => void>();
   private readonly unknownListeners = new Set<(event: UnknownNotificationEvent) => void>();
@@ -384,12 +388,12 @@ export class AcpClient {
         fs.writeTextFile(params as acp.WriteTextFileRequest),
       );
       app.onRequest(acp.methods.client.fs.readTextFile, (ctx: ClientRequestContext<acp.ReadTextFileRequest>) =>
-        this.registry.dispatch(acp.methods.client.fs.readTextFile, ctx.params),
+        this.dispatchReverse(acp.methods.client.fs.readTextFile, ctx.params),
       );
       app.onRequest(
         acp.methods.client.fs.writeTextFile,
         (ctx: ClientRequestContext<acp.WriteTextFileRequest>) =>
-          this.registry.dispatch(acp.methods.client.fs.writeTextFile, ctx.params),
+          this.dispatchReverse(acp.methods.client.fs.writeTextFile, ctx.params),
       );
     }
 
@@ -411,21 +415,21 @@ export class AcpClient {
         terminal.release(params as acp.ReleaseTerminalRequest),
       );
       app.onRequest(acp.methods.client.terminal.create, (ctx: ClientRequestContext<acp.CreateTerminalRequest>) =>
-        this.registry.dispatch(acp.methods.client.terminal.create, ctx.params),
+        this.dispatchReverse(acp.methods.client.terminal.create, ctx.params),
       );
       app.onRequest(acp.methods.client.terminal.output, (ctx: ClientRequestContext<acp.TerminalOutputRequest>) =>
-        this.registry.dispatch(acp.methods.client.terminal.output, ctx.params),
+        this.dispatchReverse(acp.methods.client.terminal.output, ctx.params),
       );
       app.onRequest(
         acp.methods.client.terminal.waitForExit,
         (ctx: ClientRequestContext<acp.WaitForTerminalExitRequest>) =>
-          this.registry.dispatch(acp.methods.client.terminal.waitForExit, ctx.params),
+          this.dispatchReverse(acp.methods.client.terminal.waitForExit, ctx.params),
       );
       app.onRequest(acp.methods.client.terminal.kill, (ctx: ClientRequestContext<acp.KillTerminalRequest>) =>
-        this.registry.dispatch(acp.methods.client.terminal.kill, ctx.params),
+        this.dispatchReverse(acp.methods.client.terminal.kill, ctx.params),
       );
       app.onRequest(acp.methods.client.terminal.release, (ctx: ClientRequestContext<acp.ReleaseTerminalRequest>) =>
-        this.registry.dispatch(acp.methods.client.terminal.release, ctx.params),
+        this.dispatchReverse(acp.methods.client.terminal.release, ctx.params),
       );
     }
 
@@ -440,7 +444,7 @@ export class AcpClient {
     app.onRequest(
       acp.methods.client.session.requestPermission,
       (ctx: ClientRequestContext<RequestPermissionRequest>) =>
-        this.registry.dispatch(acp.methods.client.session.requestPermission, ctx.params),
+        this.dispatchReverse(acp.methods.client.session.requestPermission, ctx.params),
     );
 
     const elicitationHandler = this.options.handlers?.elicitationCreate;
@@ -454,10 +458,11 @@ export class AcpClient {
     app.onRequest(
       acp.methods.client.elicitation.create,
       (ctx: ClientRequestContext<CreateElicitationRequest>) =>
-        this.registry.dispatch(acp.methods.client.elicitation.create, ctx.params),
+        this.dispatchReverse(acp.methods.client.elicitation.create, ctx.params),
     );
 
     app.onNotification(acp.methods.client.session.update, (ctx) => {
+      this.noteSessionActivity(ctx.params.sessionId);
       const event: SessionUpdateEvent = {
         sessionId: ctx.params.sessionId,
         update: ctx.params.update,
@@ -490,7 +495,7 @@ export class AcpClient {
 
     app.onRequest("*", async (ctx: ClientRequestContext<unknown>) => {
       if (this.registry.has(ctx.method)) {
-        return this.registry.dispatch(ctx.method, ctx.params);
+        return this.dispatchReverse(ctx.method, ctx.params);
       }
       this.logger?.warn("unhandled agent request", { method: ctx.method });
       throw acp.RequestError.methodNotFound(ctx.method);
@@ -509,10 +514,36 @@ export class AcpClient {
     );
   }
 
+  /** Resets idle timers of in-flight prompts waiting on this session's activity. */
+  private noteSessionActivity(sessionId: string): void {
+    const waiters = this.idleWaiters.get(sessionId);
+    if (waiters === undefined) return;
+    for (const reset of [...waiters]) reset();
+  }
+
+  /**
+   * Reverse-request entry point: agent activity for a session (updates and
+   * reverse requests alike) resets that session's prompt idle timer, so a
+   * turn waiting on a permission answer is activity, not silence.
+   */
+  private dispatchReverse<Result>(method: string, params: unknown): Promise<Result> {
+    if (params !== null && typeof params === "object") {
+      const sessionId = (params as { readonly sessionId?: unknown }).sessionId;
+      if (typeof sessionId === "string" && sessionId.length > 0) {
+        this.noteSessionActivity(sessionId);
+      }
+    }
+    return this.registry.dispatch<Result>(method, params);
+  }
+
   /**
    * Sends a request and races it against disconnection and an optional
    * timeout, so callers never hang on a dead agent. JSON-RPC `-32000` is turned
    * into an actionable auth error (run the official setup; we never read keys).
+   *
+   * With `idleTimeoutMs`/`idleSessionId` (session/prompt) the timeout is an
+   * inactivity window reset by session activity; without them the fixed
+   * `timeoutMs` race applies unchanged.
    */
   async request<Result = unknown>(
     method: string,
@@ -538,27 +569,73 @@ export class AcpClient {
         throw this.disconnectError ?? new ConnectionClosedError("ACP connection is closed");
       }),
     ];
-    const timeoutMs = options.timeoutMs ?? this.requestTimeoutMs;
-    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
-      racers.push(
-        new Promise<Result>((_resolve, reject) => {
-          const timer = setTimeout(() => {
-            reject(
-              new AppError({
-                code: "internal",
-                message: `ACP request ${method} timed out after ${timeoutMs}ms`,
-              }),
-            );
-          }, timeoutMs);
-          timer.unref();
-        }),
-      );
+    const idleTimeoutMs = options.idleTimeoutMs;
+    const idleSessionId = options.idleSessionId;
+    const idleCleanup: { readonly dispose: () => void } = { dispose: () => undefined };
+    if (
+      idleTimeoutMs !== undefined &&
+      Number.isFinite(idleTimeoutMs) &&
+      idleTimeoutMs > 0 &&
+      idleSessionId !== undefined &&
+      idleSessionId.length > 0
+    ) {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      let rejectIdle: ((error: PromptIdleTimeoutError) => void) | null = null;
+      const arm = (): void => {
+        if (timer !== null) clearTimeout(timer);
+        timer = setTimeout(() => {
+          rejectIdle?.(
+            new PromptIdleTimeoutError(
+              `ACP request ${method} timed out after ${idleTimeoutMs}ms of inactivity ` +
+                `(session ${idleSessionId})`,
+            ),
+          );
+        }, idleTimeoutMs);
+        timer.unref();
+      };
+      const idlePromise = new Promise<Result>((_resolve, reject) => {
+        rejectIdle = reject;
+        arm();
+      });
+      let waiters = this.idleWaiters.get(idleSessionId);
+      if (waiters === undefined) {
+        waiters = new Set();
+        this.idleWaiters.set(idleSessionId, waiters);
+      }
+      waiters.add(arm);
+      const registeredWaiters = waiters;
+      (idleCleanup as { dispose: () => void }).dispose = () => {
+        registeredWaiters.delete(arm);
+        if (registeredWaiters.size === 0) this.idleWaiters.delete(idleSessionId);
+        if (timer !== null) clearTimeout(timer);
+        timer = null;
+      };
+      racers.push(idlePromise);
+    } else {
+      const timeoutMs = options.timeoutMs ?? this.requestTimeoutMs;
+      if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+        racers.push(
+          new Promise<Result>((_resolve, reject) => {
+            const timer = setTimeout(() => {
+              reject(
+                new AppError({
+                  code: "internal",
+                  message: `ACP request ${method} timed out after ${timeoutMs}ms`,
+                }),
+              );
+            }, timeoutMs);
+            timer.unref();
+          }),
+        );
+      }
     }
 
     try {
       return await Promise.race(racers);
     } catch (error) {
       throw this.translateError(error);
+    } finally {
+      idleCleanup.dispose();
     }
   }
 

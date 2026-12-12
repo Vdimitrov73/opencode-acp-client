@@ -234,6 +234,9 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
           registry.adoptTitle(sessionID, title);
         },
         ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
+        ...(options.promptIdleTimeoutMs === undefined
+          ? {}
+          : { promptIdleTimeoutMs: options.promptIdleTimeoutMs }),
       });
       sessionsHolder.current = sessions;
       // Generation routing (R9): a cached language model from a previous
@@ -257,6 +260,9 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         ...(createAgent === undefined ? {} : { createAgent }),
         ...(options.binary === undefined ? {} : { executablePath: options.binary }),
         ...(options.args === undefined ? {} : { agentArgs: options.args }),
+        ...(options.promptIdleTimeoutMs === undefined
+          ? {}
+          : { promptIdleTimeoutMs: options.promptIdleTimeoutMs }),
         trackAgent,
         taskCharsForModel: (modelId) =>
           taskCharsForContext(contextByModel.get(modelId)),

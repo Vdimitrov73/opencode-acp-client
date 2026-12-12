@@ -56,6 +56,7 @@ Options (all optional):
 | `minVersion` | Runtime floor for the outdated placeholder (default `3.2.0`); `null` disables the check. |
 | `idleTimeoutMinutes` | Minutes before an idle persistent session's Vibe child is retired (resume reopens it); `false`/`0` never retires; default 15. |
 | `concurrency` | Parallel model calls (one subprocess each); default 2, invalid values fall back to 2. |
+| `promptIdleTimeoutMs` | Silence window for a streaming prompt before it is cancelled (default 300000, the facade default; invalid values are ignored with a warning). Turns with ongoing updates are not bounded by total duration. |
 
 ## Discovery
 

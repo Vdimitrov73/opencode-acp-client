@@ -747,7 +747,13 @@ export class SessionManager {
 }
 ```
 
-Contract notes: one prompt at a time (`PromptInFlightError`); `cwd` is resolved
+Contract notes: one prompt at a time (`PromptInFlightError`); `session/prompt`
+is not under the fixed request timeout - it fails only after
+`promptIdleTimeoutMs` (default 300 s) with no session update for that
+session (streaming activity resets the window). On expiry the manager sends
+`session/cancel`, runs cancel hooks, closes the store turn and rejects with
+`PromptIdleTimeoutError`; a late prompt response is ignored via the pending
+prompt's `timedOut` flag. `cwd` is resolved
 to an absolute realpath. `list`, `load` and `close` check the capability ledger
 and throw `CapabilityError` when absent. `session/load` replays history as
 `session/update`; both `-32002` and `-32602` are treated as "unknown session"
@@ -891,7 +897,8 @@ export interface ClientConfig {
   permissionPolicy: "ask";     // only value today
   logLevel: "debug" | "info" | "warn" | "error";
   startupTimeoutMs: number;    // default 30_000
-  requestTimeoutMs: number;    // default 120_000
+  requestTimeoutMs: number;    // default 120_000 (control requests)
+  promptIdleTimeoutMs: number; // default 300_000 (session/prompt inactivity window)
   projectDir?: string;         // optional per-user default
   tuiMode?: "auto" | "ink" | "plain";  // optional renderer preference
 }

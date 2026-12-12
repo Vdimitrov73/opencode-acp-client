@@ -163,6 +163,7 @@ describe("config manager", () => {
         logLevel: "debug",
         startupTimeoutMs: 5_000,
         requestTimeoutMs: 10_000,
+        promptIdleTimeoutMs: 60_000,
       }),
       projectDir: join(home, "project"),
     };

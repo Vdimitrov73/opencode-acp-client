@@ -16,6 +16,7 @@ export type AppErrorCode =
   | "protocol"
   | "auth-required"
   | "request-cancelled"
+  | "prompt-idle-timeout"
   | "not-installed"
   | "internal";
 
@@ -38,6 +39,7 @@ const DEFAULT_EXIT_CODES: Readonly<Record<AppErrorCode, ExitCode>> = {
   protocol: 1,
   "auth-required": 1,
   "request-cancelled": 1,
+  "prompt-idle-timeout": 1,
   "not-installed": 3,
   internal: 1,
 };
@@ -107,6 +109,17 @@ export class ProtocolError extends AppError {
 export class AuthRequiredError extends AppError {
   constructor(message: string, options: Omit<AppErrorOptions, "exitCode"> = {}) {
     super({ code: "auth-required", message, ...options });
+  }
+}
+
+/**
+ * A long-lived session/prompt produced no update for the configured
+ * inactivity window. Distinct from a fixed request timeout: streaming
+ * activity resets the window, so only a genuinely stalled agent trips it.
+ */
+export class PromptIdleTimeoutError extends AppError {
+  constructor(message: string, options: Omit<AppErrorOptions, "exitCode"> = {}) {
+    super({ code: "prompt-idle-timeout", message, ...options });
   }
 }
 

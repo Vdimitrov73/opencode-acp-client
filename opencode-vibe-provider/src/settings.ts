@@ -24,7 +24,14 @@ export const SETTINGS_FILE = "vibe-agent.json";
 export const CATALOG_CACHE_FILE = "vibe-agent-catalog.json";
 const MAX_SETTINGS_BYTES = 256 * 1024;
 
-const SHARED_KEYS = ["binary", "args", "minVersion", "idleTimeoutMinutes", "concurrency"] as const;
+const SHARED_KEYS = [
+  "binary",
+  "args",
+  "minVersion",
+  "idleTimeoutMinutes",
+  "concurrency",
+  "promptIdleTimeoutMs",
+] as const;
 const FILE_ONLY_KEYS = [
   "containment",
   "allowPayg",
@@ -40,6 +47,7 @@ export interface FileSettings {
   readonly minVersion?: string | null;
   readonly idleTimeoutMinutes?: number | false;
   readonly concurrency?: number;
+  readonly promptIdleTimeoutMs?: number;
   readonly containment?: string;
   readonly allowPayg?: boolean;
   readonly thinking?: string | null;
@@ -53,6 +61,8 @@ export interface ResolvedOptions {
   readonly minVersion?: string | null;
   readonly idleTimeoutMs?: number;
   readonly concurrency: number;
+  /** Prompt inactivity window forwarded to the facade (default: facade's 300 s). */
+  readonly promptIdleTimeoutMs?: number;
   readonly containment?: string;
   readonly allowPayg?: boolean;
   readonly thinking?: string | null;
@@ -135,6 +145,14 @@ function decodeSettings(
       out["concurrency"] = concurrency;
     } else {
       warnings.push(`${source}: "concurrency" must be a positive integer and is ignored`);
+    }
+  }
+  const promptIdle = record["promptIdleTimeoutMs"];
+  if (promptIdle !== undefined) {
+    if (typeof promptIdle === "number" && Number.isInteger(promptIdle) && promptIdle >= 1) {
+      out["promptIdleTimeoutMs"] = promptIdle;
+    } else {
+      warnings.push(`${source}: "promptIdleTimeoutMs" must be a positive integer and is ignored`);
     }
   }
   const containment = record["containment"];
@@ -258,6 +276,9 @@ export function resolveOptions(
           ? { idleTimeoutMs: Math.floor(idleMinutes * 60_000) }
           : {}),
       concurrency: pick(file.concurrency, plugin.concurrency) ?? 2,
+      ...pick(file.promptIdleTimeoutMs, plugin.promptIdleTimeoutMs) !== undefined
+        ? { promptIdleTimeoutMs: pick(file.promptIdleTimeoutMs, plugin.promptIdleTimeoutMs) }
+        : {},
       ...(file.containment === undefined ? {} : { containment: file.containment }),
       ...(file.allowPayg === undefined ? {} : { allowPayg: file.allowPayg }),
       ...(file.thinking === undefined ? {} : { thinking: file.thinking }),

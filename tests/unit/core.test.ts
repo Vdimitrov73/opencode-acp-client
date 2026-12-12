@@ -18,6 +18,7 @@ describe("config defaults", () => {
       logLevel: "info",
       startupTimeoutMs: 30_000,
       requestTimeoutMs: 120_000,
+      promptIdleTimeoutMs: 300_000,
     });
   });
 

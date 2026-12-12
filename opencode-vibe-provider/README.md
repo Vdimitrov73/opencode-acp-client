@@ -53,7 +53,8 @@ model that streams the install/upgrade command instead of failing to load.
 ## Options (summary)
 
 Plugin options: `binary`, `args`, `minVersion`, `idleTimeoutMinutes`,
-`concurrency`. The file-only settings in `vibe-agent.json` (global OpenCode
+`concurrency`, `promptIdleTimeoutMs` (silence window for a streaming prompt,
+default 300 s). The file-only settings in `vibe-agent.json` (global OpenCode
 config directory) win over plugin options for shared keys and include the
 security-sensitive ones — `containment`, `allowPayg`, `thinking`,
 `thinkingByModel`, and `hostTools` — which are refused when passed as plugin

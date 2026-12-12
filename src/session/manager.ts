@@ -23,8 +23,10 @@ import {
   AppError,
   AuthRequiredError,
   CapabilityError,
+  PromptIdleTimeoutError,
   toSessionId,
 } from "../core/index.js";
+import { DEFAULT_PROMPT_IDLE_TIMEOUT_MS } from "../core/config.js";
 import type { Logger } from "../core/logging.js";
 import type {
   ConfigOption,
@@ -77,6 +79,12 @@ export interface SessionManagerOptions {
   readonly now?: () => number;
   /** How long to wait for the agent to answer session/cancel before settling. */
   readonly cancelTimeoutMs?: number;
+  /**
+   * Inactivity window for session/prompt (default 300 s): a prompt fails
+   * only when no session update arrives for this long, then the turn is
+   * cancelled agent-side. Streaming turns may run arbitrarily long.
+   */
+  readonly promptIdleTimeoutMs?: number;
   /** Fallback cwd for load() before any session has been created. */
   readonly projectDir?: string;
 }
@@ -86,6 +94,8 @@ interface PendingPrompt {
   readonly startedAt: number;
   settled: boolean;
   cancelled: boolean;
+  /** Set when the idle timeout fired: a late agent response must be ignored. */
+  timedOut: boolean;
   timer: ReturnType<typeof setTimeout> | null;
   resolve(result: PromptResult): void;
   reject(error: unknown): void;
@@ -105,6 +115,7 @@ export class SessionManager {
   private readonly logger: Logger | undefined;
   private readonly now: () => number;
   private readonly cancelTimeoutMs: number;
+  private readonly promptIdleTimeoutMs: number;
   private readonly cancelHooks = new Set<CancelHook>();
 
   private activeSession: SessionHandle | null = null;
@@ -121,6 +132,8 @@ export class SessionManager {
     this.logger = options.logger;
     this.now = options.now ?? ((): number => Date.now());
     this.cancelTimeoutMs = options.cancelTimeoutMs ?? DEFAULT_CANCEL_TIMEOUT_MS;
+    this.promptIdleTimeoutMs =
+      options.promptIdleTimeoutMs ?? DEFAULT_PROMPT_IDLE_TIMEOUT_MS;
     this.lastProjectDir =
       options.projectDir === undefined ? null : resolve(options.projectDir);
     // One listener for the client's lifetime; updates are routed per session so
@@ -351,6 +364,7 @@ export class SessionManager {
       startedAt,
       settled: false,
       cancelled: false,
+      timedOut: false,
       timer: null,
       resolve: (result) => {
         if (pending.settled) return;
@@ -371,10 +385,14 @@ export class SessionManager {
     this.store.beginTurn();
 
     void this.client
-      .request<acp.PromptResponse>(acp.methods.agent.session.prompt, {
-        sessionId,
-        prompt: [...blocks],
-      })
+      .request<acp.PromptResponse>(
+        acp.methods.agent.session.prompt,
+        {
+          sessionId,
+          prompt: [...blocks],
+        },
+        { idleTimeoutMs: this.promptIdleTimeoutMs, idleSessionId: sessionId },
+      )
       .then(
         (response) => {
           this.completePrompt(pending, response);
@@ -645,7 +663,7 @@ export class SessionManager {
   }
 
   private completePrompt(pending: PendingPrompt, response: acp.PromptResponse): void {
-    if (pending.settled) return;
+    if (pending.settled || pending.timedOut) return;
     const stopReason = normalizeStopReason(response.stopReason);
     const usage = extractPromptUsage(response);
     // cancel() already finalized the turn as cancelled; never double-finish.
@@ -670,6 +688,23 @@ export class SessionManager {
         durationMs: this.now() - pending.startedAt,
       });
       return;
+    }
+    if (error instanceof PromptIdleTimeoutError) {
+      // Silence, not slowness: cancel agent-side so no orphaned generation
+      // keeps running, close the store turn (trailing notifications then
+      // cannot resurrect it), and ignore the late prompt response via
+      // `timedOut`. The caller still sees the timeout failure; provider
+      // persistence rules decide how the session recovers.
+      pending.timedOut = true;
+      this.invokeCancelHooks();
+      this.store.cancel();
+      this.client.notify(acp.methods.agent.session.cancel, {
+        sessionId: pending.sessionId,
+      });
+      this.logger?.warn("prompt idle timeout; session/cancel sent", {
+        sessionId: pending.sessionId,
+        reason: error.message,
+      });
     }
     const failure = this.sessionFailure(error, "session/prompt");
     this.logger?.warn("prompt failed", {

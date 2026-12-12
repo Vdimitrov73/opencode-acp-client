@@ -180,6 +180,8 @@ export interface SessionRegistryDeps {
   readonly onCost?: (sessionID: string, usd: number) => void;
   /** Idle retirement in ms; 0 disables. Default 15 minutes. */
   readonly idleTimeoutMs?: number;
+  /** Prompt inactivity window forwarded to the facade config (default 300 s there). */
+  readonly promptIdleTimeoutMs?: number;
   readonly maxEntries?: number;
   /** Durable session rows; default is a volatile in-memory store. */
   readonly store?: SessionStore;
@@ -1140,6 +1142,9 @@ export class SessionRegistry {
         ...(this.deps.env === undefined ? {} : { env: this.deps.env }),
         ...(this.deps.executablePath === undefined ? {} : { executablePath: this.deps.executablePath }),
         ...(this.deps.agentArgs === undefined ? {} : { args: [...this.deps.agentArgs] }),
+        ...(this.deps.promptIdleTimeoutMs === undefined
+          ? {}
+          : { config: { promptIdleTimeoutMs: this.deps.promptIdleTimeoutMs } }),
       });
       if (this.disposed || this.spare !== undefined) {
         await agent.dispose().catch(() => undefined);
@@ -1843,6 +1848,9 @@ export class SessionRegistry {
         ...(this.deps.env === undefined ? {} : { env: this.deps.env }),
         ...(this.deps.executablePath === undefined ? {} : { executablePath: this.deps.executablePath }),
         ...(this.deps.agentArgs === undefined ? {} : { args: [...this.deps.agentArgs] }),
+        ...(this.deps.promptIdleTimeoutMs === undefined
+          ? {}
+          : { config: { promptIdleTimeoutMs: this.deps.promptIdleTimeoutMs } }),
       });
       entry.untrack = this.deps.trackAgent?.(agent) ?? null;
       this.followSpare(input.cwd);

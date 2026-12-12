@@ -66,6 +66,8 @@ export interface VibeModelDeps {
   /** OpenCode permission surface; absent denies every mapped request. */
   readonly permission?: PermissionAssertSource;
   readonly createAgent?: (options: VibeCoreOptions) => Promise<VibeAgent>;
+  /** Prompt inactivity window forwarded to the facade config (default 300 s there). */
+  readonly promptIdleTimeoutMs?: number;
   readonly executablePath?: string;
   readonly agentArgs?: readonly string[];
   /** Registers the agent with the plugin exit reap; returns its untrack closure. */
@@ -285,6 +287,9 @@ export class VibeLanguageModel implements LanguageModelV3 {
           ? {}
           : { executablePath: this.deps.executablePath }),
         ...(this.deps.agentArgs === undefined ? {} : { args: [...this.deps.agentArgs] }),
+        ...(this.deps.promptIdleTimeoutMs === undefined
+          ? {}
+          : { config: { promptIdleTimeoutMs: this.deps.promptIdleTimeoutMs } }),
       });
       untrack = this.deps.trackAgent?.(agent) ?? null;
       const handle = await agent.createSession();

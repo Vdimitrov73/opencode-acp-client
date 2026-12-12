@@ -932,3 +932,44 @@ Line numbers below were confirmed by direct read/grep at `a5ce06a`.
  publish,limits,compaction,permission-bridge,semaphore}.ts`,
  `opencode-plugin/src/{index,execute,rpc}.ts`, `docs/vibe-provider.md`,
  `docs/architecture.md`, `AGENTS.md`, `scripts/audit-mandate.mjs`.
+
+## 13. F12 - Prompt inactivity timeout replaces the fixed 120 s prompt wall-clock (2026-12-12)
+
+Observed live (WSL OpenCode serve, provider `vibe-agent`, `mistral-large-4`):
+a first turn seeding ~395k input tokens streamed for 121 s and was cut by
+`ACP request session/prompt timed out after 120000ms`, mid-sentence, while
+updates were still arriving. Root cause: `AcpClient.request` raced every
+method against the fixed `requestTimeoutMs` (default 120 s) with no
+activity reset, and the provider passed no override.
+
+Correction (Tier-agnostic core fix, no compaction/seeding changes):
+
+- `session/prompt` now runs under an **inactivity** window
+  (`promptIdleTimeoutMs`, default 300_000 ms): the timer resets on any
+  `session/update` for that session and on reverse requests carrying the
+  session id (permission asks count as activity). Updates for other
+  sessions never reset it. Ordinary control requests (initialize,
+  session/new/load, set_config_option) keep the fixed timeout unchanged.
+- On expiry the session manager sends `session/cancel`, runs cancel hooks,
+  closes the store turn (`store.cancel()` turn-closed gate drops trailing
+  notifications) and rejects with `PromptIdleTimeoutError`
+  (code `prompt-idle-timeout`); a late prompt response is ignored via the
+  pending prompt's `timedOut` flag, and provider poison/re-seed recovery
+  applies unchanged (no new prompt is dispatched onto an uncertain turn).
+- Configurable via client `config.json` (`promptIdleTimeoutMs`), facade
+  `config.promptIdleTimeoutMs` (now `Partial<Pick<...>>`), and provider
+  plugin option / `vibe-agent.json` shared key. No global timeout raised,
+  no total-duration cap introduced.
+
+Coverage: fake-agent scenarios `prompt-slow-stream` (12 chunks/120 ms) and
+`prompt-stall` (silence until cancel, then late chunks + late response);
+AcpClient unit tests (activity reset, foreign-session isolation, reverse
+request activity, fixed timeout retained); SessionManager unit tests
+(beyond-fixed-timeout completion; idle timeout cancels agent-side, drops
+late response/updates, accepts a new prompt); integration suite
+`prompt-idle-timeout.test.ts`; config/defaults and provider settings
+tests. Gates at correction time: root unit 245 + integration 46, provider
+159 (incl. real-server loading), build/typecheck/lint clean,
+`audit:mandate` clean (107 files). Delegate suites: the delegate package
+was removed at R19, so the provider/facade suites above are the applicable
+consumer coverage. A running OpenCode serve must restart to load the fix.

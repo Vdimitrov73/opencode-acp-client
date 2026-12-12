@@ -82,6 +82,22 @@ describe("resolveOptions", () => {
     expect(resolveOptions({ idleTimeoutMinutes: false }, {}).options.idleTimeoutMs).toBe(0);
   });
 
+  it("passes promptIdleTimeoutMs through (file wins) and ignores invalid values", () => {
+    expect(resolveOptions({ promptIdleTimeoutMs: 60_000 }, {}).options.promptIdleTimeoutMs).toBe(
+      60_000,
+    );
+    expect(
+      resolveOptions({ promptIdleTimeoutMs: 60_000 }, { promptIdleTimeoutMs: 900_000 }).options
+        .promptIdleTimeoutMs,
+    ).toBe(900_000);
+    expect(resolveOptions({}, {}).options.promptIdleTimeoutMs).toBeUndefined();
+    const invalid = resolveOptions({ promptIdleTimeoutMs: 0 }, {});
+    expect(invalid.options.promptIdleTimeoutMs).toBeUndefined();
+    expect(invalid.warnings.join(" ")).toContain("promptIdleTimeoutMs");
+    const path = writeSettings(JSON.stringify({ promptIdleTimeoutMs: "soon" }));
+    expect(readSettingsFile(path).settings.promptIdleTimeoutMs).toBeUndefined();
+  });
+
   it("ignores a binary that is not an existing absolute file, with a warning", () => {
     const { options, warnings } = resolveOptions({ binary: "relative/vibe-acp" }, {});
     expect(options.binary).toBeUndefined();

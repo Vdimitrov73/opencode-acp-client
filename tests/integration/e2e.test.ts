@@ -141,6 +141,7 @@ function createScenario(scenario: string, options: ScenarioOptions = {}): Scenar
         config: {
           startupTimeoutMs: TIMEOUT_MS,
           requestTimeoutMs: TIMEOUT_MS,
+          promptIdleTimeoutMs: TIMEOUT_MS,
           permissionPolicy: defaultAppConfig().permissionPolicy,
         },
         onDisconnect: () => resolveDone(),

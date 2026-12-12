@@ -30,6 +30,7 @@ export const CLIENT_CONFIG_KEYS = [
   "logLevel",
   "startupTimeoutMs",
   "requestTimeoutMs",
+  "promptIdleTimeoutMs",
   "projectDir",
 ] as const satisfies readonly (keyof ClientConfig)[];
 

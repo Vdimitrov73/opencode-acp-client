@@ -690,3 +690,55 @@ strictly snapshot-confirmed.
 **GO** stands, now with thinking-variant selection working as
 published on Windows and WSL. A running server must restart to
 load the fix, as before.
+
+## F12 - Fixed 120 s prompt timeout cut long streaming turns (2026-12-12, resolved)
+
+**Observed failure.** In a live WSL OpenCode session on the provider
+(`mistral-large-4`, thinking `high`), the first turn of a large
+reconstruction task seeded 395,125 input tokens and streamed for 121 s
+(first token at +23 s, 8,791 output tokens) before failing with
+`ACP request session/prompt timed out after 120000ms`, mid-sentence. The
+OpenCode-side retry then returned a truncated `stop`. Not a quota or
+context limit: the prompt dispatched and streamed (a billing-gate refusal
+happens before dispatch), and 395k input is well under the published
+1,048,576 context.
+
+**Root cause.** `AcpClient.request` raced `session/prompt` against the
+fixed `requestTimeoutMs` (default 120 s) with no reset on streaming
+activity. Short turns never reached it; any Vibe generation over two
+minutes was cut regardless of progress.
+
+**Correction.** `session/prompt` now uses an inactivity window
+(`promptIdleTimeoutMs`, default 300 s) reset by that session's updates
+(and reverse requests carrying the session id); foreign-session updates
+never reset it, and control requests keep the fixed timeout. On expiry
+the session manager sends `session/cancel`, runs cancel hooks, closes the
+store turn so late notifications are dropped by the turn-closed gate,
+rejects with `PromptIdleTimeoutError`, and ignores any late prompt
+response (`timedOut` flag). Provider poison/re-seed recovery is unchanged,
+so no new prompt is dispatched onto an uncertain turn. Configurable via
+client `config.json`, facade config, and provider plugin option /
+`vibe-agent.json`. Compaction and seeding logic untouched.
+
+**Coverage.** New fake-agent scenarios `prompt-slow-stream` and
+`prompt-stall`; AcpClient unit tests for reset, foreign-session
+isolation, reverse-request activity, and retained fixed timeout;
+SessionManager unit tests for beyond-fixed-timeout completion and
+cancel-on-idle with late-update/response dropping plus session reuse;
+integration suite `tests/integration/prompt-idle-timeout.test.ts`
+(scaled-down timers, no real-minute waits); config defaults and provider
+settings tests. Full gates: root unit 245 + integration 46, provider 159
+(including real-server loading), build/typecheck/lint clean, mandate
+audit clean (107 files).
+
+**Remaining limitation.** A prompt silent for the full window still
+times out by design (a stalled agent must not hang the session); a
+permission request resets the window at arrival, but deliberation
+silence beyond the window after that cancels the turn. The window is
+configurable. A running OpenCode serve must restart to load the fix.
+
+### Revised release assessment (post-F12)
+
+**GO** stands, with long streaming prompts no longer bounded by the old
+120 s wall clock. Note: the local `v0.1.0` tag (c3f1f37) predates this
+correction; retag at the fix commit (or release as v0.1.1) before pushing.

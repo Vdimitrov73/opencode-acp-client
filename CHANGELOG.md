@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-12
+
+### Fixed
+
+- Long streaming turns were cut by the fixed 120 s request timeout even
+  while `vibe-acp` was actively emitting updates (F12). `session/prompt`
+  now runs under a configurable inactivity window (`promptIdleTimeoutMs`,
+  default 300 s) that resets on that session's updates and reverse
+  requests; ordinary control requests keep the fixed timeout. On expiry
+  the client sends `session/cancel`, closes the turn, and rejects with
+  `PromptIdleTimeoutError`; late responses are ignored. See
+  `docs/qa/final-qa-report.md` (F12) and `docs/troubleshooting.md`.
+
 ## [0.1.0] - 2026-12-12
 
 First public release.

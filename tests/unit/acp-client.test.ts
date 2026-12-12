@@ -9,7 +9,7 @@
 import { PassThrough, Readable, Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import * as acp from "@agentclientprotocol/sdk";
-import { ProtocolError } from "../../src/core/errors.js";
+import { AppError, PromptIdleTimeoutError, ProtocolError } from "../../src/core/errors.js";
 import type { ProcessHandle } from "../../src/core/process.js";
 import { AcpClient } from "../../src/acp/index.js";
 
@@ -24,6 +24,9 @@ function createInProcessAgent(
     params: acp.InitializeRequest,
     ctx: acp.AgentRequestContext<acp.InitializeRequest>,
   ) => acp.InitializeResponse,
+  onPrompt?: (
+    ctx: acp.AgentRequestContext<acp.PromptRequest>,
+  ) => Promise<acp.PromptResponse>,
 ): InProcessAgent {
   const toAgent = new PassThrough();
   const toClient = new PassThrough();
@@ -49,6 +52,9 @@ function createInProcessAgent(
     initializeParams = ctx.params;
     return respond(ctx.params, ctx);
   });
+  if (onPrompt !== undefined) {
+    app.onRequest(acp.methods.agent.session.prompt, onPrompt);
+  }
   app.onRequest("*", (ctx) => {
     throw acp.RequestError.methodNotFound(ctx.method);
   });
@@ -194,6 +200,162 @@ describe("AcpClient reverse request policy", () => {
 
     await waitFor(() => outcome !== null, 2_000);
     expect(outcome).toEqual({ outcome: "cancelled" });
+
+    await client.close();
+    agent.close();
+  });
+});
+
+describe("AcpClient prompt idle timeout", () => {
+  const initOk = (): acp.InitializeResponse => ({
+    protocolVersion: 1,
+    agentInfo: { name: "test-agent", version: "1.0.0" },
+  });
+
+  async function chunk(
+    ctx: acp.AgentRequestContext<acp.PromptRequest>,
+    sessionId: string,
+    text: string,
+  ): Promise<void> {
+    await ctx.client.notify(acp.methods.client.session.update, {
+      sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text },
+        messageId: "msg-idle-1",
+      },
+    });
+  }
+
+  function delay(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      timer.unref();
+    });
+  }
+
+  it("completes a prompt that outlives the fixed request timeout while updates arrive", async () => {
+    const agent = createInProcessAgent(initOk, async (ctx) => {
+      for (let index = 0; index < 6; index += 1) {
+        await chunk(ctx, "s1", `chunk ${index} `);
+        await delay(90);
+      }
+      return { stopReason: "end_turn" };
+    });
+    // Fixed timeout (250 ms) is far below the ~540 ms stream; only the
+    // activity-reset idle window (2 s) lets the prompt complete.
+    const client = new AcpClient({
+      process: agent.handle,
+      clientInfo: clientInfo(),
+      requestTimeoutMs: 250,
+    });
+    await client.start();
+    let updates = 0;
+    const off = client.onUpdate(() => {
+      updates += 1;
+    });
+
+    const response = await client.request<{ stopReason: string }>(
+      acp.methods.agent.session.prompt,
+      { sessionId: "s1", prompt: [{ type: "text", text: "go" }] },
+      { idleTimeoutMs: 2_000, idleSessionId: "s1" },
+    );
+
+    expect(response.stopReason).toBe("end_turn");
+    expect(updates).toBe(6);
+    off();
+    await client.close();
+    agent.close();
+  });
+
+  it("times out on inactivity; updates for other sessions do not reset the timer", async () => {
+    const agent = createInProcessAgent(initOk, async (ctx) => {
+      for (let index = 0; index < 30; index += 1) {
+        try {
+          await chunk(ctx, "other-session", "noise ");
+        } catch {
+          break;
+        }
+        await delay(50);
+      }
+      return { stopReason: "end_turn" };
+    });
+    const client = new AcpClient({
+      process: agent.handle,
+      clientInfo: clientInfo(),
+      requestTimeoutMs: 10_000,
+    });
+    await client.start();
+
+    await expect(
+      client.request(
+        acp.methods.agent.session.prompt,
+        { sessionId: "s1", prompt: [{ type: "text", text: "go" }] },
+        { idleTimeoutMs: 350, idleSessionId: "s1" },
+      ),
+    ).rejects.toBeInstanceOf(PromptIdleTimeoutError);
+
+    await client.close();
+    agent.close();
+  });
+
+  it("counts a reverse request for the session as activity", async () => {
+    const agent = createInProcessAgent(initOk, async (ctx) => {
+      await delay(400);
+      await ctx.client.request(acp.methods.client.session.requestPermission, {
+        sessionId: "s1",
+        toolCall: { toolCallId: "tc1", title: "run", kind: "execute" },
+        options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+      });
+      await delay(1_000);
+      await chunk(ctx, "s1", "after permission ");
+      await delay(100);
+      return { stopReason: "end_turn" };
+    });
+    const client = new AcpClient({
+      process: agent.handle,
+      clientInfo: clientInfo(),
+      requestTimeoutMs: 10_000,
+    });
+    await client.start();
+
+    // Idle 1.2 s from t=0 would fire at 1.2 s, before the 1.4 s chunk; the
+    // reverse request at 0.4 s (and the chunk itself) must hold it open.
+    const response = await client.request<{ stopReason: string }>(
+      acp.methods.agent.session.prompt,
+      { sessionId: "s1", prompt: [{ type: "text", text: "go" }] },
+      { idleTimeoutMs: 1_200, idleSessionId: "s1" },
+    );
+    expect(response.stopReason).toBe("end_turn");
+
+    await client.close();
+    agent.close();
+  });
+
+  it("keeps the fixed timeout for requests without idle options", async () => {
+    const agent = createInProcessAgent(initOk, async () => {
+      await delay(700);
+      return { stopReason: "end_turn" };
+    });
+    const client = new AcpClient({
+      process: agent.handle,
+      clientInfo: clientInfo(),
+      requestTimeoutMs: 200,
+    });
+    await client.start();
+
+    const failure: unknown = await client
+      .request(acp.methods.agent.session.prompt, {
+        sessionId: "s1",
+        prompt: [{ type: "text", text: "go" }],
+      })
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    expect(failure).toBeInstanceOf(AppError);
+    expect(failure).not.toBeInstanceOf(PromptIdleTimeoutError);
+    expect((failure as AppError).message).toContain("timed out after 200ms");
 
     await client.close();
     agent.close();

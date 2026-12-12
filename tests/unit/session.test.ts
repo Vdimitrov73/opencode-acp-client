@@ -15,7 +15,11 @@ import { PassThrough, Readable, Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as acp from "@agentclientprotocol/sdk";
 import type { ProcessHandle } from "../../src/core/process.js";
-import { AuthRequiredError, CapabilityError } from "../../src/core/index.js";
+import {
+  AuthRequiredError,
+  CapabilityError,
+  PromptIdleTimeoutError,
+} from "../../src/core/index.js";
 import type { ViewState } from "../../src/core/index.js";
 import { AcpClient } from "../../src/acp/index.js";
 import { createStateStore, type StateStore } from "../../src/state/index.js";
@@ -225,13 +229,20 @@ const live: UnitHarness[] = [];
 
 async function startHarness(
   config: AgentConfig = {},
-  options: { readonly cancelTimeoutMs?: number } = {},
+  options: {
+    readonly cancelTimeoutMs?: number;
+    readonly promptIdleTimeoutMs?: number;
+    readonly requestTimeoutMs?: number;
+  } = {},
 ): Promise<UnitHarness> {
   const project = mkdtempSync(join(TMP_ROOT, "session-unit-"));
   const agent = createAgent(config);
   const client = new AcpClient({
     process: agent.handle,
     clientInfo: { name: "session-unit", version: "0.0.0" },
+    ...(options.requestTimeoutMs === undefined
+      ? {}
+      : { requestTimeoutMs: options.requestTimeoutMs }),
   });
   await client.start();
   const store = createStateStore({ projectDir: project });
@@ -241,6 +252,9 @@ async function startHarness(
     ...(options.cancelTimeoutMs === undefined
       ? {}
       : { cancelTimeoutMs: options.cancelTimeoutMs }),
+    ...(options.promptIdleTimeoutMs === undefined
+      ? {}
+      : { promptIdleTimeoutMs: options.promptIdleTimeoutMs }),
   });
   const harness: UnitHarness = { agent, client, store, manager, project };
   live.push(harness);
@@ -364,6 +378,102 @@ describe("SessionManager prompt streaming", () => {
     deferred.resolve({ stopReason: "end_turn" });
     await expect(first).resolves.toMatchObject({ stopReason: "end_turn" });
     expect(harness.agent.requests.filter((r) => r === "session/prompt")).toHaveLength(1);
+  });
+});
+
+describe("SessionManager prompt idle timeout", () => {
+  it("completes a streaming prompt that outlives the fixed request timeout", async () => {
+    const harness = await startHarness(
+      {
+        onPrompt: async (ctx) => {
+          for (let index = 0; index < 6; index += 1) {
+            await sendUpdate(
+              ctx,
+              ctx.params.sessionId,
+              textChunk(`streamed ${index} `, "msg-idle-stream"),
+            );
+            await new Promise((resolve) => setTimeout(resolve, 90));
+          }
+          return { stopReason: "end_turn" };
+        },
+      },
+      { requestTimeoutMs: 250, promptIdleTimeoutMs: 5_000 },
+    );
+    await harness.manager.newSession(harness.project);
+
+    const result = await harness.manager.prompt("long turn");
+
+    expect(result.stopReason).toBe("end_turn");
+    expect(result.durationMs).toBeGreaterThan(250);
+    expect(textSegments(harness.store.state).join(" ")).toContain("streamed 5");
+  });
+
+  it("cancels agent-side on inactivity, drops the late response and updates, then accepts a new prompt", async () => {
+    let cancelled = false;
+    let lateSent = false;
+    let turn = 0;
+    const harness = await startHarness(
+      {
+        onPrompt: async (ctx) => {
+          turn += 1;
+          if (turn === 1) {
+            await sendUpdate(
+              ctx,
+              ctx.params.sessionId,
+              textChunk("before silence ", "msg-stall"),
+            );
+            while (!cancelled) {
+              await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+            await sendUpdate(
+              ctx,
+              ctx.params.sessionId,
+              textChunk("LATE-AFTER-TIMEOUT ", "msg-stall"),
+            );
+            lateSent = true;
+            // Late response after the client already timed out and cancelled.
+            return { stopReason: "end_turn" };
+          }
+          await sendUpdate(
+            ctx,
+            ctx.params.sessionId,
+            textChunk("second turn ok", "msg-second"),
+          );
+          return { stopReason: "end_turn" };
+        },
+        onCancel: () => {
+          cancelled = true;
+        },
+      },
+      { promptIdleTimeoutMs: 300 },
+    );
+    await harness.manager.newSession(harness.project);
+    let hookFired = false;
+    harness.manager.onCancel(() => {
+      hookFired = true;
+    });
+
+    let failure: unknown = null;
+    try {
+      await harness.manager.prompt("stall please");
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(PromptIdleTimeoutError);
+    expect((failure as Error).message).toContain("inactivity");
+    // The timeout must reach the agent as session/cancel, not just reject.
+    await waitFor(() => harness.agent.notifications.includes("session/cancel"), 2_000);
+    expect(hookFired).toBe(true);
+
+    await waitFor(() => lateSent, 2_000);
+    await flushSettledUpdates();
+    const textAfterTimeout = textSegments(harness.store.state).join(" ");
+    expect(textAfterTimeout).toContain("before silence");
+    expect(textAfterTimeout).not.toContain("LATE-AFTER-TIMEOUT");
+
+    const second = await harness.manager.prompt("again");
+    expect(second.stopReason).toBe("end_turn");
+    expect(textSegments(harness.store.state).join(" ")).toContain("second turn ok");
   });
 });
 

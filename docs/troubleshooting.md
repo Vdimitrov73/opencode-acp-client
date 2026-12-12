@@ -116,6 +116,24 @@ If a `vibe-acp` process survives after the client exits:
   shutdown; if the terminal itself was killed hard (`SIGKILL`), the OS closes
   the stdin pipe and the harness should exit on EOF.
 
+## Long prompts and the prompt idle timeout
+
+Symptom: a long turn fails with `ACP request session/prompt timed out after
+<N>ms of inactivity (session ...)`, even though the agent was visibly
+streaming. `session/prompt` is not under the fixed 120 s request timeout:
+it fails only after `promptIdleTimeoutMs` (default 300 s) with **no**
+`session/update` for that session - ongoing chunks, thoughts, tool calls
+and usage updates reset the window, so long streaming turns are unbounded.
+
+- On expiry the client sends `session/cancel` and rejects the turn; the
+  provider then applies its usual poison/re-seed recovery on the next turn.
+- Raise the window via `promptIdleTimeoutMs` in the client `config.json`,
+  or as a provider plugin option / `vibe-agent.json` key. A prompt that
+  goes silent because the agent is waiting on a permission answer counts
+  the reverse request as activity at arrival; silence beyond the window
+  after that still cancels the turn (by design - a stalled agent must not
+  hang the session).
+
 ## Permission prompt stuck
 
 In the provider plugin, prompts surface in OpenCode's permission UI; the

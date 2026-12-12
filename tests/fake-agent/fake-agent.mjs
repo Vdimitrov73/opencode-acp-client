@@ -102,6 +102,8 @@ const PROMPT_SCENARIOS = new Set([
   "conn-loss",
   "multi-prompt",
   "bridge",
+  "prompt-slow-stream",
+  "prompt-stall",
 ]);
 
 // Scenarios that do not select a prompt behaviour but modify other handlers.
@@ -1051,6 +1053,48 @@ async function runConnLoss(ctx, sessionId) {
   process.exit(0);
 }
 
+async function runPromptSlowStream(ctx, sessionId) {
+  // Twelve chunks 120 ms apart (~1.4 s total) with a thought chunk mixed in:
+  // long enough to outlive a short fixed request timeout, short enough for
+  // tests. The idle-timeout regression suite scales the client's timeouts
+  // down instead of waiting real minutes.
+  for (let index = 0; index < 12; index += 1) {
+    if (index === 5) {
+      await sendUpdate(ctx, sessionId, {
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "slow thought " },
+        messageId: "msg-slow-1",
+      });
+    }
+    await sendUpdate(ctx, sessionId, textChunk("msg-slow-1", `slow chunk ${index} `));
+    await delay(120);
+  }
+  recordEvent("slow_stream_done", { chunks: 12 });
+  return { stopReason: "end_turn" };
+}
+
+async function runPromptStall(ctx, sessionId, session) {
+  session.turns = (session.turns ?? 0) + 1;
+  if (session.turns > 1) {
+    recordEvent("stall_second_turn", { turn: session.turns });
+    await sendUpdate(ctx, sessionId, textChunk("msg-stall-2", "second turn ok"));
+    return { stopReason: "end_turn" };
+  }
+  await sendUpdate(ctx, sessionId, textChunk("msg-stall-1", "stall first chunk "));
+  // Silence until the client cancels (bounded so the fake never lingers).
+  for (let index = 0; index < 400 && !session.cancelled; index += 1) {
+    await delay(50);
+  }
+  recordEvent("stall_cancelled", { cancelled: session.cancelled === true });
+  // Late updates after the cancel, then a late prompt response: the client
+  // must drop both (turn-closed gate / settled prompt).
+  await sendUpdate(ctx, sessionId, textChunk("msg-stall-1", "LATE-AFTER-CANCEL "));
+  await delay(120);
+  await sendUpdate(ctx, sessionId, textChunk("msg-stall-1", "LATE2-AFTER-CANCEL "));
+  recordEvent("stall_late_sent", { count: 2 });
+  return { stopReason: "cancelled" };
+}
+
 async function runMultiPrompt(ctx, sessionId, session) {
   session.turns += 1;
   const turn = session.turns;
@@ -1356,6 +1400,10 @@ handleRequest(methods.agent.session.prompt, async (ctx) => {
       return runBridge(ctx, sessionId, session);
     case "multi-prompt":
       return runMultiPrompt(ctx, sessionId, session);
+    case "prompt-slow-stream":
+      return runPromptSlowStream(ctx, sessionId);
+    case "prompt-stall":
+      return runPromptStall(ctx, sessionId, session);
     default:
       return runDefault(ctx, sessionId);
   }
