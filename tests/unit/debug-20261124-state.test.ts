@@ -9,12 +9,9 @@
  * ephemeral ViewState.usage field and keep at most ONE replaceable usage
  * notice in the conversation.
  *
- * Current behavior under test (src/state/reducer.ts:798-819 applyUsage ->
- * appendNotice at 273-288, case "usage_update" at 957-958 and case "notice"
- * at 959-964): every usage_update/notice APPENDS a new permanent notice
- * segment with a fresh sequence id (`notice:${sequence}`) and never touches
- * state.usage, so N updates render N identical lines. These tests assert the
- * intended semantics and FAIL against the current reducer.
+ * These tests guard that semantics in the reducer (src/state/reducer.ts
+ * applyUsage / appendNotice): repeated usage_update/notice updates must not
+ * accumulate duplicate permanent notice segments.
  */
 
 import { describe, expect, it } from "vitest";

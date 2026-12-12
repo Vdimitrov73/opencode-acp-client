@@ -15,8 +15,8 @@ node dist/cli/main.js --check
 version, agent info, capabilities and, on failure, the agent's last stderr
 lines. Exit code 0 means the handshake worked; 1 means a runtime or diagnostic
 failure (`--check` uses 1 for a missing harness); 2 means a usage/config error;
-3 means the harness is missing when starting the TUI (or the build output is
-missing in the `bin/` launcher).
+3 means the build output is missing when invoked through the `bin/` launcher
+(run `npm run build` first).
 
 ## vibe-acp not found
 
@@ -118,6 +118,10 @@ If a `vibe-acp` process survives after the client exits:
 
 ## Permission prompt stuck
 
+In the provider plugin, prompts surface in OpenCode's permission UI; the
+standalone `--check` has no interactive listener and requests are denied
+immediately. For provider sessions:
+
 - The default policy is ask. A prompt stays visible until you answer.
 - The manager denies after 5 minutes (`DEFAULT_PERMISSION_TIMEOUT_MS`) and the
   agent receives `cancelled`, which Vibe treats as deny. You can also cancel the
@@ -129,24 +133,21 @@ If a `vibe-acp` process survives after the client exits:
   approvals.
 - If a prompt appears stuck after a cancel, check that the turn actually ended
   in the log; a lost connection also answers pending requests as cancelled.
-- If the UI is running without an interactive listener (headless), requests are
+- If the consumer is running without an interactive listener (headless), requests are
   denied immediately rather than left hanging.
 
-## Non-TTY mode (pipes, CI, mintty)
+## Non-TTY mode (pipes, CI)
 
-When stdin or stdout is not a TTY, the app does not start Ink. It prints one
-status line per state change (`shell/plain.ts`) and keeps the ACP session
-running. The same fallback covers a terminal that cannot process ANSI redraws
-(see the legacy Windows console note below). This is a status view, not a full
-interactive UI:
+The standalone binary is diagnostic-only. `--check` needs no TTY: it spawns
+the harness, runs the handshake over pipes, prints its report, and exits.
+There is no interactive mode to fall back to, and nothing reads a prompt
+from stdin.
 
-- Do not pipe a prompt into stdin expecting a chat; the editor and permission
-  prompt need a terminal.
 - For automation, use `--check` (handshake only) or drive the ACP layer from
   tests against the fake agent.
-- On Windows, mintty/Git Bash without winpty cannot provide raw mode; Ink will
-  fail to start and the app falls back to plain lines. Use Windows Terminal,
-  PowerShell or `winpty` for the interactive UI.
+- Interactive sessions are the `opencode-vibe-provider` plugin's job, inside
+  OpenCode (desktop app, TUI, or `opencode serve`); terminal raw-mode
+  limitations there are OpenCode's concern, not this CLI's.
 
 ## Windows notes
 
@@ -181,8 +182,9 @@ interactive UI:
   OpenCode desktop app/serve afterwards. The pre-junction LX symlink was kept
   as `node_modules/opencode-acp-client.lxsymlink.bak-20261212`; delete it once
   the Windows picker shows `vibe-agent`.
-- If stdout looks garbled, check the terminal's raw-mode support (mintty note
-  above) and whether a wrapper is injecting text on stdout.
+- If `--check` output looks garbled, check whether a wrapper is injecting text
+  on stdout: the ACP channel must carry NDJSON only, and `--check` prints
+  plain text lines.
 
 ## Where logs live
 

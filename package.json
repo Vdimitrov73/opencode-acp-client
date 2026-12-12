@@ -9,10 +9,12 @@
   "bin": {
     "opencode-acp-client": "dist/cli/main.js"
   },
+  "license": "MIT",
   "files": [
     "dist/",
     "bin/",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=20"

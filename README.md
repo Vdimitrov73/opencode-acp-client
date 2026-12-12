@@ -24,10 +24,18 @@ The same ACP core runs inside OpenCode as the `vibe-agent` provider
 (`opencode-vibe-provider/`, see below).
 
 Status: version 0.1.0, ACP v1 only. `--check` has been verified against
-`vibe-acp` 3.1.2 on Linux (see `docs/research/vibe-check-output.md`). Live
+`vibe-acp` 3.2.2 on Linux (see `docs/research/vibe-check-output.md`). Live
 provider turns (including model switching and thinking-variant selection)
 were verified on Windows and WSL in December 2026; evidence in
-`docs/qa/final-qa-report.md`.
+`docs/qa/final-qa-report.md`. Linux/WSL is the verified platform; Windows
+native paths are best-effort and macOS is unit-tested only (see
+`docs/troubleshooting.md`).
+
+The repository has three components: the shared ACP core and facade
+(`src/`, exported as `opencode-acp-client/vibe`), the standalone diagnostic
+CLI (`src/cli/`, `--check` only), and the OpenCode provider plugin
+(`opencode-vibe-provider/`). See [CHANGELOG.md](CHANGELOG.md) for release
+notes and [CONTRIBUTING.md](CONTRIBUTING.md) for development guidelines.
 
 ## Requirements
 
@@ -45,8 +53,10 @@ official setup.
 
 ## Install
 
+From a checkout of this repository:
+
 ```sh
-npm install
+npm ci
 npm run build
 node dist/cli/main.js --check
 ```
@@ -101,7 +111,7 @@ executable: /home/user/.local/bin/vibe-acp
 discoverySource: known-location
 protocolVersion: 1
 agentInfo.name: @mistralai/mistral-vibe
-agentInfo.version: 3.1.2
+agentInfo.version: 3.2.2
 agentCapabilities: {"loadSession":true,...}
 clientCapabilities: {"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true}
 supportedFeatures: prompt.embeddedContext, prompt.image, session.close, session.list, session.load
@@ -164,11 +174,20 @@ IPC socket. Discovery and calls follow the permission bridge rules.
 Details and limits: [docs/vibe-provider.md](docs/vibe-provider.md).
 
 Supported: **any OpenCode v2 with the V2 plugin API (`@opencode/plugin@^2.0.0`)**.
-The V1 plugin API and any v3+ runtime are out of scope. Both of the user's
-connections are targets: the Windows host and the Debian WSL instance.
-Installing it is a user action - build the provider package, back up
-`~/.config/opencode/opencode.json`, add one `plugins` entry, verify
-headlessly, restart. The former `opencode-plugin/` delegate package
+The V1 plugin API and any v3+ runtime are out of scope. Both the Windows host
+and the Debian WSL instance are targets (Linux/WSL verified; Windows
+best-effort, see Limitations). Installing it is a user action:
+
+```sh
+npm ci && npm run build                              # root facade
+cd opencode-vibe-provider && npm ci && npm run build # provider plugin
+```
+
+Then back up `~/.config/opencode/opencode.json`, add one `plugins` entry
+pointing at the absolute path of `opencode-vibe-provider/` (full snippet in
+[opencode-vibe-provider/README.md](opencode-vibe-provider/README.md)), verify
+headlessly (`npm test` in the provider package), and restart OpenCode. The
+former `opencode-plugin/` delegate package
 (`delegate_to_mistral_vibe` tool plus Live Activity panel) was removed on
 2026-12-12; delete its `plugins` entry if still present. No task in this
 repository writes your OpenCode config.
@@ -241,12 +260,27 @@ logs under `~/.vibe/logs`.
 - The standalone CLI is diagnostic-only (`--check` handshake; no session
   UI). Persistent sessions, resume/fork/rewind and model/thinking selection
   are provider-plugin features built on the same facade.
-- Windows (native) and WSL/Linux provider operation were live-verified in
-  December 2026 (see `docs/qa/`); macOS paths are unit-tested only.
+- Linux/WSL is the verified platform. Windows (native) provider operation
+  was live-verified in December 2026 (see `docs/qa/`) but native paths
+  remain best-effort until independently tested; macOS paths are
+  unit-tested only.
 - Global bin installation requires `npm run build` first; the bin is a compiled
   `dist/cli/main.js`, not the TypeScript source.
 
+## Repository layout
+
+```
+src/vibe/          shared ACP facade (opencode-acp-client/vibe)
+src/cli/           diagnostic CLI (--check)
+src/{core,acp,process,session,state,permissions,config,logging}/
+                   ACP core modules behind the facade
+opencode-vibe-provider/  OpenCode vibe-agent plugin (own package + lockfile)
+tests/fake-agent/  deterministic ACP peer for every test suite
+docs/              architecture, provider, troubleshooting, roadmap, QA record
+```
+
 ## License
 
-No license file or `license` field is present in this repository yet. Add one
-before redistributing or publishing the package.
+MIT License - see [LICENSE](LICENSE). Parts of the provider plugin are
+adapted from PVLPM/opencode-vibe-agent under MIT; see
+[opencode-vibe-provider/NOTICE](opencode-vibe-provider/NOTICE).

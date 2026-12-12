@@ -1,0 +1,109 @@
+# CI for opencode-acp-client (root core/CLI + OpenCode provider plugin).
+#
+# Fully offline at runtime: no credentials, no live model calls, no access
+# to private user configs. Every test runs against the deterministic fake
+# ACP agent (tests/fake-agent) or is skipped when its optional binary is
+# absent (the real-server loading suite skips when no `opencode` binary is
+# installed, as on a fresh runner).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Build, typecheck, lint, test, audit, pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            opencode-vibe-provider/package-lock.json
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Build root
+        run: npm run build
+
+      - name: Typecheck root
+        run: npm run typecheck
+
+      - name: Lint root
+        run: npm run lint
+
+      - name: Mandate audit (security boundary)
+        run: npm run audit:mandate
+
+      - name: Root unit tests
+        run: npm run unit
+
+      - name: Root integration tests (fake agent)
+        run: npm run integration
+
+      - name: CLI smoke check against the fake agent (no prompt, no billing)
+        run: node dist/cli/main.js --check --vibe-acp tests/fake-agent/fake-agent.mjs
+
+      - name: Pack root tarball and verify contents
+        run: |
+          npm pack
+          tgz="$(ls opencode-acp-client-*.tgz)"
+          tar -tzf "$tgz" > /tmp/root-pack.txt
+          grep -qx "package/dist/cli/main.js" /tmp/root-pack.txt
+          grep -qx "package/dist/vibe/index.js" /tmp/root-pack.txt
+          grep -qx "package/bin/opencode-acp-client.js" /tmp/root-pack.txt
+          grep -qx "package/LICENSE" /tmp/root-pack.txt
+          if grep -qE "^package/(tests|src|docs|opencode-vibe-provider)/" /tmp/root-pack.txt; then
+            echo "ERROR: development paths leaked into the root tarball" >&2
+            cat /tmp/root-pack.txt >&2
+            exit 1
+          fi
+
+      - name: Install provider dependencies
+        working-directory: opencode-vibe-provider
+        run: npm ci
+
+      - name: Build provider (includes host-tools bridge script)
+        working-directory: opencode-vibe-provider
+        run: npm run build
+
+      - name: Typecheck provider
+        working-directory: opencode-vibe-provider
+        run: npm run typecheck
+
+      - name: Provider tests (unit, fake-agent, real-server loading when available)
+        working-directory: opencode-vibe-provider
+        run: npm test
+
+      - name: Pack provider tarball and verify contents
+        working-directory: opencode-vibe-provider
+        run: |
+          npm pack
+          tgz="$(ls opencode-vibe-provider-*.tgz)"
+          tar -tzf "$tgz" > /tmp/provider-pack.txt
+          grep -qx "package/dist/index.js" /tmp/provider-pack.txt
+          grep -qx "package/dist/bridge.mjs" /tmp/provider-pack.txt
+          grep -qx "package/NOTICE" /tmp/provider-pack.txt
+          if grep -qE "^package/(tests|src)/" /tmp/provider-pack.txt; then
+            echo "ERROR: development paths leaked into the provider tarball" >&2
+            cat /tmp/provider-pack.txt >&2
+            exit 1
+          fi

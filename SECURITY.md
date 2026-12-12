@@ -1,7 +1,8 @@
 # Security model
 
-opencode-acp-client is an ACP client and terminal UI for the official Mistral
-Vibe harness (`vibe-acp`). It is not an agent, a sandbox or a credential store.
+opencode-acp-client is a headless ACP client for the official Mistral
+Vibe harness (`vibe-acp`): a diagnostic CLI plus the shared facade behind
+the OpenCode provider plugin. It is not an agent, a sandbox or a credential store.
 
 ## Scope and trust model
 
@@ -24,17 +25,18 @@ Vibe harness (`vibe-acp`). It is not an agent, a sandbox or a credential store.
   and a literal argument array. `shell` is always false, so no command string
   exists and no shell interpolation is possible.
 - stdin/stdout carry ACP NDJSON only. Nothing else in the program writes to the
-  child's stdin, and the TUI never writes protocol bytes to stdout.
+  child's stdin, and the CLI writes only its own `--help`/`--version`/`--check`
+  report to its own stdout (never protocol bytes).
 - Shutdown ladder, bounded and idempotent: close stdin, wait 1000 ms, SIGTERM
   the process group, wait 1000 ms, SIGKILL the group, wait 500 ms, then an
-  orphan sweep and a bounded pipe drain (250 ms default; 150 ms in the app).
+  orphan sweep and a bounded pipe drain (250 ms default; 150 ms in the facade).
 - posix children are spawned `detached: true` and killed with
   `process.kill(-pid, sig)`, so shells and other descendants die with the agent.
   Windows uses `taskkill /pid <pid> /T /F` via an argument array.
 - `SIGINT`, `SIGTERM`, `SIGHUP` and normal process exit route through the same
   shutdown. Live handles are force-killed on the final guard. Uncaught
   exceptions use Node's default handling; startup and runtime errors are caught
-  by the CLI/app and still run the stop sequence.
+  by the CLI / facade consumer and still run the stop sequence.
 - A startup timeout (30 s by default, 15 s in `--check`) still runs the ladder;
   a timed-out spawn cannot leave a running child.
 - After the child exits, pipe draining is bounded; a descendant holding a pipe
@@ -92,8 +94,10 @@ routes through this client. They do not constrain the agent's own tools.
   `acpTerminalObserved=false` (`docs/review/live-phase4.json`).
 - Therefore the client's path jail does not constrain Vibe's own tool
   execution. The control point for agent-side operations is Vibe's own
-  permission system (`session/request_permission`), which this client surfaces
-  interactively: the default policy is ask, dangerous operations (tool kinds
+  permission system (`session/request_permission`), which the consumer
+  surfaces to the user (the provider bridges it to OpenCode's prompt; the
+  standalone `--check` has no interactive listener and denies): the default
+  policy is ask, dangerous operations (tool kinds
   `execute`, `edit`, `write`, `delete`, `move`, or any session-wide or permanent
   grant) are never auto-approved, an unanswered request is denied after 5
   minutes, and a `cancelled` answer is a deny on the Vibe side. The client never
@@ -161,8 +165,8 @@ log.
 - One file: `<configDir>/logs/app.log`, created with mode 0600 (best effort on
   Windows), rotated once at 1 MiB to `app.log.1`.
 - No environment dumps, no credential values, redaction before serialization.
-- The log is never written to stdout or stderr; the ACP protocol stream and the
-  TUI screen are unaffected by logging.
+- The log is never written to stdout or stderr; the ACP protocol stream is
+  unaffected by logging.
 - Crash diagnostics include versions, capability state and the child's stderr
   tail, not secrets.
 
@@ -182,9 +186,10 @@ log.
 - Config and log permissions rely on POSIX mode bits; on Windows they are
   best-effort.
 - No code signing, reproducible-build attestation or update channel exists yet.
-- No live multi-turn session against the real harness has been security-tested;
-  the fake agent covers protocol behavior and the real `--check` covers the
-  handshake. No independent audit has been performed.
+- Live provider turns against the real harness ran in December 2026
+  (evidence in `docs/qa/`), the fake agent covers protocol behavior, and the
+  real `--check` covers the handshake. No independent security audit has
+  been performed.
 - A hostile project checkout can contain files that the agent reads or executes
   once the user approves. Treat the project directory as untrusted input.
 

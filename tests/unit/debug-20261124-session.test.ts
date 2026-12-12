@@ -5,7 +5,7 @@
  * Wiring evidence: AcpClient.onUpdate is registered once in the
  * SessionManager constructor (src/session/manager.ts:120-122) and the only
  * caller of store.applyUpdate is routeUpdate (src/session/manager.ts:475).
- * src/app.ts / src/cli/app-root.tsx never subscribe to client updates, and
+ * the diagnostic CLI (src/cli/) never subscribes to client updates, and
  * store.applyNotification has no production caller (only tests), so the
  * wildcard onNotification handler in src/acp/client.ts:458-468 only logs.
  *

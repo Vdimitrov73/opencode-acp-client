@@ -158,7 +158,7 @@ export interface VibeAgent {
   dispose(): Promise<void>;
 }
 
-/** Bounded teardown ladder, mirroring src/app.ts runStop. */
+/** Bounded teardown ladder timings for facade-owned child processes. */
 const SHUTDOWN_OPTIONS = {
   stdinEndWaitMs: 1_000,
   termWaitMs: 1_000,

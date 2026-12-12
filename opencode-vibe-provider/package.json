@@ -4,6 +4,11 @@
   "private": true,
   "description": "OpenCode v2 provider plugin that registers every model vibe-acp advertises, backed by the official Mistral Vibe harness over ACP v1.",
   "type": "module",
+  "license": "MIT",
+  "files": [
+    "dist/",
+    "NOTICE"
+  ],
   "exports": {
     ".": "./dist/index.js"
   },

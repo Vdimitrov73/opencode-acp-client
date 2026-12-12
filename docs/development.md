@@ -32,16 +32,20 @@ npm run audit:mandate
 | `npm test` | `npm run unit && npm run integration` | both, sequentially |
 | `npm run diagnostics` | `node dist/cli/main.js --check` | real harness diagnostic (needs vibe-acp) |
 | `npm run audit:mandate` | `node scripts/audit-mandate.mjs` | source scan + dependency/ESM/engines audit |
-| `npm run dev` | `npm run build && node dist/cli/main.js` | build and run the app |
+| `npm run dev` | `npm run build && node dist/cli/main.js` | build and run the diagnostic entry (no args = usage error, exit 2) |
 | `npm run clean` | `rm -rf dist` | remove build output |
 
-`npm run dev` with no project directory opens the current directory. Pass
-arguments after `--`: `npm run dev -- /path/to/project`.
+The standalone binary is diagnostic-only: `npm run dev` with no arguments
+prints usage and exits 2 (the interactive UI was removed; interactive
+sessions belong to the provider plugin). Pass arguments after `--`, e.g.
+`npm run dev -- --check` or `npm run dev -- --check --vibe-acp <path>`.
 
 ## Project layout
 
 ```
-src/core/         shared types and pure helpers (no I/O, no tui imports)
+src/core/         shared types and pure helpers (no I/O, no higher-layer imports)
+src/vibe/         shared facade over the modules below (opencode-acp-client/vibe)
+opencode-vibe-provider/  OpenCode vibe-agent plugin (separate package + lockfile)
 src/process/      discovery, spawn, stderr capture, shutdown, tree kill
 src/acp/          SDK client, reverse-request registry, fs, terminal, path jail
 src/session/      session lifecycle, prompt, cancel, gated load/list/close
@@ -124,9 +128,11 @@ explicitly authorized. Never send a model prompt in tests or automation.
 - No network modules (`http`, `https`, `net`), no `listen()`, no direct Mistral
   API, no `@mistralai/*` imports, no API-key reads, no keyring or `~/.vibe`
   access. `npm run audit:mandate` and ESLint enforce this.
-- Never write human text to stdout in TUI mode; logs go to the file logger.
+- Never write log/human text to stdout (the CLI's own `--help`/`--version`/
+  `--check` reports are the only stdout writes); logs go to the file logger.
 - Respect import direction: `core` and `logging` import nothing higher;
-  `state`, `permissions` and `acp` never import `tui`; nothing imports `cli`.
+  `state`, `permissions` and `acp` never import `cli`; nothing reachable
+  from `src/vibe/` imports `cli` (enforced by `tests/unit/vibe-imports.test.ts`).
 - Every reverse request gets an answer: a result or an explicit JSON-RPC error.
 - Bound everything: output buffers, text segments, stderr tail, log size,
   pending permission history.
@@ -147,13 +153,15 @@ explicitly authorized. Never send a model prompt in tests or automation.
 
 ## Known local caveats
 
-- The suite is timing-sensitive. On 2026-11-23 in this container, `npm run unit`
-  reported three failures in `tests/unit/tui-shell.test.tsx` (Ink raw-mode
-  keyboard timing) and `npm run integration` had one `initialize` timeout in
-  `tests/integration/acp.test.ts` under load. Re-run a failing file alone
-  before investigating; a reproducible failure is a real bug.
+- The suite is timing-sensitive; integration flows spawn real subprocesses
+  and can time out under load. Re-run a failing file alone before
+  investigating; a reproducible failure is a real bug.
+- Installing `opencode-vibe-provider/` from WSL creates a Linux LX_SYMLINK
+  that Windows cannot follow; replace it with an absolute junction (see
+  `docs/troubleshooting.md`, "Windows notes").
 - `dist/cli/main.js` keeps the `#!/usr/bin/env node` line from
   `src/cli/main.ts` (restored in `1faafea`), so `npm link` / `npm i -g .` work
   on POSIX after `npm run build`. Without a global install use
   `node dist/cli/main.js` or `node bin/opencode-acp-client.js`.
-- No live model prompt has been run against the real harness.
+- No automated test sends a live model prompt. Live provider turns are
+  manual, user-authorized only; evidence lives in `docs/qa/`.

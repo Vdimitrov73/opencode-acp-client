@@ -14,7 +14,7 @@ Sources consolidated: `docs/research/vibe-harness.md` (T01),
 > and facade (`src/vibe/index.ts`), the headless diagnostic CLI
 > (`--check`), and the `opencode-vibe-provider` plugin. Sections below that
 > describe the TUI, the delegate plugin, or the activity pipeline
-> (2.2-2.4, 7.10, parts of 3/4/5/8) are retained as historical record and
+> (2.2-2.4, 7.10, 9.6, parts of 3/4/8) are retained as historical record and
 > no longer describe shipped code.
 
 ## 1. What this program is
@@ -431,7 +431,7 @@ chunk, per dropped status and per replayed invocation.
 |   update) -> ViewState pure  |   | default: ask                |
 | never throws; unknown tag -> |   | dangerous/session-wide never |
 | unknownUpdates audit list    |   | auto-approved               |
-| no import of src/tui         |   | option ids read from agent  |
+| no import of src/cli         |   | option ids read from agent  |
 | caps: text 100k, output 8k,  |   | 5 min timeout -> deny       |
 | 500 finalized messages       |   | cancelAllPending() on cancel|
 +--------------+---------------+   +--------------+--------------+
@@ -439,24 +439,15 @@ chunk, per dropped status and per replayed invocation.
                | snapshot + subscribe             | answer(id, optionId | cancelled)
                v                                  |
 +----------------------------------------------------------------------------+
-| (9) TUI   src/tui + src/cli/app-root.tsx   (Ink 6 + React 19)              |
+| (9) TUI - REMOVED 2026-12-12 (former Ink shell; see 7.10)                  |
 |                                                                            |
-|  shell/  header: app | agent name+version | connection | project dir       |
-|          multiline InputBox (Enter newline, Ctrl+S send everywhere,        |
-|            Ctrl+Enter send on Kitty terminals, Esc cancel, Ctrl+C clear,   |
-|            Ctrl+Q quit)                                                    |
-|          StatusBar: activity, session, shortcuts; resize handling          |
-|  conversation/  <Static> finalized messages, live tail for streaming       |
-|  shell/PermissionPrompt  inline prompt; resolves (7) without blocking      |
-|  shell/plain.ts  non-TTY / non-ANSI fallback: one status line per change   |
-|                                                                            |
-|  intents out: onSubmit(text) | onCancelTurn() | onQuit()                   |
 +----------------------------------------------------------------------------+
 ```
 
 Read the diagram as three columns: the left spine is lifecycle and
 configuration, the middle column is the wire (process, ACP, session, state), the
-right column is agent-initiated work (fs, terminal, permission) plus rendering.
+right column is agent-initiated work (fs, terminal, permission) plus the
+permission bridge. The former TUI box (9) is retained as a removed marker.
 Handlers (5)(6)(7) return their results up to (3) through the SDK handler
 promise; there is no second channel.
 
@@ -548,22 +539,18 @@ idempotent and bounded.
 
 | Decision | Locked value | Justification |
 |---|---|---|
-| Runtime | Node >= 20, ESM (`"type":"module"`, tsconfig `NodeNext`) | verified Node 20.19.2; the ACP SDK, Ink 6 and marked are ESM-only |
+| Runtime | Node >= 20, ESM (`"type":"module"`, tsconfig `NodeNext`) | verified Node 20.19.2; all runtime dependencies are ESM |
 | Distribution | npm `bin` -> `dist/cli/main.js`; a separate `bin/opencode-acp-client.js` launcher reports a missing build with exit 3 | simplest cross-platform channel; Node SEA on v20 is experimental and CJS-main only |
-| TUI library | `ink@^6.8.0` + `react@^19` (installed 6.8.0 / 19.3.1) | Ink 6 supports Node >= 20; Ink 7+ requires Node >= 22 |
-| TUI library rejected | OpenTUI (`@opentui/core`) | requires Bun or Node >= 26 with experimental FFI |
 | ACP SDK | `@agentclientprotocol/sdk@^2.9.1` + peer `zod@^3.25` | published 2026-11-21; `client()` API; connection classes removed in 2.x |
 | Transport | `acp.ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout))` | no `StdioClientTransport` in 2.x; matches the SDK examples |
-| Markdown | `marked@^12` + `marked-terminal@^7` | marked-terminal 8 requires Node >= 22 |
-| Code highlight | `emphasize@^7` | no engines cap; ANSI output via highlight.js |
 | Diffs | `diff@^9` | line diffs for tool-call diff content |
 | Tests | `vitest` unit + integration, fake ACP agent in `tests/fake-agent` | fake agent gates development before any real Vibe session |
 | Lint | ESLint 9 flat config | carries the import/shell/network mandate rules |
 | Subprocess | `node:child_process` `spawn` with arg arrays only, `shell: false` | no shell interpolation, no command-injection surface |
 | TypeScript | `strict`, `noUncheckedIndexedAccess`, `noUnusedLocals/Parameters`, `verbatimModuleSyntax` | strictness is a project rule (`tsconfig.json`) |
 
-Runtime dependency allowlist (`scripts/audit-mandate.mjs:68-88`): SDK, zod, ink,
-react, marked, marked-terminal, emphasize, diff. Explicitly not allowed:
+Runtime dependency allowlist (`scripts/audit-mandate.mjs`):
+`@agentclientprotocol/sdk`, `zod`, `diff`. Explicitly not allowed:
 `@mistralai/*`, LLM/HTTP SDKs, keytar/keyring/libsecret, native addons.
 
 ## 6. File layout (actual)
@@ -801,7 +788,7 @@ export function reduceSessionUpdate(
 Contract notes: updates are typed `unknown` on purpose; a malformed or
 newer-than-SDK payload is recorded in `state.errors` / `state.unknownUpdates`
 and never thrown at the caller. The reducer is pure, performs no I/O and imports
-nothing from `src/tui`. Usage is an ephemeral status: a `usage_update` (or a
+nothing from `src/cli`. Usage is an ephemeral status: a `usage_update` (or a
 `notice` titled `Context usage`, which vibe sends for the same report) replaces
 the single `usage:current` notice segment and sets `state.usage`; `finishTurn`
 also records the prompt-response token totals. Every other `notice` stays
@@ -1073,7 +1060,7 @@ export interface MessageEntry {
 }
 
 export interface ConversationView {
-  readonly finalized: readonly MessageEntry[];  // append-only -> Ink <Static>
+  readonly finalized: readonly MessageEntry[];  // append-only; sealed once finalized
   readonly tail: MessageEntry | null;           // at most one streaming entry
 }
 
@@ -1155,11 +1142,11 @@ Sources of these caps: `src/state/segments.ts:16-18`,
 ### 9.2 Subprocess lifecycle (component 2)
 
 - stdout carries protocol only; nothing writes to `child.stdin` outside the
-  NDJSON stream, and nothing writes human text to stdout while Ink owns the
-  terminal.
+  NDJSON stream, and the CLI writes only its own `--help`/`--version`/`--check`
+  report to its own stdout (never protocol bytes).
 - Shutdown ladder: `stdin.end()`, wait 1000 ms, group SIGTERM, wait 1000 ms,
   group SIGKILL, wait 500 ms; then an orphan sweep and a bounded pipe drain
-  (250 ms default; 150 ms in the app). Idempotent and memoized per child.
+  (250 ms default; 150 ms in the facade). Idempotent and memoized per child.
 - posix: `detached: true` and `process.kill(-pid, sig)` kill the whole group;
   Windows: `taskkill /pid <pid> /T /F` via an arg array.
 - Startup timeout (default 30 s from config; 15 s in `--check`) covers
@@ -1205,13 +1192,16 @@ Sources of these caps: `src/state/segments.ts:16-18`,
 ### 9.5 Untrusted agent output
 
 All agent-authored strings, paths, URIs and terminal output are untrusted.
-Markdown is rendered from plain text (no HTML, no link auto-open); ANSI/control
-sequences are neutralized before display (`src/tui/conversation/sanitize.ts`,
-also applied to terminal output); no agent string reaches a shell.
+They are handled as plain text (no HTML rendering, no link auto-open) and
+capped at the segment/output limits (sections 7.4, 7.6); no agent string
+reaches a shell. The former TUI conversation sanitizer was deleted with the
+TUI; consumers render the capped plain-text view model as text.
 
-### 9.6 Live activity surface (OpenCode plugin)
+### 9.6 Live activity surface (OpenCode plugin) - REMOVED 2026-12-12
 
-The activity path is display-only and adds no authority:
+Historical record: the delegate plugin and its Live Activity panel were
+removed on 2026-12-12 (R19); nothing below describes shipped code. The
+activity path was display-only and added no authority:
 
 - **No thought content, globally.** `agent_thought_chunk` text is never read by
   `src/vibe/activity.ts` (only `reasoning_activity { active }` is emitted, and

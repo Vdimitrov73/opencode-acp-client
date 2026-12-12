@@ -3,4 +3,7 @@ dist/
 coverage/
 logs/
 *.log
+*.tgz
 .DS_Store
+# Personal/local Vibe project config (machine-specific agent pins); never ship.
+.vibe/

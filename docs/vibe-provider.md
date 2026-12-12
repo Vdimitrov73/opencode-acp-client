@@ -25,8 +25,16 @@ agent loop and tools; OpenCode keeps sessions, permissions UI and accounting.
 
 ## Install (executed by the user)
 
-Build both packages, back up `~/.config/opencode/opencode.json`, add a
-`plugins` entry next to any existing entries, verify headlessly, restart:
+From a checkout of this repository (both packages, Node >= 20):
+
+```sh
+npm ci && npm run build                              # root facade + CLI
+cd opencode-vibe-provider && npm ci && npm run build # provider plugin
+npm test                                             # headless verification
+```
+
+Then back up `~/.config/opencode/opencode.json`, add a
+`plugins` entry next to any existing entries, and restart OpenCode:
 
 ```json
 {
