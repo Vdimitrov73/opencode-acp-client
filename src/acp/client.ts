@@ -726,6 +726,10 @@ function deriveSupported(
   const sessions = capabilities.sessionCapabilities;
   if (sessions?.list) supported.add("session.list");
   if (sessions?.resume) supported.add("session.resume");
+  // `fork` is unstable ACP: older SDK typings do not declare the field.
+  if ((sessions as { readonly fork?: unknown } | undefined)?.fork) {
+    supported.add("session.fork");
+  }
   if (sessions?.close) supported.add("session.close");
   if (sessions?.delete) supported.add("session.delete");
   if (sessions?.additionalDirectories) supported.add("session.additionalDirectories");

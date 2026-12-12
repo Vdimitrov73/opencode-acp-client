@@ -229,6 +229,19 @@ export class TurnConverter {
     ];
   }
 
+  /** Parts closing the open block for a park hand-off (no call settling). */
+  parkParts(): LanguageModelV3StreamPart[] {
+    return this.closeBlock();
+  }
+
+  /** A visible text notice block (restart/catch-up markers), streamed once. */
+  announceNotice(text: string): LanguageModelV3StreamPart[] {
+    const parts = this.open("text");
+    if (this.openText !== undefined) this.openText.text += text;
+    parts.push({ type: "text-delta", id: this.block?.id ?? "text-0", delta: text });
+    return parts;
+  }
+
   /**
    * Closing parts for a finished turn: open block closed, every announced
    * but unsettled call settled as an error exactly once.

@@ -9,8 +9,8 @@
  *
  * Fields use the names locked by src/core/config.ts: `exePath` is the harness
  * executable, `extraArgs` its argument array, `permissionPolicy` the default
- * permission answer (ask-only today; there is no auto-allow value), and
- * `theme` is auto/dark/light. The task's friendlier names map onto these and
+ * permission answer (ask-only today; there is no auto-allow value).
+ * The task's friendlier names map onto these and
  * are intentionally not duplicated, so there is one spelling per setting.
  */
 

@@ -2,9 +2,10 @@
  * End-to-end integration suite (plan task T18, wave 10; revision-2 client-crash
  * orphan case).
  *
- * Every test drives the real composition root (`composeApp`) or the real
- * `--check` flow against `tests/fake-agent/fake-agent.mjs`, spawned through the
- * real ProcessManager. That exercises process spawning, the NDJSON transport,
+ * Every test drives the real facade (`createVibeAgent`, the composition the
+ * removed TUI used to wrap) or the real `--check` flow against
+ * `tests/fake-agent/fake-agent.mjs`, spawned through the real ProcessManager.
+ * That exercises process spawning, the NDJSON transport,
  * reverse requests, the state reducer, permissions, terminal cleanup and the
  * shutdown ladder end to end with no network and no Mistral quota.
  *
@@ -31,7 +32,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { composeApp, type AppRuntime, type ComposedApp } from "../../src/app.js";
+import { createVibeAgent, type VibeAgent } from "../../src/vibe/index.js";
 import { runCheck } from "../../src/cli/check.js";
 import { defaultAppConfig } from "../../src/core/config.js";
 import {
@@ -65,16 +66,37 @@ interface FakeEvent {
   readonly [key: string]: unknown;
 }
 
+/** Test-facing runtime adapter over the facade (ex-composition-root shape). */
+interface ScenarioRuntime {
+  readonly projectDir: string;
+  readonly executablePath: string;
+  readonly pid: number;
+  readonly processManager: ProcessManager;
+  readonly store: VibeAgent["store"];
+  readonly session: VibeAgent["session"];
+  readonly client: VibeAgent["client"];
+  readonly permissions: VibeAgent["permissions"];
+  readonly done: Promise<void>;
+  submit(text: string): Promise<{ stopReason: string } | null>;
+  cancel(): void;
+  quit(): void;
+}
+
+interface ScenarioComposedApp {
+  start(): Promise<ScenarioRuntime>;
+  stop(reason?: string): Promise<void>;
+}
+
 interface ScenarioEnv {
   readonly project: string;
   readonly eventsPath: string;
   readonly logPath: string;
-  readonly manager: ProcessManager;
-  readonly app: ComposedApp;
+  manager: ProcessManager;
+  readonly app: ScenarioComposedApp;
 }
 
 interface ScenarioApp extends ScenarioEnv {
-  readonly runtime: AppRuntime;
+  readonly runtime: ScenarioRuntime;
 }
 
 interface ScenarioOptions {
@@ -96,28 +118,67 @@ function createScenario(scenario: string, options: ScenarioOptions = {}): Scenar
     logger: NULL_LOGGER,
     startupTimeoutMs: TIMEOUT_MS,
   });
-  const app = composeApp({
-    projectDir: project,
-    config: {
-      ...defaultAppConfig(),
-      startupTimeoutMs: TIMEOUT_MS,
-      requestTimeoutMs: TIMEOUT_MS,
-    },
-    executablePath: process.execPath,
-    args: [FAKE_AGENT, "--scenario", scenario],
-    version: "0.0.0-e2e",
-    logger: NULL_LOGGER,
-    processManager: manager,
-    render: "none",
-    spawnEnv: {
-      FAKE_AGENT_EVENTS: eventsPath,
-      FAKE_AGENT_LOG: logPath,
-      FAKE_AGENT_LOG_RESET: "1",
-      ...(options.spawnEnv ?? {}),
-    },
+  let env: ScenarioEnv;
+  let agent: VibeAgent | null = null;
+  let resolveDone: () => void = () => undefined;
+  const done = new Promise<void>((resolve) => {
+    resolveDone = resolve;
   });
+  const app: ScenarioComposedApp = {
+    async start(): Promise<ScenarioRuntime> {
+      agent = await createVibeAgent({
+        projectDir: project,
+        executablePath: process.execPath,
+        args: [FAKE_AGENT, "--scenario", scenario],
+        env: {
+          FAKE_AGENT_EVENTS: eventsPath,
+          FAKE_AGENT_LOG: logPath,
+          FAKE_AGENT_LOG_RESET: "1",
+          ...(options.spawnEnv ?? {}),
+        },
+        logger: NULL_LOGGER,
+        clientInfo: { name: "opencode-acp-client", version: "0.0.0-e2e" },
+        config: {
+          startupTimeoutMs: TIMEOUT_MS,
+          requestTimeoutMs: TIMEOUT_MS,
+          permissionPolicy: defaultAppConfig().permissionPolicy,
+        },
+        onDisconnect: () => resolveDone(),
+      });
+      env.manager = agent.processManager;
+      await agent.createSession();
+      const started = agent;
+      return {
+        projectDir: project,
+        executablePath: started.executablePath,
+        pid: started.pid,
+        processManager: started.processManager,
+        store: started.store,
+        session: started.session,
+        client: started.client,
+        permissions: started.permissions,
+        done,
+        submit: async (text: string) => {
+          try {
+            return await started.runTask(text);
+          } catch {
+            return null;
+          }
+        },
+        cancel: () => started.cancel(),
+        quit: () => {
+          resolveDone();
+          void started.dispose().catch(() => undefined);
+        },
+      };
+    },
+    async stop(): Promise<void> {
+      resolveDone();
+      await agent?.dispose().catch(() => undefined);
+    },
+  };
 
-  const env: ScenarioEnv = { project, eventsPath, logPath, manager, app };
+  env = { project, eventsPath, logPath, manager, app };
   scenarios.push(env);
   return env;
 }
@@ -340,7 +401,7 @@ afterAll(() => {
   crashRunner = null;
 });
 
-describe("end-to-end flows through composeApp", () => {
+describe("end-to-end flows through the facade", () => {
   it("streams a full turn into the store, logs the session calls and stops cleanly", async () => {
     const app = await startScenario("stream");
     const agentPid = app.runtime.pid;

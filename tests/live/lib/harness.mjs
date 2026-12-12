@@ -1,8 +1,8 @@
 // Shared harness for tests/live/live-verify.mjs and tests/live/phase4-runner.mjs.
 //
-// It composes the real production modules in the same order as src/app.ts
-// (ProcessManager -> AcpClient -> SessionManager -> StateStore ->
-// PermissionManager) instead of calling composeApp, because live verification
+// It composes the real production modules directly, in the same order the
+// facade wires them (ProcessManager -> AcpClient -> SessionManager ->
+// StateStore -> PermissionManager), instead of using the facade, because live verification
 // also needs to tap the reverse-request surface (fs/terminal), the raw
 // session/update stream and the JSON-RPC request log. Every tap wraps the real
 // implementation; nothing in src/ is modified.
@@ -732,7 +732,8 @@ export async function connectLive(options) {
 }
 
 /**
- * Mirrors src/app.ts runStop(): cancel-all permissions, session shutdown
+ * Mirrors the facade teardown ladder (src/vibe/index.ts dispose):
+ * cancel-all permissions, session shutdown
  * (cancel -> close -> ACP close -> terminal releaseAll), process shutdown
  * ladder, then a hard killAllSync fallback.
  */

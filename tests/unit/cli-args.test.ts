@@ -37,10 +37,10 @@ function usageError(fn: () => unknown): UsageError {
 }
 
 describe("parseArgv", () => {
-  it("defaults to TUI mode, the configured cwd project and no overrides", async () => {
+  it("defaults to interactive mode, the configured cwd project and no overrides", async () => {
     const options = await parseArgs([], { cwd: CWD, env: {} });
 
-    expect(options.mode).toBe("tui");
+    expect(options.mode).toBe("interactive");
     expect(options.projectDir).toBe(CWD);
     expect(options.exePathOverride).toBeUndefined();
     expect(options.agentArgs).toEqual([]);

@@ -227,6 +227,7 @@ export class PermissionManager {
       title: params.toolCall.title ?? params.toolCall.toolCallId,
       name: params.toolCall.name ?? null,
       kind: params.toolCall.kind ?? "other",
+      ...(params.toolCall.rawInput === undefined ? {} : { rawInput: params.toolCall.rawInput }),
     };
     const options = params.options.map((option) => ({
       optionId: option.optionId,

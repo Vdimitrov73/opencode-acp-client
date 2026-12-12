@@ -124,6 +124,24 @@ describe("config paths", () => {
 });
 
 describe("config manager", () => {
+  it("accepts and drops legacy tuiMode/theme keys (TUI removed, R19)", async () => {
+    const home = makeTempHome();
+    const env = { HOME: home };
+    const paths = resolveConfigPaths({ env, platform: "linux" });
+    mkdirSync(paths.configDir, { recursive: true });
+    writeFileSync(
+      paths.configFile,
+      JSON.stringify({ tuiMode: "ink", theme: "dark", logLevel: "warn" }),
+      "utf8",
+    );
+
+    const manager = new ConfigManager({ env, platform: "linux" });
+    const loaded = await manager.load();
+    expect(loaded.logLevel).toBe("warn");
+    expect("tuiMode" in loaded).toBe(false);
+    expect("theme" in loaded).toBe(false);
+  });
+
   it("returns the documented defaults when no config file exists", async () => {
     const home = makeTempHome();
     const config = await loadConfig({ env: { HOME: home }, platform: "linux" });
@@ -142,7 +160,6 @@ describe("config manager", () => {
       ...parseAppConfig({
         exePath: "/opt/vibe/bin/vibe-acp",
         extraArgs: ["--verbose", "--no-color"],
-        theme: "dark",
         logLevel: "debug",
         startupTimeoutMs: 5_000,
         requestTimeoutMs: 10_000,
@@ -241,14 +258,17 @@ describe("config manager", () => {
     const env = { HOME: home };
     const paths = resolveConfigPaths({ env, platform: "linux" });
     mkdirSync(paths.configDir, { recursive: true });
-    writeFileSync(paths.configFile, JSON.stringify({ theme: "light" }), "utf8");
+    writeFileSync(
+      paths.configFile,
+      JSON.stringify({ exePath: "/opt/vibe/bin/vibe-acp" }),
+      "utf8",
+    );
 
     const manager = new ConfigManager({ env, platform: "linux" });
     const loaded = await manager.load({ logLevel: "debug" });
-    expect(loaded.theme).toBe("light");
+    expect(loaded.exePath).toBe("/opt/vibe/bin/vibe-acp");
     expect(loaded.logLevel).toBe("debug");
-    expect(manager.origins.theme).toBe("file");
+    expect(manager.origins.exePath).toBe("file");
     expect(manager.origins.logLevel).toBe("cli");
-    expect(manager.origins.exePath).toBe("default");
   });
 });

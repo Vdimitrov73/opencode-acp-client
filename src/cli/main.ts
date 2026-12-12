@@ -3,35 +3,25 @@
  * CLI entry point (package.json bin -> dist/cli/main.js).
  *
  * Mode dispatch only: `--help`/`--version` short-circuit, `--check` runs the
- * handshake-only diagnostic, everything else composes and starts the TUI app
- * (src/app.ts). Exit codes follow docs/architecture.md 7.11: 0 ok, 1 runtime
- * or diagnostic failure, 2 usage error.
+ * handshake-only diagnostic, and anything else is a usage error - the
+ * interactive terminal UI was removed; interactive sessions belong to the
+ * opencode-vibe-provider plugin. Exit codes follow docs/architecture.md
+ * 7.11: 0 ok, 1 runtime or diagnostic failure, 2 usage error.
  */
 
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { composeApp, type AppRuntime } from "../app.js";
-import { installExitGuards } from "../process/index.js";
 import {
   createConfigManager,
-  toAppConfig,
   type ClientConfig,
   type ConfigManager,
 } from "../config/index.js";
-import { AppError, isAppError, NotInstalledError, UsageError } from "../core/index.js";
+import { AppError, isAppError, UsageError } from "../core/index.js";
 import type { Logger } from "../core/logging.js";
 import { NULL_LOGGER, createLogger } from "../logging/index.js";
 import { TOOL_NAME, parseArgs, usageText, type CliOptions } from "./args.js";
-import { VIBE_INSTALL_HINT, runCheck } from "./check.js";
-
-interface TuiInput {
-  readonly options: CliOptions;
-  readonly config: ClientConfig;
-  readonly logger: Logger;
-  readonly version: string;
-  readonly agentArgs: readonly string[];
-}
+import { runCheck } from "./check.js";
 
 export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
   const version = readToolVersion();
@@ -52,6 +42,15 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     return 0;
   }
 
+  if (options.mode !== "check") {
+    return reportUsage(
+      new UsageError(
+        "the interactive terminal UI was removed in this build; use --check for the diagnostic, or the opencode-vibe-provider OpenCode plugin for interactive sessions",
+      ),
+      version,
+    );
+  }
+
   const configManager = createConfigManager();
   let config: ClientConfig;
   try {
@@ -66,56 +65,15 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   const logger = createAppLogger(config, configManager);
   const agentArgs = [...config.extraArgs, ...options.agentArgs];
 
-  if (options.mode === "check") {
-    const result = await runCheck({
-      projectDir: options.projectDir,
-      executablePath: config.exePath,
-      args: agentArgs,
-      version,
-      logger,
-    });
-    await logger.flush().catch(() => undefined);
-    return result.exitCode;
-  }
-
-  return runTui({ options, config, logger, version, agentArgs });
-}
-
-async function runTui(input: TuiInput): Promise<number> {
-  const app = composeApp({
-    projectDir: input.options.projectDir,
-    config: toAppConfig(input.config),
-    executablePath: input.config.exePath,
-    args: input.agentArgs,
-    version: input.version,
-    logger: input.logger,
+  const result = await runCheck({
+    projectDir: options.projectDir,
+    executablePath: config.exePath,
+    args: agentArgs,
+    version,
+    logger,
   });
-
-  let runtime: AppRuntime;
-  try {
-    runtime = await app.start();
-  } catch (error) {
-    await app.stop("startup-failed").catch(() => undefined);
-    process.stderr.write(`${TOOL_NAME}: ${describeRuntimeError(error)}\n`);
-    return isAppError(error) ? error.exitCode : 1;
-  }
-
-  const detach = installExitGuards(runtime.processManager, {
-    reason: "tui-signal",
-    onSignal: () => {
-      runtime.quit();
-    },
-  });
-
-  try {
-    await runtime.done;
-  } finally {
-    detach();
-    await app.stop("tui-exit");
-  }
-
-  await input.logger.flush().catch(() => undefined);
-  return 0;
+  await logger.flush().catch(() => undefined);
+  return result.exitCode;
 }
 
 function createAppLogger(config: ClientConfig, manager: ConfigManager): Logger {
@@ -132,19 +90,6 @@ function reportUsage(error: unknown, version: string): number {
   if (error instanceof UsageError) return 2;
   if (error instanceof AppError) return error.exitCode;
   return 2;
-}
-
-function describeRuntimeError(error: unknown): string {
-  if (error instanceof NotInstalledError) {
-    return (
-      `${error.message}\n${VIBE_INSTALL_HINT}\n` +
-      "Alternatively pass --vibe-acp <path> (or set OPENCODE_ACP_CLIENT_VIBE_ACP)."
-    );
-  }
-  if (isAppError(error)) {
-    return error.detail === null ? error.message : `${error.message}\n${error.detail}`;
-  }
-  return describeError(error);
 }
 
 function describeError(error: unknown): string {

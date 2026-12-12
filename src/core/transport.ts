@@ -5,7 +5,7 @@
  * the child process pipes. This interface is what the rest of the app sees, so
  * nothing above it knows about stdio, JSON-RPC framing or the SDK.
  *
- * UI-independent by construction: src/core never imports src/tui.
+ * UI-independent by construction: src/core never imports src/cli.
  */
 
 import type { Unsubscribe } from "./types.js";

@@ -1,9 +1,8 @@
 # OpenCode provider: vibe models as native OpenCode models
 
-`opencode-vibe-provider/` is a second OpenCode v2 plugin package in this
-repository. Where the delegate plugin (docs/opencode-plugin.md) exposes Vibe
-as one tool an orchestrating model must be asked to call, this package
-registers Mistral Vibe as an ordinary OpenCode provider, `vibe-agent`: every
+`opencode-vibe-provider/` is the OpenCode v2 plugin package in this
+repository. It registers Mistral Vibe as an ordinary OpenCode provider,
+`vibe-agent`: every
 model alias the installed `vibe-acp` advertises becomes a selectable OpenCode
 model (`vibe-agent/<alias>`), each advertised thinking level a variant
 (`vibe-agent/<alias>#high`). Picking a Vibe model in the model menu, in an
@@ -113,8 +112,8 @@ either streams the install/upgrade command as the reply and spawns nothing.
    a bounded log file and deduped notices (`pending`/`notice`) carry
    diagnostics to stderr, `opencode-vibe-provider.log` in the host log
    directory, and RPC surfaces. Vibe
-   permission requests are relayed through the same bridge rules as the
-   delegate plugin: mapped kinds (`read`, `edit` family, `execute`) assert
+   permission requests follow strict bridge rules: mapped kinds
+   (`read`, `edit` family, `execute`) assert
    through OpenCode with `save: []` and one-time-only answers; anything else
    is denied without asking. Deleted OpenCode sessions dispose their Vibe
    session immediately.
@@ -127,9 +126,32 @@ either streams the install/upgrade command as the reply and spawns nothing.
   under the context-scaled cap above; a history larger than that cap seeds
   truncated. Assistant/tool turns are not re-delivered incrementally —
   Vibe already has its own replies in its session history.
-- **No host-tools bridge:** OpenCode's own tools (including `subagent`,
-  plugin tools and MCP tools served by OpenCode) are not callable by the
-  Vibe model; it uses Vibe's native tools only.
+- **Host-tools bridge is off by default (Phase 3, D4).** Setting
+  `hostTools` in `vibe-agent.json` to a list of OpenCode tool names
+  (file-only setting) declares a private per-session MCP bridge
+  (`opencode-host`): Vibe spawns `bridge.mjs`, which parks each
+  host-tool call back to this plugin over a local socket/named pipe
+  (HMAC session token in env only). The first parked call ends the
+  stream with a non-provider-executed tool-call; OpenCode executes the
+  native tool and the continuation request resolves the park (one park
+  per turn; a policy `ask` on a bridged tool is rejected with the policy
+  fix named, since nobody can answer it inside Vibe's MCP bound).
+  Background subagent results arrive as wakes (committed ids persisted,
+  replays refused); a message typed mid-turn steers (cancels) the live
+  turn. Lists are fixed when a Vibe session opens. Default-off stands
+  until the four live-verification points in the roadmap (D4) pass in a
+  manual session; fake-agent coverage is in the unit suites.
+- **Lineage branches are native when mappable (Phase 3).** Journal
+  entries (`{id, covers}`) are captured from `session/load` replays and
+  persisted. Host fork/revert events cut at the boundary's journal entry
+  (`session/fork` capability-gated; `_rewind/to` with `restoreFiles:
+  false` - OpenCode owns the tree); other providers' turns catch up in
+  one prompt instead of re-seeding. Unmappable boundaries fall back to a
+  seeded restart with a visible notice.
+- **Prestart spare (Phase 3).** One warmed `vibe-acp` child is held per
+  activation for the directory sessions actually spawn in; a same-cwd
+  session adopts it and a replacement warms behind. It rides the same
+  idle clock as sessions.
 - **Image input is capability-gated (Phase 2).** When the runtime
   advertises `promptCapabilities.image` and the model is not
   catalogue-marked text-only, delivered messages carry real ACP image
@@ -167,8 +189,9 @@ either streams the install/upgrade command as the reply and spawns nothing.
   cloned project cannot relax them. `thinking`/`thinkingByModel` set the
   published default variant (unadvertised levels fall back to the model's
   strongest, with a warning); `allowPayg` gates PAYG draw (Phase 2,
-  default false - see Trust boundary); `hostTools`/`containment` are
-  decoded and reserved for Phase 3 and have no effect yet.
+  default false - see Trust boundary); `hostTools` as a name list enables
+  the Phase 3 bridge for exactly those tools (absent/null = off);
+  `containment` is decoded and reserved, no effect yet.
 - **Durable sessions (Phase 2).** Delivery lineage (canonical prompt
   fingerprints = SHA-256 over rendered text + ordered image identities),
   journal counts, inflight markers, usage baselines, spend and titles
@@ -219,8 +242,7 @@ child on unload or call failure. The runtime is `>= 3.2.0` by default
 because model/thinking selection over `session/set_config_option` and the
 discovery shape were verified against the 3.2.x line; the placeholder model
 is the degradation path for anything older. Security properties of the ACP
-core itself are in [../SECURITY.md](../SECURITY.md) and
-[plugin-security.md](plugin-security.md).
+core and the provider plugin are in [../SECURITY.md](../SECURITY.md).
 
 ## Verification
 

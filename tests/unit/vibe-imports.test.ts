@@ -2,17 +2,19 @@
  * Import-graph enforcement for the reusable core facade (plan
  * 20261124-opencode-vibe-plugin, w3-core-extraction).
  *
- * The lock is: no module reachable from src/vibe/index.ts may import src/tui or
- * src/cli. ESLint carries mandate rules only (no import-direction rules), so
+ * The lock is: no module reachable from src/vibe/index.ts may import src/cli
+ * (src/tui was removed with the terminal UI; the specifier check still flags
+ * any resurrected tui/ import). ESLint carries mandate rules only, so
  * this test is the SOLE automated enforcement and therefore covers BOTH
  * directories.
  *
- * The walker is validated against a negative control (src/app.ts, which does
- * import src/tui and src/cli) so a broken parser cannot make the facade check
- * pass vacuously.
+ * The walker is validated against a synthetic negative-control fixture
+ * (created in a temp directory, removed afterwards) importing ./tui and
+ * ./cli paths, so a broken parser cannot make the facade check pass
+ * vacuously.
  */
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -20,7 +22,6 @@ import { createVibeAgent, installReapOnlyGuard } from "../../src/vibe/index.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const ENTRY = join(ROOT, "src", "vibe", "index.ts");
-const CONTROL = join(ROOT, "src", "app.ts");
 
 const SPECIFIER_PATTERNS = [
   /\bfrom\s+["']([^"']+)["']/g,
@@ -30,7 +31,7 @@ const SPECIFIER_PATTERNS = [
 
 interface WalkResult {
   readonly reachable: readonly string[];
-  /** Reachable files under src/tui or src/cli. */
+  /** Reachable files under src/cli. */
   readonly forbiddenFiles: readonly string[];
   /** Import specifiers inside reachable files that point at tui/ or cli/. */
   readonly forbiddenSpecifiers: readonly string[];
@@ -108,7 +109,7 @@ function walk(entry: string): WalkResult {
       parents.set(target, file);
       queue.push(target);
       const relativeTarget = relativeToRoot(target);
-      if (relativeTarget.startsWith("src/tui/") || relativeTarget.startsWith("src/cli/")) {
+      if (relativeTarget.startsWith("src/cli/")) {
         forbiddenFiles.push(target);
       }
     }
@@ -142,7 +143,7 @@ describe("src/vibe import graph", () => {
     expect(typeof installReapOnlyGuard).toBe("function");
   });
 
-  it("reaches no module under src/tui or src/cli", () => {
+  it("reaches no module under src/cli", () => {
     const result = walk(ENTRY);
 
     // The walk itself must be non-vacuous: these modules are on the path.
@@ -164,19 +165,30 @@ describe("src/vibe import graph", () => {
   });
 
   it("detects tui and cli imports in a control entry (walker sanity check)", () => {
-    const result = walk(CONTROL);
-    const offenders = new Set(result.forbiddenFiles.map(relativeToRoot));
+    const controlDir = mkdtempSync(join(ROOT, "tests", ".control-"));
+    try {
+      mkdirSync(join(controlDir, "tui"), { recursive: true });
+      mkdirSync(join(controlDir, "cli"), { recursive: true });
+      writeFileSync(join(controlDir, "tui", "thing.ts"), "export const tuiThing = 1;\n");
+      writeFileSync(join(controlDir, "cli", "thing.ts"), "export const cliThing = 1;\n");
+      const entry = join(controlDir, "entry.ts");
+      writeFileSync(
+        entry,
+        'import { tuiThing } from "./tui/thing.js";\n' +
+          'import { cliThing } from "./cli/thing.js";\n' +
+          "export const control = [tuiThing, cliThing];\n",
+      );
 
-    expect(offenders.has("src/tui/shell/plain.ts")).toBe(true);
-    expect(offenders.has("src/cli/app-root.tsx")).toBe(true);
-
-    // The diagnostic chain starts at the control entry.
-    const chain = chainTo(
-      result,
-      result.forbiddenFiles.find(
-        (file) => relativeToRoot(file) === "src/tui/shell/plain.ts",
-      ) ?? CONTROL,
-    );
-    expect(chain[0]).toBe("src/app.ts");
+      const result = walk(entry);
+      const reached = new Set(result.reachable.map(relativeToRoot));
+      const entryRel = relativeToRoot(entry);
+      expect(reached.has(entryRel)).toBe(true);
+      expect([...reached].some((file) => file.endsWith("tui/thing.ts"))).toBe(true);
+      expect([...reached].some((file) => file.endsWith("cli/thing.ts"))).toBe(true);
+      expect(result.forbiddenSpecifiers.some((s) => s.includes("./tui/thing.js"))).toBe(true);
+      expect(result.forbiddenSpecifiers.some((s) => s.includes("./cli/thing.js"))).toBe(true);
+    } finally {
+      rmSync(controlDir, { recursive: true, force: true });
+    }
   });
 });

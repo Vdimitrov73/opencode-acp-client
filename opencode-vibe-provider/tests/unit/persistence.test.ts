@@ -40,6 +40,7 @@ describe("durable session rows (R11)", () => {
     const regA = new SessionRegistry({
       createAgent: stubA.createAgent,
       idleTimeoutMs: 0,
+    prestart: false,
       store: new FileSessionStore(storePath),
     });
     await regA.run(input("ses-1", textPrompt("first")));
@@ -49,6 +50,7 @@ describe("durable session rows (R11)", () => {
     const regB = new SessionRegistry({
       createAgent: stubB.createAgent,
       idleTimeoutMs: 0,
+    prestart: false,
       store: new FileSessionStore(storePath),
     });
     await regB.run(input("ses-1", textPrompt("first", "second")));
@@ -64,6 +66,7 @@ describe("durable session rows (R11)", () => {
     const regA = new SessionRegistry({
       createAgent: stubA.createAgent,
       idleTimeoutMs: 0,
+    prestart: false,
       store: new FileSessionStore(storePath),
     });
     await expect(regA.run(input("ses-1", textPrompt("first")))).rejects.toThrow(/agent exploded/);
@@ -75,6 +78,7 @@ describe("durable session rows (R11)", () => {
     const regB = new SessionRegistry({
       createAgent: stubB.createAgent,
       idleTimeoutMs: 0,
+    prestart: false,
       store: new FileSessionStore(storePath),
     });
     await regB.run(input("ses-1", textPrompt("first", "second")));
@@ -89,6 +93,7 @@ describe("durable session rows (R11)", () => {
     const regA = new SessionRegistry({
       createAgent: stubA.createAgent,
       idleTimeoutMs: 0,
+    prestart: false,
       store: new FileSessionStore(storePath),
     });
     await expect(regA.run(input("ses-1", textPrompt("first")))).rejects.toThrow(/agent exploded/);
@@ -98,6 +103,7 @@ describe("durable session rows (R11)", () => {
     const regB = new SessionRegistry({
       createAgent: stubB.createAgent,
       idleTimeoutMs: 0,
+    prestart: false,
       store: new FileSessionStore(storePath),
     });
     await expect(regB.run(input("ses-1", textPrompt("first")))).rejects.toThrow(
@@ -127,6 +133,43 @@ function imagePrompt(bytes: Buffer): LanguageModelV3Prompt {
   ];
 }
 
+describe("cross-process attachment safety (F3)", () => {
+  it("sweep keeps payloads referenced only by on-disk rows", async () => {
+    const dir = tempDir();
+    const storePath = join(dir, "sessions.json");
+    const attachments = new AttachmentStore(join(dir, "att"));
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const registry = new SessionRegistry({
+      createAgent: stub.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      store: new FileSessionStore(storePath),
+      attachments,
+    });
+    await registry.run(input("ses-mine", textPrompt("hello")));
+    const ref = attachments.put(PNG_A, "image/png");
+    // Another process writes its row (referencing the payload) AFTER this
+    // registry loaded its store state - it is not in this entry map.
+    new FileSessionStore(storePath).save([
+      {
+        v: 1,
+        sessionID: "ses-other-process",
+        vibeSessionId: "vibe-other",
+        cwd: "/tmp/opencode-persist",
+        modelId: "fake-model-a",
+        thinking: null,
+        deliveredFingerprints: ["fp-other"],
+        deliveredImages: [[ref]],
+        messages: 1,
+      },
+    ]);
+    // Sweeping (via dispose of our own session) must consult disk rows.
+    await registry.disposeSession("ses-mine");
+    expect(attachments.get(ref)).toEqual(PNG_A);
+    await registry.disposeAll();
+  });
+});
+
 describe("image forwarding (R13)", () => {
   it("forwards accepted images as blocks and re-seeds when the image changes", async () => {
     const dir = tempDir();
@@ -135,6 +178,7 @@ describe("image forwarding (R13)", () => {
     const registry = new SessionRegistry({
       createAgent: stub.createAgent,
       idleTimeoutMs: 0,
+    prestart: false,
       attachments,
     });
 
@@ -175,6 +219,7 @@ describe("image forwarding (R13)", () => {
     const registry = new SessionRegistry({
       createAgent: stub.createAgent,
       idleTimeoutMs: 0,
+    prestart: false,
       attachments,
     });
     await expect(registry.run(input("ses-1", imagePrompt(PNG_A)))).rejects.toThrow(

@@ -1,7 +1,7 @@
 /**
  * Public surface of src/core. Everything shared across modules is exported
  * here; nothing in core imports from outside core, and in particular nothing
- * here touches src/tui.
+ * here touches src/cli.
  */
 
 export * from "./types.js";

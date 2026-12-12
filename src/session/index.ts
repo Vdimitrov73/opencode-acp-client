@@ -1,8 +1,8 @@
 /**
  * Public surface of src/session (component 4).
  *
- * The CLI and TUI import the manager from here; nothing in this directory
- * imports src/tui.
+ * The CLI and facade import the manager from here; nothing in this directory
+ * imports src/cli.
  */
 
 export {
@@ -18,6 +18,7 @@ export {
   AuthError,
   PromptInFlightError,
   SessionError,
+  type McpServerEntry,
   type PromptBlock,
   type PromptResult,
   type SessionHandle,

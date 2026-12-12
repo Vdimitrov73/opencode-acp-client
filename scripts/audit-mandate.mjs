@@ -4,7 +4,7 @@
  * and docs/architecture.md 9.4.
  *
  * Deterministic, offline check with two phases:
- *   1. source scan of src/, tests/, scripts/, bin/, opencode-plugin/src/ and
+ *   1. source scan of src/, tests/, scripts/, bin/ and
  *      opencode-vibe-provider/src/ for forbidden patterns:
  *      direct Mistral API hosts/SDKs, API-key handling, Vibe credential reads,
  *      keyring modules, shell-string execution, network modules/servers.
@@ -35,7 +35,6 @@ const SCAN_DIRS = [
   "tests",
   "scripts",
   "bin",
-  "opencode-plugin/src",
   "opencode-vibe-provider/src",
 ];
 
@@ -50,6 +49,17 @@ const BILLING_LITERAL_RE = /_(?:identity|account)\/read|paygEnabled|usagePercent
 const BILLING_ALLOWED_RE = new RegExp(
   `^${BILLING_FILE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
 );
+
+/**
+ * Phase 3 (R15) bridge exception: `node:net` and a local `listen()` are
+ * permitted only for the host-tool bridge's Unix-socket/named-pipe IPC
+ * endpoint (no TCP, no network exposure) in these two files. Mirrored by
+ * eslint.config.mjs (`bridgeRules`).
+ */
+const BRIDGE_FILES = new Set([
+  "opencode-vibe-provider/src/bridge.ts",
+  "opencode-vibe-provider/src/bridge.mjs",
+]);
 const SKIP_DIR_NAMES = new Set(["node_modules", "dist", "coverage", ".git"]);
 const TEXT_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".mjs", ".cjs", ".json", ".md"]);
 const ALLOW_MARKER = "audit-mandate:allow";
@@ -94,16 +104,10 @@ const DEPENDENCY_ALLOWLIST = {
   dependencies: new Set([
     "@agentclientprotocol/sdk",
     "diff",
-    "emphasize",
-    "ink",
-    "marked",
-    "marked-terminal",
-    "react",
     "zod",
   ]),
   devDependencies: new Set([
     "@types/node",
-    "@types/react",
     "@typescript-eslint/eslint-plugin",
     "@typescript-eslint/parser",
     "eslint",
@@ -159,6 +163,14 @@ function scanSources() {
       const line = lines[index];
       if (line.includes(ALLOW_MARKER)) continue;
       for (const pattern of FORBIDDEN_PATTERNS) {
+        if (
+          (pattern.id === "network-module" ||
+            pattern.id === "network-listen" ||
+            pattern.id === "network-import") &&
+          BRIDGE_FILES.has(toDisplayPath(file))
+        ) {
+          continue;
+        }
         if (!pattern.re.test(line)) continue;
         hits.push({
           file: toDisplayPath(file),

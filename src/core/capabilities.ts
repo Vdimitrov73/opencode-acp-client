@@ -13,6 +13,7 @@ export type AgentFeature =
   | "session.load"
   | "session.list"
   | "session.resume"
+  | "session.fork"
   | "session.close"
   | "session.delete"
   | "session.additionalDirectories"

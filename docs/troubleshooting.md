@@ -157,23 +157,30 @@ interactive UI:
 - The build output `dist/cli/main.js` keeps its shebang, so `npm link` /
   `npm i -g .` work on POSIX too; on Windows use the `opencode-acp-client`
   npm shim.
-- Send key: Ctrl+S on Windows. A legacy `conhost.exe` without virtual terminal
-  processing reports Ctrl+Enter as a bare Enter, which the client keeps as a
-  newline (as on every platform), so Windows sends with Ctrl+S (raw mode
-  disables XOFF, so 0x13 arrives as a keypress). Ctrl+Enter still works where
-  the terminal reports the Kitty CSI-u sequence. The editor placeholder and the
-  status bar show the send key that applies; Windows Terminal, ANSICON and
-  ConEmu with `ConEmuANSI=ON` are detected as ANSI-capable.
-- Redraw: ink erases and rewrites lines with ANSI sequences. On a console that
-  ignores them every frame is appended (repeated header/status lines,
-  overlapping input), so the client detects VT support (`WT_SESSION`,
-  `ANSICON`, `ConEmuANSI=ON`, or a non-`dumb` `TERM`) and starts the plain line
-  renderer when support is absent. Windows Terminal is recommended. To override
-  the detection, set `"tuiMode": "ink"` or `"plain"` in `config.json`; forcing
-  `ink` on an unsupported console only logs a warning to the log file.
+- The standalone Ink TUI was removed on 2026-12-12 (send keys, plain/ink
+  renderer selection and `tuiMode` no longer exist; a legacy `tuiMode` config
+  key is accepted and ignored). Interactive Vibe sessions are the
+  `opencode-vibe-provider` plugin's job; the standalone binary is the
+  `--check` diagnostic only.
 - WSL is Linux: use the Linux install instructions and the Linux config path.
   A harness installed in Windows is not visible to a WSL client unless the path
   is explicit and executable from WSL.
+- The OpenCode provider plugin on Windows (`opencode-vibe-provider`):
+  their `node_modules/opencode-acp-client` must be resolvable by Windows
+  Node/Bun. A WSL `npm install` with links creates a Linux LX_SYMLINK
+  (`-> ../..`, fsutil reparse tag `0xA000001D`) that Windows cannot follow, so
+  OpenCode logs `failed to load plugin` / `Cannot find package
+  'opencode-acp-client'` and provider `vibe-agent` never appears (a catalogue
+  cache under `.config/opencode` does not prove the Windows loader worked; it
+  may have been written from the WSL side). Replace it with an absolute
+  junction, which WSL also follows:
+  `mklink /J <plugin>\node_modules\opencode-acp-client C:\Users\Administrator\Claude_Code\opencode-acp-client`
+  (adjust the target to the repo path). Re-apply after any WSL install in
+  the provider package, or install with `--install-links=false` (snapshot
+  copy) and re-run that install after every root rebuild. Restart the
+  OpenCode desktop app/serve afterwards. The pre-junction LX symlink was kept
+  as `node_modules/opencode-acp-client.lxsymlink.bak-20261212`; delete it once
+  the Windows picker shows `vibe-agent`.
 - If stdout looks garbled, check the terminal's raw-mode support (mintty note
   above) and whether a wrapper is injecting text on stdout.
 
@@ -200,7 +207,7 @@ Fake-agent runs write only where you point them: `FAKE_AGENT_LOG` and
 ## Configuration errors (exit 2)
 
 `config.json` is parsed with a strict schema: unknown keys, wrong types or an
-invalid `logLevel` / `permissionPolicy` / `tuiMode` fail closed with the
-offending field path. Fix the file or delete it to fall back to defaults.
-`exePath` must be non-empty; `extraArgs` is an array of strings; timeouts are
-positive integers; `tuiMode` is one of `auto`, `ink` or `plain`.
+invalid `logLevel` / `permissionPolicy` fail closed with the offending field
+path. Fix the file or delete it to fall back to defaults. `exePath` must be
+non-empty; `extraArgs` is an array of strings; timeouts are positive integers.
+(The removed renderer's legacy `tuiMode` key is accepted and ignored.)

@@ -15,8 +15,12 @@ import {
   type VibeAgent,
   type VibeCoreOptions,
 } from "opencode-acp-client/vibe";
-import { readCatalogCache, writeCatalogCache } from "./catalog-cache.js";
-import { thinkingOptionId } from "./prompt.js";
+import {
+  CATALOG_CACHE_VERSION,
+  readCatalogCache,
+  writeCatalogCache,
+} from "./catalog-cache.js";
+import { agentResetOptionId, thinkingOptionId } from "./prompt.js";
 import {
   readModelMetadata,
   vibeHomeDir,
@@ -47,6 +51,14 @@ export interface DiscoveredModel {
   readonly vision?: boolean;
   /** Every advertised id collapsed into this model (canonical + aliases). */
   readonly aliases?: readonly string[];
+  /**
+   * Default thinking level for this model: the level its config
+   * snapshot displays on a fresh session (discovery probe, F11).
+   * Advertised levels are published unfiltered - thinking writes
+   * persist per-model and govern generation even though the snapshot
+   * never reflects them - so this only fixes which level is default.
+   */
+  readonly confirmedThinking?: string;
 }
 
 export type Discovery =
@@ -84,6 +96,8 @@ export interface DiscoveryDeps {
   readonly cacheKey?: string;
   /** Clock for TTL decisions (tests). */
   readonly now?: () => number;
+  /** Discovery diagnostics sink (probe failures); never throws. */
+  readonly onWarning?: (message: string) => void;
 }
 
 export async function discoverModels(deps: DiscoveryDeps): Promise<Discovery> {
@@ -117,6 +131,12 @@ export async function discoverModels(deps: DiscoveryDeps): Promise<Discovery> {
       return { kind: "placeholder", modelId: OUTDATED_MODEL, text: OUTDATED_TEXT };
     }
     const handle = await agent.createSession();
+    // A named agent pinning `active_model` would make every setModel below
+    // confirm the pinned model instead (F10); reset it before probing.
+    const pinnedAgentId = agentResetOptionId(handle.configOptions);
+    if (pinnedAgentId !== null) {
+      await agent.setConfigOption(pinnedAgentId, "default");
+    }
     const modelOption = handle.configOptions?.find((option) => option.id === "model");
     const aliases = (modelOption?.options ?? []).map((choice) => choice.value);
     if (aliases.length === 0) {
@@ -144,6 +164,48 @@ export async function discoverModels(deps: DiscoveryDeps): Promise<Discovery> {
       }
     }
 
+    // Default-level probe (F11, supersedes the D4 clamp probe): on a
+    // FRESH throwaway session per model, select the model and read the
+    // thinking level the snapshot DISPLAYS - the model's catalog
+    // default. The snapshot never moves on thinking writes (they
+    // persist per-model to shared config, which is what generation
+    // runs at), so the snapshot cannot confirm or refute a level; it
+    // only reliably names the default. All advertised levels are
+    // therefore published unfiltered, and this probe picks which one
+    // is the default variant.
+    const probeDefaultThinking = async (
+      modelId: string,
+      levels: readonly string[],
+    ): Promise<string | undefined> => {
+      if (levels.length === 0) return undefined;
+      let probeAgent: VibeAgent | null = null;
+      try {
+        probeAgent = await createAgent({
+          projectDir: deps.projectDir,
+          handlers: { fs: false, terminal: false },
+          ...(deps.executablePath === undefined ? {} : { executablePath: deps.executablePath }),
+          ...(deps.agentArgs === undefined ? {} : { args: [...deps.agentArgs] }),
+        });
+        const handle = await probeAgent.createSession();
+        const pinnedAgentId = agentResetOptionId(handle.configOptions);
+        if (pinnedAgentId !== null) {
+          await probeAgent.setConfigOption(pinnedAgentId, "default");
+        }
+        await probeAgent.setModel(modelId);
+        const activeOptions = probeAgent.session.active?.configOptions;
+        const tid = thinkingOptionId(activeOptions);
+        const shown = activeOptions?.find((option) => option.id === tid)?.value;
+        return typeof shown === "string" && levels.includes(shown) ? shown : undefined;
+      } catch (error) {
+        deps.onWarning?.(
+          `thinking default probe for ${modelId} failed (${error instanceof Error ? error.message : String(error)}); publishing its levels unprobed`,
+        );
+        return undefined;
+      } finally {
+        await probeAgent?.dispose().catch(() => undefined);
+      }
+    };
+
     const models: DiscoveredModel[] = [];
     for (const group of groups.values()) {
       const preferred =
@@ -153,10 +215,12 @@ export async function discoverModels(deps: DiscoveryDeps): Promise<Discovery> {
       const ordered = [preferred, ...group.ids.filter((id) => id !== preferred)];
       const metaLevels = levelsById.get(preferred);
       if (metaLevels !== undefined) {
+        const confirmed = await probeDefaultThinking(preferred, metaLevels);
         models.push({
           id: preferred,
           thinking: [...metaLevels],
           aliases: [...group.ids],
+          ...(confirmed === undefined ? {} : { confirmedThinking: confirmed }),
           ...(group.meta?.context === undefined ? {} : { context: group.meta.context }),
           ...(group.meta?.vision === undefined ? {} : { vision: group.meta.vision }),
         });
@@ -183,10 +247,13 @@ export async function discoverModels(deps: DiscoveryDeps): Promise<Discovery> {
         break;
       }
       if (!switched) continue;
+      const levels = [...thinking];
+      const confirmed = await probeDefaultThinking(preferred, levels);
       models.push({
         id: preferred,
-        thinking: [...thinking],
+        thinking: levels,
         aliases: [...group.ids],
+        ...(confirmed === undefined ? {} : { confirmedThinking: confirmed }),
         ...(group.meta?.context === undefined ? {} : { context: group.meta.context }),
         ...(group.meta?.vision === undefined ? {} : { vision: group.meta.vision }),
       });
@@ -198,7 +265,7 @@ export async function discoverModels(deps: DiscoveryDeps): Promise<Discovery> {
     const version = agent.ledger.agentInfo.version;
     if (deps.cachePath !== undefined) {
       writeCatalogCache(deps.cachePath, {
-        v: 1,
+        v: CATALOG_CACHE_VERSION,
         fetchedAt: now(),
         key: cacheKey,
         version,

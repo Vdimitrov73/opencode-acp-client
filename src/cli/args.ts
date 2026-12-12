@@ -19,7 +19,7 @@ export const ENV_EXE = "OPENCODE_ACP_CLIENT_VIBE_ACP";
 
 export const TOOL_NAME = "opencode-acp-client";
 
-export type CliMode = "tui" | "check";
+export type CliMode = "interactive" | "check";
 
 /** Result of the pure parse phase; the project dir is still unresolved. */
 export interface ParsedArgs {
@@ -118,7 +118,7 @@ export function parseArgv(
 
   return {
     projectDirInput,
-    mode: check ? "check" : "tui",
+    mode: check ? "check" : "interactive",
     exePathOverride,
     agentArgs,
     help,
@@ -168,7 +168,9 @@ export async function parseArgs(
 export function usageText(version: string): string {
   return [
     `${TOOL_NAME} ${version}`.trim(),
-    "Standalone ACP v1 terminal client for the official Mistral Vibe harness (vibe-acp).",
+    "Headless diagnostic client for the official Mistral Vibe harness (vibe-acp).",
+    "The interactive terminal UI was removed; --check is the remaining mode.",
+    "For interactive model sessions use the opencode-vibe-provider OpenCode plugin.",
     "",
     "Usage:",
     `  ${TOOL_NAME} [projectDir] [options]`,

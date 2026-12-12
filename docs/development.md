@@ -47,11 +47,9 @@ src/acp/          SDK client, reverse-request registry, fs, terminal, path jail
 src/session/      session lifecycle, prompt, cancel, gated load/list/close
 src/state/        pure reducer, segment caps, state store
 src/permissions/  ask-first queue, policy, timeout
-src/tui/          Ink shell and conversation renderers
 src/config/       platform paths, strict schema, config.json load/save
 src/logging/      file-only logger and redactor
-src/cli/          argv parsing, --check, entry point, Ink root
-src/app.ts        composition root and teardown order
+src/cli/          argv parsing, --check diagnostic, entry point
 tests/unit/       one file per module
 tests/integration/ end-to-end flows through the fake agent
 tests/fake-agent/ deterministic ACP v1 agent (see its README)

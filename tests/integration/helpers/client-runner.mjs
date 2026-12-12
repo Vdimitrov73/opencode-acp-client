@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Client-crash harness for the orphan test in tests/integration/e2e.test.ts.
 //
-// Runs composeApp in its own OS process (renderer "none"), opens a session and
-// starts a long streaming turn against the fake agent, then waits forever. The
-// test kills THIS process with SIGKILL and asserts the agent child dies from
-// stdin EOF, so no agent is orphaned when the client disappears.
+// Runs the facade agent in its own OS process, opens a session and starts a
+// long streaming turn against the fake agent, then waits forever. The test
+// kills THIS process with SIGKILL and asserts the agent child dies from stdin
+// EOF, so no agent is orphaned when the client disappears.
 //
 // argv: <projectDir> <scenario> <pidFile> <fakeAgentPath>
 // Run through helpers/ts-loader.mjs so the TypeScript sources can be imported:
@@ -14,7 +14,7 @@
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { composeApp } from "../../../src/app.ts";
+import { createVibeAgent } from "../../../src/vibe/index.ts";
 import { defaultAppConfig } from "../../../src/core/config.ts";
 
 const [projectDir, scenario, pidFile, fakeAgentPath] = process.argv.slice(2);
@@ -31,33 +31,37 @@ if (
   process.exit(2);
 }
 
-const app = composeApp({
-  projectDir,
-  config: {
-    ...defaultAppConfig(),
-    startupTimeoutMs: 10_000,
-    requestTimeoutMs: 10_000,
-  },
-  executablePath: process.execPath,
-  args: [fakeAgentPath, "--scenario", scenario],
-  version: "0.0.0-client-runner",
-  render: "none",
-  spawnEnv: {
-    FAKE_AGENT_EVENTS: join(projectDir, ".fake-events.jsonl"),
-    FAKE_AGENT_LOG: join(projectDir, ".fake-requests.jsonl"),
-    FAKE_AGENT_LOG_RESET: "1",
-  },
+let resolveDone = () => undefined;
+const done = new Promise((resolve) => {
+  resolveDone = resolve;
 });
 
 try {
-  const runtime = await app.start();
+  const agent = await createVibeAgent({
+    projectDir,
+    executablePath: process.execPath,
+    args: [fakeAgentPath, "--scenario", scenario],
+    env: {
+      FAKE_AGENT_EVENTS: join(projectDir, ".fake-events.jsonl"),
+      FAKE_AGENT_LOG: join(projectDir, ".fake-requests.jsonl"),
+      FAKE_AGENT_LOG_RESET: "1",
+    },
+    clientInfo: { name: "opencode-acp-client", version: "0.0.0-client-runner" },
+    config: {
+      startupTimeoutMs: 10_000,
+      requestTimeoutMs: 10_000,
+      permissionPolicy: defaultAppConfig().permissionPolicy,
+    },
+    onDisconnect: () => resolveDone(),
+  });
+  await agent.createSession();
   writeFileSync(
     pidFile,
-    `${JSON.stringify({ clientPid: process.pid, agentPid: runtime.pid })}\n`,
+    `${JSON.stringify({ clientPid: process.pid, agentPid: agent.pid })}\n`,
   );
   // Deliberately unawaited: the process must stay alive mid-turn until killed.
-  runtime.submit("client crash turn").catch(() => undefined);
-  await runtime.done;
+  agent.runTask("client crash turn").catch(() => undefined);
+  await done;
 } catch (error) {
   const reason = error instanceof Error ? error.message : String(error);
   try {

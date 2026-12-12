@@ -1,7 +1,7 @@
 /**
- * View model shared between the state manager and the TUI
- * (docs/architecture.md section 8). This is the frozen boundary: T11 produces
- * these values, T14/T15 only render them.
+ * View model shared between the state manager and its consumers
+ * (docs/architecture.md section 8). This is the frozen boundary: the
+ * reducer produces these values and consumers only render them.
  *
  * Invariants (enforced by the reducer in src/state, not by these types):
  * - finalized history is append-only and objects are never mutated;
@@ -47,7 +47,7 @@ export type SegmentKind =
   | "unknown";
 
 export interface SegmentBase {
-  /** Stable across updates so the TUI can patch instead of re-render. */
+  /** Stable across updates so consumers can patch instead of re-render. */
   readonly id: string;
   readonly kind: SegmentKind;
   /** False only while the segment sits inside the streaming tail. */
@@ -145,7 +145,7 @@ export interface MessageEntry {
 }
 
 export interface ConversationView {
-  /** Append-only; rendered once through Ink <Static>. */
+  /** Append-only; finalized entries never change once sealed. */
   readonly finalized: readonly MessageEntry[];
   /** At most one streaming entry. */
   readonly tail: MessageEntry | null;

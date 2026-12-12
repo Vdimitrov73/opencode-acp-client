@@ -41,6 +41,7 @@ import {
   AuthError,
   PromptInFlightError,
   SessionError,
+  type McpServerEntry,
   type PromptBlock,
   type PromptResult,
   type SessionHandle,
@@ -150,7 +151,10 @@ export class SessionManager {
    * Creates a session for `projectDir`. The path is resolved and realpath'd so
    * the agent receives the same absolute cwd the filesystem guards use.
    */
-  async newSession(projectDir: string): Promise<SessionHandle> {
+  async newSession(
+    projectDir: string,
+    options: { readonly mcpServers?: readonly McpServerEntry[] } = {},
+  ): Promise<SessionHandle> {
     if (this.activeSession !== null) {
       throw new SessionError(
         `a session is already active (${this.activeSession.sessionId}); close it before creating another`,
@@ -165,7 +169,7 @@ export class SessionManager {
     try {
       response = await this.client.request<acp.NewSessionResponse>(
         acp.methods.agent.session.new,
-        { cwd, mcpServers: [] },
+        { cwd, mcpServers: [...(options.mcpServers ?? [])] },
       );
     } catch (error) {
       throw this.sessionFailure(error, "session/new");
@@ -252,19 +256,45 @@ export class SessionManager {
       );
     }
 
-    let response: acp.SetSessionConfigOptionResponse;
-    try {
-      response = await this.client.request<acp.SetSessionConfigOptionResponse>(
-        acp.methods.agent.session.setConfigOption,
-        { sessionId: handle.sessionId, configId, value },
-      );
-    } catch (error) {
-      throw this.sessionFailure(error, "session/set_config_option");
+    const sendOnce = async (): Promise<acp.SetSessionConfigOptionResponse> => {
+      try {
+        return await this.client.request<acp.SetSessionConfigOptionResponse>(
+          acp.methods.agent.session.setConfigOption,
+          { sessionId: handle.sessionId, configId, value },
+        );
+      } catch (error) {
+        throw this.sessionFailure(error, "session/set_config_option");
+      }
+    };
+    let response = await sendOnce();
+    let updated = mapConfigOptions(response?.configOptions);
+    let confirmed = updated?.find((option) => option.id === configId) ?? null;
+    if ((confirmed === null || confirmed.value !== value) && configId === "model") {
+      // F9/F10 (live-diagnosed 2026-12-12): a model snapshot can report the
+      // previous model while the switch is applied - most often because a
+      // named agent pinning `active_model` overrides the snapshot entirely
+      // (consumers reset that pin before selecting; see the provider's
+      // agentResetOptionId). Re-issuing the identical write once covers a
+      // genuinely lagging snapshot; if it still does not confirm the
+      // requested model, confirmation fails below and no prompt is ever
+      // dispatched on a mismatched model. Other options keep the strict
+      // single confirmation, except thought_level (below).
+      response = await sendOnce();
+      updated = mapConfigOptions(response?.configOptions);
+      confirmed = updated?.find((option) => option.id === configId) ?? null;
     }
-
-    const updated = mapConfigOptions(response?.configOptions);
-    const confirmed = updated?.find((option) => option.id === configId) ?? null;
-    if (confirmed === null || confirmed.value !== value) {
+    // Thought-level snapshots are stale by construction in vibe-acp
+    // (live-diagnosed 2026-12-12, Windows probe): a thinking write
+    // persists the per-model level to shared config - the value
+    // generation runs at - but the response snapshot always shows the
+    // model's catalog default and never moves within a session, so
+    // snapshot equality is unsatisfiable for any non-default level.
+    // The write acknowledgement plus the advertised-choice validation
+    // above are the confirmation for thought_level; a missing option
+    // in the response still fails. Model and other options require
+    // exact snapshot equality.
+    const isThoughtLevel = advertised.category === "thought_level";
+    if (confirmed === null || (!isThoughtLevel && confirmed.value !== value)) {
       const current =
         confirmed === null
           ? `no ${configId} option in the response`
@@ -413,7 +443,10 @@ export class SessionManager {
    * session/load, only when the agent advertised loadSession. Replayed updates
    * arrive before the response and are routed into the store as they come.
    */
-  async load(sessionId: string): Promise<SessionHandle> {
+  async load(
+    sessionId: string,
+    options: { readonly mcpServers?: readonly McpServerEntry[] } = {},
+  ): Promise<SessionHandle> {
     this.requireFeature("session.load", "session/load");
     if (this.pendingPrompt !== null) {
       throw new PromptInFlightError("cannot load a session while a prompt is in flight");
@@ -434,7 +467,7 @@ export class SessionManager {
       try {
         response = await this.client.request<acp.LoadSessionResponse>(
           acp.methods.agent.session.load,
-          { sessionId, cwd, mcpServers: [] },
+          { sessionId, cwd, mcpServers: [...(options.mcpServers ?? [])] },
         );
       } catch (error) {
         throw this.sessionFailure(error, "session/load");
@@ -457,6 +490,83 @@ export class SessionManager {
     } finally {
       this.loadingSessionId = null;
     }
+  }
+
+  /**
+   * session/fork at a message boundary, only when the agent advertised
+   * `sessionCapabilities.fork`. The forked session becomes active here;
+   * callers that forked from a parent connection close the parent there.
+   */
+  async fork(
+    sessionId: string,
+    messageId: string,
+    options: { readonly mcpServers?: readonly McpServerEntry[] } = {},
+  ): Promise<SessionHandle> {
+    this.requireFeature("session.fork", "session/fork");
+    if (this.pendingPrompt !== null) {
+      throw new PromptInFlightError("cannot fork while a prompt is in flight");
+    }
+    if (messageId.length === 0) {
+      throw new SessionError("fork requires a message id");
+    }
+    const cwd = this.lastProjectDir ?? this.activeSession?.cwd ?? null;
+    if (cwd === null) {
+      throw new SessionError(
+        "cannot fork before a project directory is known; create a session first",
+      );
+    }
+    // session/fork is UNSTABLE ACP and absent from this SDK's typings;
+    // the method literal and response shape are the wire contract.
+    interface ForkResponse {
+      readonly sessionId: string;
+      readonly modes?: acp.SessionModeState | null;
+      readonly configOptions?: acp.SessionConfigOption[] | null;
+      readonly _meta?: Record<string, unknown> | null;
+    }
+    let response: ForkResponse;
+    try {
+      response = await this.client.request<ForkResponse>("session/fork", {
+        sessionId,
+        messageId,
+        cwd,
+        mcpServers: [...(options.mcpServers ?? [])],
+      });
+    } catch (error) {
+      throw this.sessionFailure(error, "session/fork");
+    }
+    const handle: SessionHandle = {
+      sessionId: toSessionId(response.sessionId),
+      cwd,
+      createdAt: this.now(),
+      modes: mapModes(response.modes),
+      configOptions: mapConfigOptions(response.configOptions),
+      ...workspaceTrustOf(response),
+      resumed: false,
+    };
+    this.activeSession = handle;
+    this.store.setSessionInfo(handle.sessionId, cwd, null);
+    return handle;
+  }
+
+  /**
+   * Vibe `_rewind/to` extension: truncate the session at a journal message
+   * id. `restoreFiles` is always false here - the caller (OpenCode) owns
+   * the workspace tree. No capability flag exists for the extension; the
+   * caller's runtime floor is the gate, and failures propagate for the
+   * caller to fall back from.
+   */
+  async rewindTo(sessionId: string, messageId: string): Promise<void> {
+    if (this.pendingPrompt !== null) {
+      throw new PromptInFlightError("cannot rewind while a prompt is in flight");
+    }
+    if (messageId.length === 0) {
+      throw new SessionError("rewind requires a message id");
+    }
+    await this.client.request(
+      "_rewind/to",
+      { sessionId, messageId, restoreFiles: false },
+      { timeoutMs: this.cancelTimeoutMs + 60_000 },
+    );
   }
 
   /** session/close, only when the agent advertised sessionCapabilities.close. */

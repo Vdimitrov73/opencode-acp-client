@@ -43,6 +43,17 @@ export interface StubConfig {
   /** Billing fixtures (R12); defaults are a ready chat account at 10%. */
   readonly identity?: unknown;
   readonly account?: unknown;
+  /** runTask waits for calls.releaseRunTask() (park/steer choreography). */
+  readonly holdRunTask?: boolean;
+  /** Hold the first N runTask calls (overrides holdRunTask's single hold). */
+  readonly holdRunTaskTimes?: number;
+  /** Per-model snapshot-displayed (catalog default) thinking level (F11). */
+  readonly defaultThinkingByModel?: Readonly<Record<string, string>>;
+  /** Elicitation request issued through handlers during runTask (F1). */
+  readonly elicitOnRun?: unknown;
+  /** When set, sessions open under this pinned agent (F10); resetting the
+   * agent option to "default" via setConfigOption unpins the snapshot. */
+  readonly pinnedAgent?: string;
 }
 
 export interface StubCalls {
@@ -51,6 +62,11 @@ export interface StubCalls {
   readonly setConfigOption: Array<{ configId: string; value: string }>;
   readonly prompts: string[];
   readonly promptBlocks: unknown[][];
+  readonly forks: string[];
+  readonly elicitations: unknown[];
+  readonly rewinds: string[];
+  cancels: number;
+  releaseRunTask: (() => void) | null;
   readonly loads: string[];
   creates: number;
   disposed: number;
@@ -77,16 +93,29 @@ function modelOption(
   };
 }
 
+function agentOption(current: string, pinned: string) {
+  return {
+    id: "agent",
+    name: "Agent",
+    type: "select" as const,
+    value: current,
+    options: [
+      { value: "default", name: "Default" },
+      { value: pinned, name: pinned },
+    ],
+  };
+}
 function thinkingOption(
   levels: readonly string[],
   id = "thinking",
   category?: string,
+  current?: string,
 ) {
   return {
     id,
     name: "Thinking",
     type: "select" as const,
-    value: levels[0] ?? "",
+    value: current !== undefined && levels.includes(current) ? current : (levels[0] ?? ""),
     ...(category === undefined ? {} : { category }),
     options: levels.map((value) => ({ value, name: value })),
   };
@@ -99,6 +128,11 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
     setConfigOption: [],
     prompts: [],
     promptBlocks: [],
+    forks: [],
+    elicitations: [],
+    rewinds: [],
+    cancels: 0,
+    releaseRunTask: null,
     loads: [],
     creates: 0,
     disposed: 0,
@@ -106,6 +140,7 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
   const models = config.models ?? ["fake-model-a", "fake-model-b"];
   let active: SessionHandle | null = null;
   let runAttempts = 0;
+  let holdsUsed = 0;
 
   const createAgent = async (options: VibeCoreOptions): Promise<VibeAgent> => {
     calls.creates += 1;
@@ -121,7 +156,17 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
       },
       processManager: { killAllSync: () => 0 },
       client: {
-        request: async (method: string) => {
+        request: async (method: string, params?: unknown) => {
+          if (method === "session/set_config_option") {
+            const record = params as { configId?: string; value?: string };
+            const requested = record.value ?? "";
+            const confirmed = requested;
+            return {
+              configOptions: [
+                { id: record.configId ?? "thinking", currentValue: confirmed },
+              ],
+            };
+          }
           if (method === "_identity/read") {
             return config.identity ?? { id: "acct-stub" };
           }
@@ -145,6 +190,23 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
         get active() {
           return active;
         },
+        fork: async (_sessionId: string, messageId: string) => {
+          calls.forks.push(messageId);
+          active = {
+            sessionId: "sess-forked",
+            cwd: options.projectDir,
+            createdAt: 0,
+            modes: null,
+            configOptions: [
+              modelOption(models, models[0] ?? "", config.thinkingLevelsByModel),
+              ...(config.pinnedAgent === undefined
+                ? []
+                : [agentOption(config.pinnedAgent, config.pinnedAgent)]),
+            ],
+            resumed: false,
+          } as SessionHandle;
+          return active;
+        },
         load: async (sessionId: string) => {
           calls.loads.push(sessionId);
           if (config.failLoad === true) {
@@ -165,7 +227,12 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
             cwd: options.projectDir,
             createdAt: 0,
             modes: null,
-            configOptions: [modelOption(models, models[0] ?? "", config.thinkingLevelsByModel)],
+            configOptions: [
+              modelOption(models, models[0] ?? "", config.thinkingLevelsByModel),
+              ...(config.pinnedAgent === undefined
+                ? []
+                : [agentOption(config.pinnedAgent, config.pinnedAgent)]),
+            ],
             ...(config.workspaceTrust === undefined
               ? {}
               : { workspaceTrust: config.workspaceTrust }),
@@ -180,7 +247,12 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
           cwd: options.projectDir,
           createdAt: 0,
           modes: null,
-          configOptions: [modelOption(models, models[0] ?? "", config.thinkingLevelsByModel)],
+          configOptions: [
+              modelOption(models, models[0] ?? "", config.thinkingLevelsByModel),
+              ...(config.pinnedAgent === undefined
+                ? []
+                : [agentOption(config.pinnedAgent, config.pinnedAgent)]),
+            ],
           ...(config.workspaceTrust === undefined
             ? {}
             : { workspaceTrust: config.workspaceTrust }),
@@ -194,13 +266,24 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
           throw new Error(`unknown model '${model}'`);
         }
         const levels = config.thinkingByModel?.[model] ?? [];
+        const previousAgent = (active as SessionHandle | null)?.configOptions?.find(
+          (option) => option.id === "agent",
+        );
         active = {
           ...(active as SessionHandle),
           configOptions: [
             modelOption(models, model, config.thinkingLevelsByModel),
             ...(levels.length > 0
-              ? [thinkingOption(levels, config.thinkingOptionId, config.thinkingCategory)]
+              ? [
+                  thinkingOption(
+                    levels,
+                    config.thinkingOptionId,
+                    config.thinkingCategory,
+                    config.defaultThinkingByModel?.[model],
+                  ),
+                ]
               : []),
+            ...(previousAgent === undefined ? [] : [previousAgent]),
           ],
         } as SessionHandle;
         return modelOption(models, model);
@@ -210,6 +293,18 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
         if (config.failSetConfigOption === true) {
           throw new Error(`unknown ${configId} '${value}'`);
         }
+        if (configId === "agent" && active !== null) {
+          const handle = active as SessionHandle;
+          active = {
+            ...handle,
+            configOptions: handle.configOptions?.map((option) =>
+              option.id === "agent" ? { ...option, value } : option,
+            ),
+          } as SessionHandle;
+        }
+        // Facade thinking writes are acknowledged without snapshot
+        // equality (F11: the real snapshot never moves on thinking
+        // writes); only explicit failures above reject.
         return { id: configId, name: configId, type: "select", value };
       },
       runTask: async (prompt: string | readonly unknown[]) => {
@@ -231,8 +326,23 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
         if (config.failRunTask === true) {
           throw new Error("agent exploded");
         }
+        const holdLimit = config.holdRunTaskTimes ?? (config.holdRunTask === true ? 1 : 0);
+        if (holdsUsed < holdLimit) {
+          holdsUsed += 1;
+          await new Promise<void>((resolveHold) => {
+            calls.releaseRunTask = resolveHold;
+          });
+        }
         for (const update of config.eventsOnRun ?? []) {
           options.onEvent?.({ sessionId: "sess-stub", update } as never);
+        }
+        if (config.elicitOnRun !== undefined) {
+          const handler = (
+            options.handlers as { elicitationCreate?: (req: unknown) => Promise<unknown> } | undefined
+          )?.elicitationCreate;
+          if (handler !== undefined) {
+            calls.elicitations.push(await handler(config.elicitOnRun));
+          }
         }
         if (config.titleOnRun !== undefined) {
           options.onEvent?.({
@@ -256,8 +366,33 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         };
       },
+      fork: async (_sessionId: string, messageId: string) => {
+        calls.forks.push(messageId);
+        active = {
+          sessionId: "sess-forked",
+          cwd: options.projectDir,
+          createdAt: 0,
+          modes: null,
+          configOptions: [
+              modelOption(models, models[0] ?? "", config.thinkingLevelsByModel),
+              ...(config.pinnedAgent === undefined
+                ? []
+                : [agentOption(config.pinnedAgent, config.pinnedAgent)]),
+            ],
+          resumed: false,
+        } as SessionHandle;
+        return active;
+      },
+      cancel: () => {
+        calls.cancels += 1;
+        calls.releaseRunTask?.();
+      },
+      rewindTo: async (_sessionId: string, messageId: string) => {
+        calls.rewinds.push(messageId);
+      },
       dispose: async () => {
         calls.disposed += 1;
+        calls.releaseRunTask?.();
       },
     };
     return agent as unknown as VibeAgent;

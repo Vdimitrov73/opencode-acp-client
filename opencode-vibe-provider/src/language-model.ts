@@ -35,6 +35,7 @@ import {
   type PermissionAssertSource,
 } from "./permission-bridge.js";
 import { MAX_IMAGES_PER_PROMPT, type AttachmentStore } from "./attachments.js";
+import { allowanceRefusal, readBalance } from "./billing.js";
 import { resolveInstructionSources } from "./instructions.js";
 import { GENERATION_HEADER, resolveGeneration } from "./router.js";
 import {
@@ -86,6 +87,10 @@ export interface VibeModelDeps {
     request: unknown,
     ctx: { readonly sessionID: string; readonly signal: AbortSignal },
   ) => Promise<unknown>;
+  /** Billing readers for the ephemeral gate (F7); absent disables it. */
+  readonly readIdentity?: (agent: VibeAgent, sessionID: string) => Promise<unknown>;
+  readonly readAccount?: (agent: VibeAgent, sessionID: string) => Promise<unknown>;
+  readonly allowPayg?: boolean;
   /** Env overrides forwarded to the facade child (tests). */
   readonly env?: Readonly<Record<string, string | undefined>>;
 }
@@ -221,12 +226,17 @@ export class VibeLanguageModel implements LanguageModelV3 {
             ? {}
             : { agentName: headers[AGENT_HEADER] }),
           ...(onPart === null ? {} : { onPart }),
+          tools: toolSpecs(options.tools),
+          wakes: wakesOf(options.providerOptions),
           maxTaskChars: this.deps.taskCharsForModel?.(this.modelId),
         });
         return {
           text: res.text,
           content: res.content,
-          finishReason: toFinishReason(res.stopReason),
+          finishReason:
+            res.parked === true
+              ? { unified: "tool-calls" as const, raw: "tool_calls" }
+              : toFinishReason(res.stopReason),
           usage: res.usage,
         };
       }
@@ -237,6 +247,7 @@ export class VibeLanguageModel implements LanguageModelV3 {
               assert: (input) => this.deps.permission?.permission.assert(input) ?? Promise.reject(new Error("permission surface unavailable")),
               context: {
                 sessionID: headers[SESSION_HEADER] ?? "unknown",
+                cwd,
                 ...(headers[AGENT_HEADER] === undefined
                   ? {}
                   : { agent: headers[AGENT_HEADER] }),
@@ -288,6 +299,17 @@ export class VibeLanguageModel implements LanguageModelV3 {
           thinkingOptionId(agent.session.active?.configOptions),
           thinking,
         );
+      }
+      // Ephemeral calls pass the same billing gate as persistent ones
+      // (F7): fail closed before dispatch on an unspendable allowance.
+      if (this.deps.readIdentity !== undefined && this.deps.readAccount !== undefined) {
+        const balance = await readBalance(
+          { readIdentity: this.deps.readIdentity, readAccount: this.deps.readAccount },
+          agent,
+          handle.sessionId,
+        );
+        const refusal = allowanceRefusal(balance, this.deps.allowPayg === true);
+        if (refusal !== null) throw new Error(refusal);
       }
       const maxTaskChars = this.deps.taskCharsForModel?.(this.modelId);
       const sources = resolveInstructionSources(cwd, handle.workspaceTrust);
@@ -347,6 +369,47 @@ export class VibeLanguageModel implements LanguageModelV3 {
       release();
     }
   }
+}
+
+/** Host function tools as bridge specs; provider-defined tools are skipped. */
+export function toolSpecs(
+  tools: LanguageModelV3CallOptions["tools"],
+): import("./bridge.js").BridgeTool[] {
+  if (tools === undefined) return [];
+  const out: import("./bridge.js").BridgeTool[] = [];
+  // AI SDK v3 passes an array of {type:"function", name, ...} tools.
+  const entries: Array<readonly [string, unknown]> = Array.isArray(tools)
+    ? tools.map((tool) => {
+        const record = tool as unknown as Record<string, unknown>;
+        return [typeof record["name"] === "string" ? record["name"] : "", tool] as const;
+      })
+    : Object.entries(tools);
+  for (const [name, tool] of entries) {
+    const record = tool as unknown as Record<string, unknown>;
+    if (record["type"] !== "function" || name.length === 0) continue;
+    out.push({
+      name,
+      ...(typeof record["description"] === "string"
+        ? { description: record["description"] }
+        : {}),
+      ...(record["inputSchema"] === undefined ? {} : { inputSchema: record["inputSchema"] }),
+    });
+  }
+  return out;
+}
+
+/** Background-result notification ids the context hook published (R15). */
+export function wakesOf(
+  providerOptions: LanguageModelV3CallOptions["providerOptions"],
+): readonly string[] {
+  const value = providerOptions?.["vibe-agent"];
+  if (typeof value !== "object" || value === null) return [];
+  const wakes = (value as Record<string, unknown>)["wakes"];
+  const record = typeof wakes === "object" && wakes !== null ? (wakes as Record<string, unknown>) : undefined;
+  const list = record?.["notifications"];
+  return Array.isArray(list)
+    ? list.filter((id): id is string => typeof id === "string" && id.length > 0)
+    : [];
 }
 
 export function toFinishReason(stopReason: string): LanguageModelV3FinishReason {

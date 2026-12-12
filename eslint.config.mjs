@@ -104,9 +104,30 @@ const sharedRules = {
   "no-restricted-syntax": ["error", ...restrictedSyntax],
 };
 
+// Phase 3 (R15) bridge exception: the host-tool bridge is local IPC only -
+// a Unix socket / Windows named pipe under the temp directory, never a
+// network listener. node:net (connect/listen on that pipe) is permitted
+// ONLY in the two bridge files and their unit test; everything else keeps
+// the full ban. Mirrored by scripts/audit-mandate.mjs.
+const bridgeImportPaths = bannedImportPaths.filter(
+  (path) => path.name !== "node:net" && path.name !== "net",
+);
+const bridgeSyntax = restrictedSyntax.filter(
+  (entry) => !entry.selector.includes("'listen'"),
+);
+const bridgeRules = {
+  "no-restricted-imports": ["error", { paths: bridgeImportPaths, patterns: bannedImportPatterns }],
+  "no-restricted-syntax": ["error", ...bridgeSyntax],
+};
+
 export default [
   {
-    ignores: ["dist/**", "node_modules/**", "coverage/**"],
+    ignores: [
+      "dist/**",
+      "opencode-vibe-provider/dist/**",
+      "node_modules/**",
+      "coverage/**",
+    ],
   },
   {
     files: ["**/*.mjs", "**/*.js"],
@@ -117,7 +138,7 @@ export default [
     rules: sharedRules,
   },
   {
-    files: ["**/*.ts", "**/*.tsx"],
+    files: ["**/*.ts"],
     languageOptions: {
       parser: tsParser,
       parserOptions: {
@@ -136,5 +157,13 @@ export default [
         { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
       ],
     },
+  },
+  {
+    files: [
+      "opencode-vibe-provider/src/bridge.ts",
+      "opencode-vibe-provider/src/bridge.mjs",
+      "opencode-vibe-provider/tests/unit/bridge.test.ts",
+    ],
+    rules: bridgeRules,
   },
 ];

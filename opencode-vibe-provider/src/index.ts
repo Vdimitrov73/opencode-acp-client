@@ -37,8 +37,10 @@ import {
 } from "./language-model.js";
 import { AttachmentStore, attachmentDirOf } from "./attachments.js";
 import { accountReaders } from "./billing.js";
+import { HostBridge } from "./bridge.js";
 import { handleElicitation, type FormSurface } from "./forms.js";
 import { opencodeConfigOf } from "./instructions.js";
+import { fileURLToPath } from "node:url";
 import { outputLimitsFor } from "./limits.js";
 import { Notifier } from "./notify.js";
 import { taskCharsForContext } from "./prompt.js";
@@ -164,6 +166,29 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
             handleElicitation(formSurface, request, ectx)
         : undefined;
 
+      // Host-tools bridge (R15): enabled only by an explicit hostTools
+      // allowlist in vibe-agent.json (Phase 3 default OFF, D4). A bind
+      // failure disables the bridge with a notice, never the provider.
+      const bridgeEnabled = Array.isArray(options.hostTools) && options.hostTools.length > 0;
+      const bridge = bridgeEnabled
+        ? new HostBridge(
+            {
+              binary: process.env["VIBE_AGENT_BRIDGE_BINARY"] ?? "node",
+              script: fileURLToPath(new URL("./bridge.mjs", import.meta.url)),
+              onDisabled: (message) => notifier.warn(message),
+            },
+            {
+              onHello: (sessionID, transport) =>
+                sessionsHolder.current?.sendAdvertisedTools(sessionID, transport),
+              onCall: (sessionID, rpcId, tool, input) =>
+                sessionsHolder.current?.handleBridgeCall(sessionID, rpcId, tool, input),
+              onCancel: (sessionID, rpcId) =>
+                sessionsHolder.current?.handleBridgeCancel(sessionID, rpcId),
+              onClose: (sessionID) => sessionsHolder.current?.handleBridgeClose(sessionID),
+            },
+          )
+        : undefined;
+
       // Persistent per-OpenCode-session Vibe sessions (Tier 2); the language
       // model falls back to ephemeral calls when no session id is present.
       const sessionsHolder: { current?: SessionRegistry } = {};
@@ -186,6 +211,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         allowPayg: options.allowPayg ?? false,
         onNotice: (level, message) => notifier.notice(level, message),
         ...(elicitation === undefined ? {} : { elicitation }),
+        ...(bridge === undefined ? {} : { bridge, hostTools: options.hostTools ?? null }),
         // A later Vibe title replaces the host title only while the host
         // still shows a title this plugin owns; a user rename wins forever.
         onVibeTitle: async (sessionID, title) => {
@@ -215,11 +241,15 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
       const generation = randomUUID();
       registerGeneration(generation, sessions);
 
+      if (bridge !== undefined) await bridge.start();
+
       const modelDeps: VibeModelDeps = {
         semaphore,
         permission: permissionSource,
         sessions,
         visionForModel: (modelId) => visionByModel.get(modelId),
+        ...accountReaders(),
+        allowPayg: options.allowPayg ?? false,
         attachments: new AttachmentStore(
           deps.attachmentDir ?? attachmentDirOf(configDir),
         ),
@@ -240,6 +270,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         ...(options.minVersion === undefined ? {} : { minVersion: options.minVersion }),
         cachePath: deps.catalogCachePath ?? catalogCachePath(),
         cacheKey: options.binary ?? "path-default",
+        onWarning: (message) => notifier.warn(message),
         ...(deps.now === undefined ? {} : { now: deps.now }),
       });
       if (discovery.kind === "ok") {
@@ -275,6 +306,8 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         }
         return undefined;
       };
+
+      if (discovery.kind === "ok") sessions.warmSpare(projectDir);
 
       const providerRegistration = await ctx.provider.transform((editor) => {
         const mistral = editor.get("mistral");
@@ -322,6 +355,28 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
       } catch {
         rpcRegistration = undefined;
       }
+
+      // Context hook (R15/R16): snapshots anchors/serving ids/foreign
+      // turns and publishes pending wakes the request carries.
+      const contextRegistration = await ctx.session.hook(
+        "context",
+        (event) => {
+          try {
+            const wakes = sessions.observeContext(
+              String(event.sessionID),
+              event.messages as readonly unknown[],
+            );
+            if (wakes.length > 0) {
+              (event.options as Record<string, unknown>)["wakes"] = {
+                notifications: [...wakes],
+              };
+            }
+          } catch {
+            // Observation is best effort; delivery proceeds without wakes.
+          }
+        },
+        { providerID: PROVIDER_ID },
+      );
 
       const sessionRegistration = await ctx.session.hook(
         "model.request",
@@ -372,25 +427,117 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         { providerID: PROVIDER_ID },
       );
 
-      // Deleted OpenCode sessions retire their Vibe session immediately.
+      // Host events: deletions, wakes/steer (R15), lineage branches (R16),
+      // and bridged permission asks. One subscription, defensive parsing:
+      // payload shapes are the host's, narrowed per field.
+      const handleHostEvent = (event: unknown): void => {
+        const record = asRecord(event) ?? {};
+        const props = asRecord(record["properties"]) ?? asRecord(record["data"]) ?? record;
+        const type =
+          textOf(record["type"]) ?? textOf(props["type"]) ?? eventTypeOf(record);
+        const sessionKey = deletedSessionID(event);
+        if (type === "session.deleted") {
+          if (sessionKey !== null) {
+            void sessions.disposeSession(sessionKey).catch(() => undefined);
+          }
+          return;
+        }
+        const sessionID =
+          sessionKey ?? textOf(props["sessionID"]) ?? textOf(props["sessionId"]);
+        if (sessionID === null) return;
+        const inboxID =
+          textOf(props["inboxID"]) ?? textOf(props["id"]) ?? textOf(record["id"]);
+        if (type === "session.inbox.enqueued") {
+          const item = asRecord(props["item"]);
+          const synthetic = item !== undefined && textOf(item["type"]) === "synthetic";
+          const delivery = textOf(props["delivery"]) ?? textOf(item?.["delivery"]);
+          if (delivery === "steer" && inboxID !== null) {
+            sessions.steer(sessionID, inboxID);
+          } else if ((item === undefined || synthetic) && inboxID !== null) {
+            sessions.noteWake(sessionID, inboxID);
+          }
+        } else if (type === "session.inbox.cancelled") {
+          if (inboxID !== null) sessions.withdrawWake(sessionID, inboxID);
+        } else if (type === "session.inbox.delivery.changed") {
+          if (textOf(props["delivery"]) === "steer" && inboxID !== null) {
+            sessions.steer(sessionID, inboxID);
+          }
+          if (textOf(props["delivery"]) === "queued" && inboxID !== null) {
+            sessions.noteWake(sessionID, inboxID);
+          }
+        } else if (type === "session.inbox.delivered") {
+          // The host consumed the inbox item into its carrying message
+          // (inboxID is a Session.Message.ID by schema): record it
+          // committed so a later replay is refused, never redelivered.
+          if (inboxID !== null) sessions.commitWake(sessionID, inboxID);
+        } else if (type === "session.forked") {
+          const boundary = boundaryIdOf(props);
+          if (boundary !== null) {
+            void sessions.applyFork(sessionID, boundary).catch(() => undefined);
+          }
+        } else if (type === "session.revert.staged") {
+          const boundary = boundaryIdOf(props);
+          if (boundary !== null) {
+            void sessions.applyRevert(sessionID, boundary).catch(() => undefined);
+          }
+        } else if (type === "permission.asked") {
+          handlePermissionAsked(event, props);
+        }
+      };
+      const handlePermissionAsked = (event: unknown, props: Record<string, unknown>): void => {
+        const source = asRecord(props["source"]);
+        const sourceId = textOf(source?.["id"]);
+        if (sourceId === null) return;
+        const requestID =
+          textOf(props["id"]) ?? textOf(props["requestID"]) ?? textOf(asRecord(event)?.["id"]);
+        const text =
+          "vibe-agent: OpenCode policy asked about a bridged tool, which cannot be " +
+          "answered while the call is parked. Allow the tool with an allow rule " +
+          '(for example {permissions:[{action:"<tool>",resource:"<resource>",effect:"allow"}]}) ' +
+          "or run it from OpenCode directly; this call was refused and nothing ran.";
+        if (requestID !== null) {
+          const permission = (
+            ctx as { permission?: { reply?: (input: unknown) => Promise<void> } }
+          ).permission;
+          if (typeof permission?.reply === "function") {
+            void permission
+              .reply({ sessionID: textOf(props["sessionID"]) ?? "", requestID, decision: "reject", message: text })
+              .catch(() => undefined);
+          }
+        }
+        sessions.rejectParkByToolCallId(sourceId, text);
+      };
+
       let stopped = false;
       void (async () => {
         try {
-          for await (const event of ctx.event.subscribe({ types: ["session.deleted"] })) {
+          for await (const event of ctx.event.subscribe({
+            types: [
+              "session.deleted",
+              "session.inbox.enqueued",
+              "session.inbox.cancelled",
+              "session.inbox.delivery.changed",
+              "session.forked",
+              "session.revert.staged",
+              "session.revert.cleared",
+              "session.revert.committed",
+              "session.inbox.delivered",
+              "permission.asked",
+              // Unstable host event names beyond this SDK typing.
+            ] as never,
+          })) {
             if (stopped) break;
-            const id = deletedSessionID(event);
-            if (id !== null) {
-              void sessions.disposeSession(id).catch(() => undefined);
-            }
+            handleHostEvent(event);
           }
         } catch {
           // Event stream unavailable: idle retirement still bounds sessions.
         }
       })();
-
       return async () => {
         stopped = true;
         await rpcRegistration?.dispose().catch(() => undefined);
+        await contextRegistration.dispose();
+        await bridge?.stop().catch(() => undefined);
         await titleRegistration.dispose();
         await compactionRegistration.dispose();
         await sessionRegistration.dispose();
@@ -498,6 +645,31 @@ function formSurfaceOf(ctx: {
       };
     },
   };
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function textOf(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function eventTypeOf(record: Record<string, unknown>): string | null {
+  const nested = asRecord(record["event"]);
+  return textOf(nested?.["type"]) ?? textOf(record["name"]);
+}
+
+function boundaryIdOf(props: Record<string, unknown>): string | null {
+  const boundary = asRecord(props["boundary"]) ?? asRecord(props["to"]);
+  return (
+    textOf(boundary?.["messageID"]) ??
+    textOf(props["messageID"]) ??
+    textOf(props["messageId"]) ??
+    textOf(asRecord(props["revert"])?.["messageID"])
+  );
 }
 
 async function resolveSessionCwd(

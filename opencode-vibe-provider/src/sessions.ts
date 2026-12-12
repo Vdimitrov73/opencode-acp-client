@@ -33,6 +33,7 @@
  * delivers the swallowed messages ahead of the new ones.
  */
 
+import { resolve } from "node:path";
 import type {
   LanguageModelV3Content,
   LanguageModelV3Prompt,
@@ -54,9 +55,12 @@ import {
   MAX_IMAGES_PER_PROMPT,
   type ImageRef,
 } from "./attachments.js";
+import type { BridgeResult, BridgeTool } from "./bridge.js";
 import {
+  allowanceRefusal,
   allowanceResetPassed,
   decideAllowance,
+  readBalance,
   translatedAllowanceError,
   type Balance,
 } from "./billing.js";
@@ -74,8 +78,10 @@ import type { NoticeLevel } from "./notify.js";
 import { createPermissionBridge, type PermissionAssertSource } from "./permission-bridge.js";
 import {
   extractUserMessages,
+  renderPromptSlice,
   fingerprintOf,
   promptToTask,
+  agentResetOptionId,
   thinkingOptionId,
   type ExtractedImage,
 } from "./prompt.js";
@@ -97,6 +103,33 @@ const DEFAULT_MAX_ENTRIES = 50;
 const RECOVERY_BACKOFF_MS = [250, 500, 1000, 2000, 4000] as const;
 const PRE_ADMISSION_CODES = new Set([-32600, -32601, -32602]);
 
+/** Updates that can only follow an accepted prompt (delivery evidence). */
+const ACCEPTANCE_KINDS = new Set([
+  "user_message_chunk",
+  "agent_message_chunk",
+  "agent_thought_chunk",
+  "tool_call",
+  "tool_call_update",
+  "plan",
+]);
+
+/** Host tools Vibe already carries natively; never bridged (duplicates). */
+const NATIVE_TOOL_NAMES = new Set([
+  "bash", "shell", "read", "write", "edit", "patch", "multiedit", "apply_patch",
+  "grep", "glob", "list", "webfetch", "websearch", "task",
+]);
+
+const TOOL_STEERS: Readonly<Record<string, string>> = {
+  todowrite:
+    "Prefer this host todowrite over your own todo tool: it renders in OpenCode's panel.",
+  skill:
+    "Prefer this host skill tool: it reads OpenCode's skill folders.",
+  question:
+    "Prefer this host question tool: it renders in OpenCode's question dock.",
+  subagent:
+    "The subagent runs in the background in OpenCode; its result arrives as a new message only after this turn ends. Do not wait or poll for it - finish your remaining steps and end the turn. `model` is provider/model or provider/model#variant passed as given; `agent` must be a subagent.",
+};
+
 export type PermissionHandler = (
   request: PendingPermission,
 ) => Promise<{ readonly kind: "allow_once" } | { readonly kind: "deny" }>;
@@ -111,6 +144,10 @@ export interface SessionRunInput {
   readonly agentName?: string;
   /** Stream-part sink for streamed calls; absent for doGenerate. */
   readonly onPart?: (part: LanguageModelV3StreamPart) => void;
+  /** Host tools offered this request (R15); forwarded minus native names. */
+  readonly tools?: readonly BridgeTool[];
+  /** Background-result notification ids this request carries (R15 wakes). */
+  readonly wakes?: readonly string[];
   /** Flattened-task cap for seed prompts (scaled by the language model). */
   readonly maxTaskChars?: number;
 }
@@ -120,6 +157,8 @@ export interface SessionRunResult {
   readonly content: readonly LanguageModelV3Content[];
   readonly stopReason: string;
   readonly usage: LanguageModelV3Usage;
+  /** True when the stream ended at a parked bridged host call (R15). */
+  readonly parked?: boolean;
 }
 
 export interface SessionRegistryDeps {
@@ -149,8 +188,8 @@ export interface SessionRegistryDeps {
   /** Catalogue vision per model: false forbids image advertisement/sending. */
   readonly visionForModel?: (modelId: string) => boolean | undefined;
   /** Account readers for the billing gate (R12); absent disables the gate. */
-  readonly readIdentity?: (agent: VibeAgent) => Promise<unknown>;
-  readonly readAccount?: (agent: VibeAgent) => Promise<unknown>;
+  readonly readIdentity?: (agent: VibeAgent, sessionID: string) => Promise<unknown>;
+  readonly readAccount?: (agent: VibeAgent, sessionID: string) => Promise<unknown>;
   /** Whether turns may draw on PAYG credit once the allowance is spent. */
   readonly allowPayg?: boolean;
   /** Diagnostics sink for billing notices (never carries account payloads). */
@@ -163,6 +202,21 @@ export interface SessionRegistryDeps {
     request: unknown,
     ctx: { readonly sessionID: string; readonly signal: AbortSignal },
   ) => Promise<unknown>;
+  /**
+   * Host-tools bridge transport (R15, off unless wired): descriptors for
+   * session/new|load and replies to parked calls. Absent = no bridge.
+   */
+  readonly bridge?: {
+    servers(sessionID: string): readonly import("opencode-acp-client/vibe").McpServerEntry[];
+    reply(sessionID: string, rpcId: string, result: BridgeResult): void;
+  };
+  /** Prestart spare enabled (default true; R17). */
+  readonly prestart?: boolean;
+  /**
+   * Host-tools advertising mode (R15): undefined/null = off (Phase 3
+   * default, D4), "auto" = every non-native host tool, array = allowlist.
+   */
+  readonly hostTools?: readonly string[] | "auto" | null;
 }
 
 interface LiveEntry {
@@ -188,6 +242,21 @@ interface LiveEntry {
   stale: boolean;
   recovering: boolean;
   replayTexts: string[] | null;
+  replayIds: string[];
+  journal: { id?: string; covers: number }[];
+  foreign: string[];
+  pendingWakes: string[];
+  committedWakes: string[];
+  pendingForkCut?: number;
+  pendingRevertCut?: number;
+  forkFallback: boolean;
+  advertTools: BridgeTool[];
+  park?: ParkState;
+  activeTurn?: ActiveTurn;
+  pendingSteer: boolean;
+  acceptedTurn: boolean;
+  /** A dispatch (or parked continuation) is in flight; retirement waits. */
+  turnInFlight: boolean;
   turnSignal?: AbortSignal;
   checkedModel?: string;
   balance?: Balance;
@@ -214,6 +283,31 @@ interface RetiredEntry {
   spend?: Spend;
   inflight?: InflightRecord;
   stale?: boolean;
+  journal?: { id?: string; covers: number }[];
+  foreign?: string[];
+  pendingWakes?: string[];
+  committedWakes?: string[];
+  pendingForkCut?: number;
+  pendingRevertCut?: number;
+}
+
+interface ParkState {
+  readonly id: string;
+  readonly rpcId: string;
+  readonly tool: string;
+}
+
+interface ActiveTurn {
+  completion: Promise<{ stopReason: string; usage?: import("opencode-acp-client/vibe").PromptResult["usage"] }>;
+  converter: TurnConverter;
+  onPart?: (part: LanguageModelV3StreamPart) => void;
+  streaming: boolean;
+  parkedResolve: () => void;
+  deliveredCountBefore: number;
+  inflight: InflightRecord;
+  deliveredImagesNext: ImageRef[][];
+  newFingerprints: readonly string[];
+  messagesBefore: number;
 }
 
 type Entry = LiveEntry | RetiredEntry;
@@ -361,6 +455,47 @@ function delay(ms: number): Promise<void> {
   });
 }
 
+/**
+ * The native result a continuation request carries for one parked call:
+ * the last `role: "tool"` message's result with the park's injected id.
+ */
+function extractToolReply(
+  prompt: LanguageModelV3Prompt,
+  parkId: string,
+): BridgeResult {
+  for (let i = prompt.length - 1; i >= 0; i -= 1) {
+    const message = prompt[i] as { readonly role?: unknown; readonly content?: unknown };
+    if (message.role !== "tool" || !Array.isArray(message.content)) continue;
+    for (const rawPart of message.content) {
+      const part = rawPart as Record<string, unknown>;
+      if (part["type"] !== "tool-result" || part["toolCallId"] !== parkId) continue;
+      const output = part["output"];
+      const text =
+        typeof output === "string"
+          ? output
+          : typeof (output as Record<string, unknown> | undefined)?.["value"] === "string"
+            ? (output as Record<string, unknown>)["value"]
+            : typeof part["result"] === "string"
+              ? part["result"]
+              : (part["result"] as Record<string, unknown> | undefined)?.["text"];
+      const body = typeof text === "string" && text.length > 0 ? text : "The bridged tool returned no text.";
+      return part["isError"] === true
+        ? { ok: false, isError: true, content: [{ type: "text", text: body }] }
+        : { ok: true, content: [{ type: "text", text: body }] };
+    }
+    return {
+      ok: false,
+      isError: true,
+      content: [{ type: "text", text: "vibe-agent: the continuation carried no result for the bridged call, so it was answered as failed." }],
+    };
+  }
+  return {
+    ok: false,
+    isError: true,
+    content: [{ type: "text", text: "vibe-agent: the continuation carried no result for the bridged call, so it was answered as failed." }],
+  };
+}
+
 export class SessionRegistry {
   private readonly deps: SessionRegistryDeps;
   private readonly entries = new Map<string, Entry>();
@@ -370,7 +505,34 @@ export class SessionRegistry {
   /** Last title this plugin owns per session (hook-claimed or adopted). */
   private readonly claimedTitles = new Map<string, string>();
   private readonly store: SessionStore;
+  /** Latest context-hook snapshot per session (anchors, serving ids, foreign). */
+  private readonly contexts = new Map<
+    string,
+    {
+      readonly messages: readonly { id?: string; role?: string; providerID?: string }[];
+      readonly servingIds: ReadonlySet<string>;
+    }
+  >();
+  private parkSeq = 0;
+  private readonly advertisedPending = new Map<string, BridgeTool[]>();
+  private spare:
+    | {
+        readonly agent: VibeAgent;
+        readonly cwd: string;
+        untrack: (() => void) | null;
+        timer: ReturnType<typeof setTimeout> | null;
+        readonly holder: {
+          onEvent: ((event: SessionUpdateEvent) => void) | null;
+          permission: PermissionHandler | null;
+          elicitation: ((request: unknown) => Promise<unknown>) | null;
+        };
+      }
+    | undefined;
+  private spareWarming = false;
+  private spareWarmPromise: Promise<void> | undefined;
   private loaded = false;
+  /** Session ids this process deleted since the last save (store tombstones). */
+  private deletedIDs = new Set<string>();
   private disposed = false;
 
   constructor(deps: SessionRegistryDeps = {}) {
@@ -499,6 +661,7 @@ export class SessionRegistry {
     this.claimedTitles.delete(sessionID);
     if (entry !== undefined) {
       this.entries.delete(sessionID);
+      this.deletedIDs.add(sessionID);
       if (entry.kind === "live") await this.disposeLive(entry);
       await this.persistAll().catch(() => undefined);
       this.sweepAttachments();
@@ -507,6 +670,8 @@ export class SessionRegistry {
 
   async disposeAll(): Promise<void> {
     this.disposed = true;
+    await this.spareWarmPromise?.catch(() => undefined);
+    await this.disposeSpare().catch(() => undefined);
     await this.ensureLoaded().catch(() => undefined);
     const entries = [...this.entries.values()];
     for (const [sessionID, entry] of this.entries) {
@@ -521,11 +686,658 @@ export class SessionRegistry {
     );
   }
 
+  // ---- Phase 3: host-tools bridge, lineage, spare (R15-R17) ----
+
+  /** Tools this session advertises to Vibe (R15): host-passed minus native. */
+  private advertisedToolsFor(
+    tools: readonly BridgeTool[] | undefined,
+  ): BridgeTool[] {
+    const mode = this.deps.hostTools;
+    if (this.deps.bridge === undefined || mode === undefined || mode === null) return [];
+    const allow = new Set(Array.isArray(mode) ? mode : []);
+    const out: BridgeTool[] = [];
+    for (const tool of tools ?? []) {
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(tool.name)) continue;
+      if (NATIVE_TOOL_NAMES.has(tool.name)) continue;
+      if (Array.isArray(mode) && !allow.has(tool.name)) continue;
+      if (mode === "auto" && tool.name === "question" && this.deps.elicitation !== undefined) {
+        continue;
+      }
+      const schema = tool.inputSchema;
+      if (typeof schema !== "object" || schema === null || Array.isArray(schema)) continue;
+      if ((schema as Record<string, unknown>)["type"] !== "object") continue;
+      const steer = TOOL_STEERS[tool.name];
+      out.push({
+        name: tool.name,
+        ...(tool.description === undefined ? {} : { description: tool.description }),
+        inputSchema: schema,
+        ...(steer === undefined
+          ? {}
+          : { description: `${tool.description ?? ""}${tool.description === undefined ? "" : "\n"}${steer}`.trim() }),
+      });
+    }
+    return out;
+  }
+
+  /** Sends the advertised tool list over a freshly bound bridge transport. */
+  sendAdvertisedTools(sessionID: string, transport: { tools(list: readonly BridgeTool[]): void }): void {
+    const entry = this.entries.get(sessionID);
+    const pending = this.advertisedPending.get(sessionID) ?? [];
+    // During openEntry the live entry exists but advertTools is only
+    // assigned after it returns; the pending map (set before opening)
+    // carries this turn's tools and must win while the entry's is empty.
+    // (Live D4 finding: preferring the empty live list sent an empty
+    // tools frame, and Vibe never re-lists.)
+    const tools =
+      entry?.kind === "live" && entry.advertTools.length > 0 ? entry.advertTools : pending;
+    transport.tools(tools);
+  }
+
+  private failPark(entry: LiveEntry, text: string): void {
+    const park = entry.park;
+    if (park === undefined) return;
+    entry.park = undefined;
+    try {
+      this.deps.bridge?.reply(entry.sessionID, park.rpcId, {
+        ok: false,
+        isError: true,
+        content: [{ type: "text", text }],
+      });
+    } catch {
+      // The transport is gone; the park's caller is settled by abandonment.
+    }
+  }
+
+  /**
+   * One bridged `tools/call` from Vibe's MCP bridge process (R15). Parks
+   * the call in the live turn: emits the host tool-call part and ends the
+   * stream at the park; the continuation request resolves it. One park per
+   * turn; a second call, an unadvertised name, or a non-streaming call is
+   * refused as an isError result (never a JSON-RPC error).
+   */
+  handleBridgeCall(sessionID: string, rpcId: string, tool: string, input: unknown): void {
+    const entry = this.entries.get(sessionID);
+    const replyError = (text: string): void => {
+      try {
+        this.deps.bridge?.reply(sessionID, rpcId, {
+          ok: false,
+          isError: true,
+          content: [{ type: "text", text }],
+        });
+      } catch {
+        // Transport gone.
+      }
+    };
+    if (entry?.kind !== "live") {
+      replyError("vibe-agent: the bridged call arrived for a session with no live turn, so it was refused and nothing ran.");
+      return;
+    }
+    const active = entry.activeTurn;
+    if (active === undefined || !active.streaming) {
+      replyError("vibe-agent: bridged tools require a streaming call, so this call was refused and nothing ran.");
+      return;
+    }
+    if (entry.park !== undefined) {
+      replyError(`vibe-agent: only one bridged call may be outstanding per turn, so ${tool} was refused and nothing ran.`);
+      return;
+    }
+    if (!entry.advertTools.some((candidate) => candidate.name === tool)) {
+      replyError(`vibe-agent: the bridged tool ${tool.slice(0, 64)} is not advertised in this session, so it was refused and nothing ran.`);
+      return;
+    }
+    const parkId = `host-${++this.parkSeq}`;
+    entry.park = { id: parkId, rpcId, tool };
+    for (const part of active.converter.parkParts()) active.onPart?.(part);
+    active.onPart?.({
+      type: "tool-call",
+      toolCallId: parkId,
+      toolName: tool,
+      input: JSON.stringify(input ?? {}),
+    } as LanguageModelV3StreamPart);
+    active.parkedResolve();
+  }
+
+  /**
+   * Fails the park injected as `toolCallId` (permission.asked rejection,
+   * R15): returns true when a matching park was outstanding.
+   */
+  rejectParkByToolCallId(toolCallId: string, text: string): boolean {
+    for (const entry of this.entries.values()) {
+      if (entry.kind === "live" && entry.park?.id === toolCallId) {
+        this.failPark(entry, text);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Vibe cancelled a bridged call: fail its park and fence the turn. */
+  handleBridgeCancel(sessionID: string, rpcId: string): void {
+    const entry = this.entries.get(sessionID);
+    if (entry?.kind !== "live" || entry.park?.rpcId !== rpcId) return;
+    this.failPark(entry, "vibe-agent: the bridged call was cancelled by Vibe, so nothing ran.");
+    try {
+      entry.agent.cancel();
+    } catch {
+      // Best effort fence.
+    }
+  }
+
+  /** A bridge transport closed: fail only that session's outstanding park. */
+  handleBridgeClose(sessionID: string): void {
+    const entry = this.entries.get(sessionID);
+    if (entry?.kind !== "live") return;
+    this.failPark(entry, "vibe-agent: the bridge connection closed before the bridged call was answered, so it was abandoned and nothing may have run.");
+  }
+
+  /** Records a background-result wake (R15); committed ids are never re-added. */
+  noteWake(sessionID: string, notificationID: string): void {
+    const entry = this.entries.get(sessionID);
+    if (entry === undefined) return;
+    entry.committedWakes ??= [];
+    entry.pendingWakes ??= [];
+    if (entry.committedWakes.includes(notificationID)) return;
+    if (!entry.pendingWakes.includes(notificationID)) entry.pendingWakes.push(notificationID);
+    void this.persistAll().catch(() => undefined);
+  }
+
+  /**
+   * Records a wake as delivered (host `session.inbox.delivered`): the
+   * inbox id - a Session.Message.ID by host schema - is committed and
+   * removed from pending, persisted. A later request carrying the same
+   * id is refused as a replay.
+   */
+  commitWake(sessionID: string, notificationID: string): void {
+    const entry = this.entries.get(sessionID);
+    if (entry === undefined) return;
+    entry.committedWakes ??= [];
+    entry.pendingWakes = (entry.pendingWakes ?? []).filter((id) => id !== notificationID);
+    if (!entry.committedWakes.includes(notificationID)) {
+      entry.committedWakes.push(notificationID);
+    }
+    void this.persistAll().catch(() => undefined);
+  }
+
+  /** Withdraws a pending wake (host cancelled that inbox message). */
+  withdrawWake(sessionID: string, notificationID: string): void {
+    const entry = this.entries.get(sessionID);
+    if (entry === undefined) return;
+    entry.pendingWakes = (entry.pendingWakes ?? []).filter((id) => id !== notificationID);
+    void this.persistAll().catch(() => undefined);
+  }
+
+  /**
+   * Records a context-hook snapshot (R15/R16): message ids for serving /
+   * wake intersection, roles and foreign provider ids for anchors and
+   * catch-up. Returns the pending wakes this request carries.
+   */
+  observeContext(sessionID: string, messages: readonly unknown[]): readonly string[] {
+    const parsed: { id?: string; role?: string; providerID?: string }[] = [];
+    const serving = new Set<string>();
+    for (const raw of messages) {
+      if (typeof raw !== "object" || raw === null) continue;
+      const record = raw as Record<string, unknown>;
+      const id =
+        typeof record["id"] === "string"
+          ? record["id"]
+          : typeof record["messageID"] === "string"
+            ? record["messageID"]
+            : undefined;
+      if (id !== undefined) serving.add(id);
+      const model = record["model"] as Record<string, unknown> | undefined;
+      parsed.push({
+        ...(id === undefined ? {} : { id }),
+        ...(typeof record["role"] === "string" ? { role: record["role"] } : {}),
+        ...(typeof model?.["providerID"] === "string"
+          ? { providerID: model["providerID"] }
+          : typeof record["providerID"] === "string"
+            ? { providerID: record["providerID"] }
+            : {}),
+      });
+    }
+    this.contexts.set(sessionID, { messages: parsed, servingIds: serving });
+    const entry = this.entries.get(sessionID);
+    if (entry === undefined) return [];
+    return (entry.pendingWakes ?? []).filter((id) => serving.has(id));
+  }
+
+  /**
+   * Steer (R15): a message typed while a turn runs cancels that turn
+   * (unless the message is the turn's own, a park is outstanding, or no
+   * turn is live). Before acceptance the cancel fires on first evidence.
+   */
+  steer(sessionID: string, inboxID: string): void {
+    const entry = this.entries.get(sessionID);
+    if (entry?.kind !== "live" || entry.activeTurn === undefined || entry.park !== undefined) return;
+    if (this.contexts.get(sessionID)?.servingIds.has(inboxID) === true) return;
+    if (entry.acceptedTurn) {
+      try {
+        entry.agent.cancel();
+      } catch {
+        // Best effort.
+      }
+    } else {
+      entry.pendingSteer = true;
+    }
+  }
+
+  private noteAcceptance(entry: LiveEntry, event: SessionUpdateEvent): void {
+    const update = event.update as unknown as Record<string, unknown>;
+    const kind = update["sessionUpdate"];
+    if (typeof kind !== "string" || !ACCEPTANCE_KINDS.has(kind)) return;
+    if (entry.recovering) return;
+    entry.acceptedTurn = true;
+    if (entry.pendingSteer) {
+      entry.pendingSteer = false;
+      try {
+        entry.agent.cancel();
+      } catch {
+        // Best effort.
+      }
+    }
+  }
+
+  /** User-message count strictly before a snapshot message id, or null. */
+  private userCutFor(sessionID: string, messageID: string): number | null {
+    const snapshot = this.contexts.get(sessionID);
+    if (snapshot === undefined) return null;
+    let users = 0;
+    for (const message of snapshot.messages) {
+      if (message.id === messageID) return users;
+      if (message.role === "user") users += 1;
+    }
+    return null;
+  }
+
+  /** Journal entry index containing delivered-message position `cut`. */
+  private journalIndexAt(journal: readonly { covers: number }[], cut: number): number {
+    let covered = 0;
+    for (let i = 0; i < journal.length; i += 1) {
+      const entry = journal[i] as { covers: number };
+      if (cut < covered + entry.covers) return i;
+      covered += entry.covers;
+    }
+    return journal.length - 1;
+  }
+
+  private trimToCut(entry: LiveEntry | RetiredEntry, cut: number): void {
+    entry.deliveredFingerprints = entry.deliveredFingerprints.slice(0, cut);
+    entry.deliveredImages = entry.deliveredImages.slice(0, cut);
+    let covered = 0;
+    const kept: { id?: string; covers: number }[] = [];
+    for (const item of entry.journal ?? []) {
+      if (covered + item.covers <= cut) {
+        kept.push({ ...item });
+        covered += item.covers;
+      } else {
+        break;
+      }
+    }
+    entry.journal = entry.journal === undefined && kept.length === 0 ? undefined : kept;
+    entry.messages = kept.length;
+  }
+
+  /**
+   * Native fork (R16): cut the Vibe session at the boundary's journal entry
+   * and continue with trimmed lineage. Any failure falls back to a seeded
+   * restart on the next turn (forkFallback), never a hard error.
+   */
+  async applyFork(sessionID: string, boundaryMessageID: string): Promise<void> {
+    const entry = this.entries.get(sessionID);
+    if (entry === undefined) return;
+    const cut = this.userCutFor(sessionID, boundaryMessageID);
+    if (cut === null) {
+      entry.pendingForkCut = undefined;
+      if (entry.kind === "live") entry.forkFallback = true;
+      await this.persistAll().catch(() => undefined);
+      return;
+    }
+    if (entry.kind !== "live") {
+      entry.pendingForkCut = cut;
+      await this.persistAll().catch(() => undefined);
+      return;
+    }
+    await this.applyForkLive(entry, cut);
+  }
+
+  private async applyForkLive(entry: LiveEntry, cut: number): Promise<void> {
+    try {
+      await this.ensureJournalIds(entry);
+      const journal = entry.journal;
+      const index = this.journalIndexAt(journal, Math.max(0, cut - 1));
+      const journalId = journal[index]?.id;
+      if (journalId === undefined) throw new Error("no journal id at the fork boundary");
+      const parentId = entry.vibeSessionId;
+      const forked = await entry.agent.fork(parentId, journalId, {
+        mcpServers: this.bridgeServers(entry.sessionID),
+      });
+      try {
+        await entry.agent.client.request("session/close", { sessionId: parentId });
+      } catch {
+        // The parent session may already be closed by the fork.
+      }
+      entry.vibeSessionId = forked.sessionId;
+      entry.workspaceTrust = forked.workspaceTrust;
+      this.trimToCut(entry, cut);
+      entry.seedPending = false;
+      entry.forkFallback = false;
+      entry.behind = [];
+      await this.persistEntry(entry).catch(() => undefined);
+    } catch {
+      entry.forkFallback = true;
+      entry.pendingForkCut = undefined;
+      await this.persistAll().catch(() => undefined);
+    }
+  }
+
+  /** Native revert (R16): `_rewind/to` at the boundary journal entry. */
+  async applyRevert(sessionID: string, boundaryMessageID: string): Promise<void> {
+    const entry = this.entries.get(sessionID);
+    if (entry === undefined) return;
+    const cut = this.userCutFor(sessionID, boundaryMessageID);
+    if (cut === null) {
+      if (entry.kind === "live") entry.forkFallback = true;
+      return;
+    }
+    if (entry.kind !== "live") {
+      entry.pendingRevertCut = cut;
+      await this.persistAll().catch(() => undefined);
+      return;
+    }
+    await this.applyRevertLive(entry, cut);
+  }
+
+  private async applyRevertLive(entry: LiveEntry, cut: number): Promise<void> {
+    try {
+      await this.ensureJournalIds(entry);
+      const journal = entry.journal;
+      const index = this.journalIndexAt(journal, Math.max(0, cut - 1));
+      const journalId = journal[index]?.id;
+      if (journalId === undefined) throw new Error("no journal id at the revert boundary");
+      await entry.agent.rewindTo(entry.vibeSessionId, journalId);
+      this.trimToCut(entry, cut);
+      entry.behind = [];
+      await this.persistEntry(entry).catch(() => undefined);
+    } catch {
+      entry.forkFallback = true;
+      entry.pendingRevertCut = undefined;
+      await this.persistAll().catch(() => undefined);
+    }
+  }
+
+  /**
+   * Fills missing journal ids from a fresh load replay: retires the child,
+   * loads on a new one (replay ids captured positionally), and adopts the
+   * reopened session. Best effort - callers fall back to seeding.
+   */
+  private async ensureJournalIds(entry: LiveEntry): Promise<void> {
+    if (entry.journal.every((item) => item.id !== undefined)) return;
+    const retired = this.toRetired(entry, { keepInflight: true });
+    this.entries.set(entry.sessionID, retired);
+    await this.disposeLive(entry);
+    const reopened = await this.openEntry(
+      {
+        sessionID: entry.sessionID,
+        cwd: entry.cwd,
+        modelId: entry.modelId,
+        prompt: [],
+      },
+      retired,
+      { seed: false, restart: false, units: [], newFingerprints: [] },
+    );
+    // openEntry adopts the reopened session on the same map slot; keep the
+    // live fields the caller holds in sync by replacing entry contents.
+    Object.assign(entry, reopened);
+    entry.advertTools = retired.journal === undefined ? entry.advertTools : entry.advertTools;
+  }
+
+  private bridgeServers(sessionID: string): readonly import("opencode-acp-client/vibe").McpServerEntry[] {
+    return this.deps.bridge?.servers(sessionID) ?? [];
+  }
+
+  private sameCwd(left: string, right: string): boolean {
+    const a = resolve(left);
+    const b = resolve(right);
+    return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+  }
+
+  /** Warms the prestart spare for a directory (R17); failures are notices. */
+  warmSpare(cwd: string): void {
+    this.spareWarmPromise = this.warmSpareNow(cwd).catch(() => undefined);
+  }
+
+  private async warmSpareNow(cwd: string): Promise<void> {
+    if (this.deps.prestart === false || this.spare !== undefined || this.spareWarming || this.disposed) {
+      return;
+    }
+    this.spareWarming = true;
+    const holder: {
+      onEvent: ((event: SessionUpdateEvent) => void) | null;
+      permission: PermissionHandler | null;
+      elicitation: ((request: unknown) => Promise<unknown>) | null;
+    } = { onEvent: null, permission: null, elicitation: null };
+    try {
+      const createAgent = this.deps.createAgent ?? createVibeAgent;
+      const agent = await createAgent({
+        projectDir: cwd,
+        // The spare is initialized NOW, so elicitation must be present at
+        // construction or adopted sessions can never advertise it (F1):
+        // dispatch through the holder, wired to the entry at adoption.
+        handlers: {
+          fs: false,
+          terminal: false,
+          ...(this.deps.elicitation === undefined
+            ? {}
+            : {
+                elicitationCreate: (request: unknown) =>
+                  (holder.elicitation?.(request) ??
+                    Promise.resolve({ action: "decline" as const })) as never,
+              }),
+        },
+        permissionHandler: (request) =>
+          holder.permission?.(request) ?? Promise.resolve({ kind: "deny" as const }),
+        onEvent: (event) => holder.onEvent?.(event),
+        ...(this.deps.env === undefined ? {} : { env: this.deps.env }),
+        ...(this.deps.executablePath === undefined ? {} : { executablePath: this.deps.executablePath }),
+        ...(this.deps.agentArgs === undefined ? {} : { args: [...this.deps.agentArgs] }),
+      });
+      if (this.disposed || this.spare !== undefined) {
+        await agent.dispose().catch(() => undefined);
+        return;
+      }
+      const untrack = this.deps.trackAgent?.(agent) ?? null;
+      const spare: NonNullable<SessionRegistry["spare"]> = {
+        agent,
+        cwd,
+        untrack,
+        timer: null,
+        holder,
+      };
+      this.spare = spare;
+      this.armSpareIdle(spare);
+    } catch {
+      // A spare that fails to warm is replaced by the next real spawn.
+    } finally {
+      this.spareWarming = false;
+    }
+  }
+
+  private armSpareIdle(spare: NonNullable<SessionRegistry["spare"]>): void {
+    if (spare.timer !== null) clearTimeout(spare.timer);
+    const timeoutMs = this.deps.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+    spare.timer = null;
+    if (!(timeoutMs > 0) || this.disposed) return;
+    spare.timer = setTimeout(() => {
+      if (this.spare === spare) {
+        this.spare = undefined;
+        void this.disposeSpare(spare);
+      }
+    }, timeoutMs);
+    spare.timer.unref?.();
+  }
+
+  private async disposeSpare(
+    spare: NonNullable<SessionRegistry["spare"]> | undefined = this.spare,
+  ): Promise<void> {
+    if (spare === undefined) return;
+    if (spare.timer !== null) clearTimeout(spare.timer);
+    if (this.spare === spare) this.spare = undefined;
+    try {
+      await spare.agent.dispose();
+    } catch {
+      // Bounded teardown.
+    }
+    spare.untrack?.();
+  }
+
+  private followSpare(cwd: string): void {
+    if (this.deps.prestart === false) return;
+    if (this.spare !== undefined && !this.sameCwd(this.spare.cwd, cwd)) {
+      void this.disposeSpare().then(() => this.warmSpare(cwd));
+      return;
+    }
+    if (this.spare === undefined) this.warmSpare(cwd);
+  }
+
+  /** Foreign turns since the last delivered user message, rendered (R16). */
+  private catchUpText(
+    input: SessionRunInput,
+    live: LiveEntry,
+    planned: readonly PlannedMessage[],
+  ): string {
+    const snapshot = this.contexts.get(live.sessionID);
+    if (snapshot === undefined) return "";
+    const foreignIds = snapshot.messages
+      .filter((m) => m.role === "assistant" && m.providerID !== undefined && m.providerID !== "vibe-agent" && m.id !== undefined)
+      .map((m) => m.id as string)
+      .filter((id) => !live.foreign.includes(id));
+    if (foreignIds.length === 0) return "";
+    // Anchor: prompt slice after the last delivered user message.
+    const delivered = live.deliveredFingerprints;
+    let anchor = 0;
+    let userSeen = 0;
+    let sliceFrom = 0;
+    for (let i = 0; i < input.prompt.length; i += 1) {
+      const message = input.prompt[i] as { role?: unknown };
+      if (message.role !== "user") continue;
+      const plannedMsg = planned[userSeen];
+      userSeen += 1;
+      if (plannedMsg !== undefined && delivered[userSeen - 1] === plannedMsg.fingerprint) {
+        anchor = userSeen;
+        sliceFrom = i + 1;
+      }
+    }
+    if (anchor === 0) return "";
+    const slice = input.prompt.slice(sliceFrom);
+    if (slice.length === 0) return "";
+    live.foreign = [...live.foreign, ...foreignIds];
+    return renderPromptSlice(slice);
+  }
+
+  /**
+   * Continuation of a parked bridged call (R15): the request's last tool
+   * message carries the native result for the park id. Reply to Vibe,
+   * resume the detached turn on this stream, then deliver any steered
+   * user message the same request carried.
+   */
+  private async continueParked(
+    live: LiveEntry,
+    input: SessionRunInput,
+  ): Promise<SessionRunResult> {
+    const park = live.park as ParkState;
+    const active = live.activeTurn;
+    if (active === undefined) {
+      live.park = undefined;
+      throw new Error("vibe-agent: a bridged call was parked but its turn is gone; nothing was sent.");
+    }
+    const reply = extractToolReply(input.prompt, park.id);
+    live.park = undefined;
+    try {
+      this.deps.bridge?.reply(live.sessionID, park.rpcId, reply);
+    } catch {
+      // The transport may be gone; the detached turn settles below.
+    }
+    const converter = new TurnConverter();
+    live.onEvent.current = (event) => {
+      if (live.recovering) return;
+      this.noteAcceptance(live, event);
+      live.tracker.observe(event);
+      for (const part of converter.handle(event)) input.onPart?.(part);
+    };
+    live.turnSignal = input.signal;
+    let result: Awaited<typeof active.completion>;
+    try {
+      result = await active.completion;
+    } catch (error) {
+      await this.handleDispatchFailure(live, error);
+      live.activeTurn = undefined;
+      throw isAllowanceExhausted(error) ? translatedAllowanceError(live.balance) : error;
+    }
+    for (const part of converter.finishParts()) input.onPart?.(part);
+    const usage = live.tracker.settle(result.usage);
+    live.turnInFlight = false;
+    live.deliveredFingerprints = [...active.newFingerprints];
+    live.deliveredImages = active.deliveredImagesNext;
+    live.messages = active.messagesBefore + 1;
+    live.journal.push({
+      covers: Math.max(0, active.newFingerprints.length - active.deliveredCountBefore),
+    });
+    live.inflight = undefined;
+    live.behind = [];
+    live.unplaced = false;
+    live.seedPending = false;
+    live.activeTurn = undefined;
+    this.touch(live, input.sessionID);
+    await this.persistAfterSettle(live);
+    void this.followAccount(live);
+
+    // A steered user message in the same request follows as its own prompt.
+    const planned = plannedMessagesOf(input.prompt).messages;
+    const fresh = planned.filter((m) => !live.deliveredFingerprints.includes(m.fingerprint));
+    if (fresh.length === 0) {
+      return {
+        text: active.converter.text + converter.text,
+        content: [...active.converter.content, ...converter.content],
+        stopReason: result.stopReason,
+        usage,
+      };
+    }
+    const followText = fresh.map((m) => m.text).join("\n\n");
+    const followConverter = new TurnConverter();
+    live.onEvent.current = (event) => {
+      if (live.recovering) return;
+      this.noteAcceptance(live, event);
+      live.tracker.observe(event);
+      for (const part of followConverter.handle(event)) input.onPart?.(part);
+    };
+    live.tracker.beginTurn();
+    const followResult = await live.agent.runTask(followText, {
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    });
+    for (const part of followConverter.finishParts()) input.onPart?.(part);
+    const followUsage = live.tracker.settle(followResult.usage);
+    live.deliveredFingerprints = planned.map((m) => m.fingerprint);
+    live.messages += 1;
+    await this.persistAfterSettle(live).catch(() => undefined);
+    return {
+      text: active.converter.text + converter.text + followConverter.text,
+      content: [...active.converter.content, ...converter.content, ...followConverter.content],
+      stopReason: followResult.stopReason,
+      usage: followUsage,
+    };
+  }
+
   private async turn(input: SessionRunInput): Promise<SessionRunResult> {
     if (this.disposed) {
       throw new Error("vibe-agent: the session registry is disposed");
     }
     await this.ensureLoaded();
+    const existingPark = this.entries.get(input.sessionID);
+    if (existingPark?.kind === "live" && existingPark.park !== undefined) {
+      return this.continueParked(existingPark, input);
+    }
+    const advertTools = this.advertisedToolsFor(input.tools);
+    this.advertisedPending.set(input.sessionID, advertTools);
     const planned = plannedMessagesOf(input.prompt).messages;
     let entry = this.entries.get(input.sessionID);
     if (entry?.stale === true) {
@@ -533,9 +1345,33 @@ export class SessionRegistry {
         "vibe-agent: this session's delivery state could not be proven after an interrupted turn, so it is refused rather than risking a duplicate. Start a new OpenCode session to continue.",
       );
     }
+    if (input.wakes !== undefined) {
+      const committed = new Set(entry?.committedWakes ?? []);
+      if (input.wakes.some((id) => committed.has(id))) {
+        throw new Error(
+          "vibe-agent: this request carries a background result that was already delivered; refusing to replay it.",
+        );
+      }
+    }
+    // Pending lineage branches (R16) apply before planning when live.
+    if (entry?.kind === "live") {
+      if (entry.pendingForkCut !== undefined) {
+        const cut = entry.pendingForkCut;
+        entry.pendingForkCut = undefined;
+        await this.applyForkLive(entry, cut);
+      } else if (entry.pendingRevertCut !== undefined) {
+        const cut = entry.pendingRevertCut;
+        entry.pendingRevertCut = undefined;
+        await this.applyRevertLive(entry, cut);
+      }
+      entry = this.entries.get(input.sessionID) ?? entry;
+    }
     let plan = planDelivery(this.stateOf(entry), planned);
+    const forkFallbackSeed =
+      (entry?.kind === "live" && entry.forkFallback) || plan.restart;
 
-    if (entry?.kind === "live" && plan.restart) {
+    if (entry?.kind === "live" && (plan.restart || entry.forkFallback)) {
+      entry.forkFallback = false;
       await this.disposeLive(entry);
       this.entries.delete(input.sessionID);
       entry = undefined;
@@ -553,6 +1389,22 @@ export class SessionRegistry {
       }
     }
     const live = entry as LiveEntry;
+    live.advertTools = advertTools;
+    this.advertisedPending.delete(input.sessionID);
+
+    // Agent-pin reset (F10, live-diagnosed 2026-12-12): a session opened
+    // under a named Vibe agent that pins `active_model` (project
+    // `.vibe/config.toml` default_agent) never reflects model writes -
+    // every snapshot shows the pinned model, so confirmation fails
+    // permanently (the F9 screenshot). Resetting the agent to `default`
+    // is itself a confirmed write; the snapshot changes under us, so
+    // force the model (and thinking) writes below to re-confirm.
+    const pinnedAgentId = agentResetOptionId(live.agent.session.active?.configOptions);
+    if (pinnedAgentId !== null) {
+      await live.agent.setConfigOption(pinnedAgentId, "default");
+      live.modelId = "";
+      live.thinking = null;
+    }
 
     // Model / thinking pinning: a fresh child always writes both (its
     // modelId/thinking start empty, and Vibe persists both in shared user
@@ -602,6 +1454,12 @@ export class SessionRegistry {
         forwardedRefs.push(ref);
       }
     };
+    // Foreign catch-up (R16): turns other providers produced after the
+    // last delivered user message ride ahead of this turn's units.
+    let catchUpText = "";
+    if (!seed) {
+      catchUpText = this.catchUpText(input, live, planned);
+    }
     let taskText: string;
     if (seed) {
       taskText = promptToTask(
@@ -611,7 +1469,10 @@ export class SessionRegistry {
       );
       for (const refs of deliveredImages) collectForwarded(refs);
     } else {
-      taskText = plan.units.map((unit) => unit.text).join("\n\n");
+      taskText = [
+        ...(catchUpText.length > 0 ? [catchUpText] : []),
+        ...plan.units.map((unit) => unit.text),
+      ].join("\n\n");
       for (const unit of plan.units) {
         if (unit.messageIndex !== undefined) {
           collectForwarded(deliveredImages[unit.messageIndex] ?? []);
@@ -669,28 +1530,86 @@ export class SessionRegistry {
               Promise.reject(new Error("permission surface unavailable")),
             context: {
               sessionID: input.sessionID,
+              cwd: input.cwd,
               ...(input.agentName === undefined ? {} : { agent: input.agentName }),
             },
             signal: input.signal ?? new AbortController().signal,
           });
     live.onEvent.current = (event) => {
       if (live.recovering) return;
+      this.noteAcceptance(live, event);
       live.tracker.observe(event);
       for (const part of converter.handle(event)) input.onPart?.(part);
     };
     live.turnSignal = input.signal;
     try {
       live.tracker.beginTurn();
-      const result = await this.dispatchWithRecovery(live, blocks, input.signal);
+      // Idle retirement must never fire mid-turn (F2): disarm the settle
+      // timer from the previous turn and mark this dispatch in flight.
+      if (live.idleTimer !== null) clearTimeout(live.idleTimer);
+      live.idleTimer = null;
+      live.turnInFlight = true;
+      live.acceptedTurn = false;
+      live.pendingSteer = false;
+      if (seed && forkFallbackSeed) {
+        for (const part of converter.announceNotice(
+          "The Vibe session was restarted and re-seeded from the visible history.\n",
+        )) {
+          input.onPart?.(part);
+        }
+      }
+      const completion = this.dispatchWithRecovery(live, blocks, input.signal);
+      let parkResolve!: () => void;
+      const parkPromise = new Promise<void>((resolvePark) => {
+        parkResolve = resolvePark;
+      });
+      live.activeTurn = {
+        completion,
+        converter,
+        onPart: input.onPart,
+        streaming: input.onPart !== undefined,
+        parkedResolve: parkResolve,
+        deliveredCountBefore: live.deliveredFingerprints.length,
+        inflight: live.inflight as InflightRecord,
+        deliveredImagesNext,
+        newFingerprints: plan.newFingerprints,
+        messagesBefore: live.messages,
+      };
+      const raced = await Promise.race([
+        completion.then(
+          (res) => ({ res }),
+          (err: unknown) => ({ err }),
+        ),
+        parkPromise.then(() => ({ parked: true as const })),
+      ]);
+      if ("parked" in raced) {
+        return {
+          text: converter.text,
+          content: converter.content,
+          stopReason: "tool_calls",
+          usage: live.tracker.snapshot(),
+          parked: true,
+        };
+      }
+      if ("err" in raced) throw raced.err;
+      const result = raced.res;
       for (const part of converter.finishParts()) input.onPart?.(part);
       const usage = live.tracker.settle(result.usage);
+      const covers = seed
+        ? planned.length
+        : Math.max(0, plan.newFingerprints.length - live.deliveredFingerprints.length);
       live.deliveredFingerprints = [...plan.newFingerprints];
       live.deliveredImages = deliveredImagesNext;
       live.messages = (live.inflight?.messagesBefore ?? live.messages) + 1;
+      live.journal.push({ covers });
       live.inflight = undefined;
       live.behind = [];
       live.unplaced = false;
       live.seedPending = false;
+      if (input.wakes !== undefined) {
+        live.committedWakes = [...new Set([...live.committedWakes, ...input.wakes])];
+        live.pendingWakes = live.pendingWakes.filter((id) => !input.wakes?.includes(id));
+      }
       this.touch(live, input.sessionID);
       const settled = {
         text: converter.text,
@@ -708,7 +1627,13 @@ export class SessionRegistry {
         : error;
     } finally {
       live.bridge.current = null;
-      live.onEvent.current = null;
+      if (live.park === undefined) {
+        live.onEvent.current = null;
+        live.activeTurn = undefined;
+        live.turnInFlight = false;
+      }
+      // Parked: the turn is still in flight on the detached completion;
+      // turnInFlight stays true until continueParked settles it.
       live.turnSignal = undefined;
       live.recovering = false;
     }
@@ -753,6 +1678,7 @@ export class SessionRegistry {
 
   /** Settles a failed dispatch by failure class (see header failure rules). */
   private async handleDispatchFailure(live: LiveEntry, error: unknown): Promise<void> {
+    live.turnInFlight = false;
     if (isAllowanceExhausted(error)) {
       live.inflight = undefined;
       await this.persistEntry(live).catch(() => undefined);
@@ -841,47 +1767,87 @@ export class SessionRegistry {
       stale: existing?.stale ?? false,
       recovering: false,
       replayTexts: null,
+      replayIds: [],
+      journal: (existing?.journal ?? []).map((item) => ({ ...item })),
+      foreign: [...(existing?.foreign ?? [])],
+      pendingWakes: [...(existing?.pendingWakes ?? [])],
+      committedWakes: [...(existing?.committedWakes ?? [])],
+      ...(existing?.pendingForkCut === undefined
+        ? {}
+        : { pendingForkCut: existing.pendingForkCut }),
+      ...(existing?.pendingRevertCut === undefined
+        ? {}
+        : { pendingRevertCut: existing.pendingRevertCut }),
+      forkFallback: false,
+      advertTools: this.advertisedToolsFor(input.tools),
+      pendingSteer: false,
+      acceptedTurn: false,
+      turnInFlight: false,
       idleTimer: null,
       bridge: { current: null },
       onEvent: { current: null },
     };
-    const agent = await createAgent({
-      projectDir: input.cwd,
-      // No client fs/terminal in plugin mode (see language-model.ts).
-      // Elicitation is advertised only when the host form surface was
-      // proven and wired by the plugin entry (R14 capability gating).
-      handlers: {
-        fs: false,
-        terminal: false,
-        ...(this.deps.elicitation === undefined
-          ? {}
-          : {
-              elicitationCreate: (request: unknown) =>
-                this.deps.elicitation?.(request, {
-                  sessionID: entry.sessionID,
-                  signal: entry.turnSignal ?? new AbortController().signal,
-                }) as never,
-            }),
-      },
-      permissionHandler: (request) =>
-        entry.bridge.current?.(request) ?? Promise.resolve({ kind: "deny" as const }),
-      onEvent: (event) => {
-        this.bill(entry, event);
-        this.observeTitleEvent(entry.sessionID, event);
-        this.captureReplay(entry, event);
-        if (entry.onEvent.current === null) {
-          // Idle update (e.g. a late usage snapshot): only the baseline moves.
-          if (!entry.recovering) entry.tracker.observe(event);
-        } else {
-          entry.onEvent.current(event);
-        }
-      },
-      ...(this.deps.env === undefined ? {} : { env: this.deps.env }),
-      ...(this.deps.executablePath === undefined ? {} : { executablePath: this.deps.executablePath }),
-      ...(this.deps.agentArgs === undefined ? {} : { args: [...this.deps.agentArgs] }),
-    });
+    const entryOnEvent = (event: SessionUpdateEvent): void => {
+      this.bill(entry, event);
+      this.observeTitleEvent(entry.sessionID, event);
+      this.captureReplay(entry, event);
+      this.noteAcceptance(entry, event);
+      if (entry.onEvent.current === null) {
+        // Idle update (e.g. a late usage snapshot): only the baseline moves.
+        if (!entry.recovering) entry.tracker.observe(event);
+      } else {
+        entry.onEvent.current(event);
+      }
+    };
+    const entryPermission: PermissionHandler = (request) =>
+      entry.bridge.current?.(request) ?? Promise.resolve({ kind: "deny" as const });
+    const bridgeServers = this.bridgeServers(input.sessionID);
+    let agent: VibeAgent;
+    const spare = this.spare;
+    if (spare !== undefined && this.sameCwd(spare.cwd, input.cwd)) {
+      // Adopt the prestart spare (R17): rewire its holder to this entry,
+      // then warm the next one behind the adoption.
+      this.spare = undefined;
+      if (spare.timer !== null) clearTimeout(spare.timer);
+      spare.holder.onEvent = entryOnEvent;
+      spare.holder.permission = entryPermission;
+      spare.holder.elicitation = (request: unknown) =>
+        this.deps.elicitation?.(request, {
+          sessionID: entry.sessionID,
+          signal: entry.turnSignal ?? new AbortController().signal,
+        }) ?? Promise.resolve({ action: "decline" as const });
+      agent = spare.agent;
+      entry.untrack = spare.untrack;
+      void this.warmSpareNow(input.cwd).catch(() => undefined);
+    } else {
+      agent = await createAgent({
+        projectDir: input.cwd,
+        // No client fs/terminal in plugin mode (see language-model.ts).
+        // Elicitation is advertised only when the host form surface was
+        // proven and wired by the plugin entry (R14 capability gating).
+        handlers: {
+          fs: false,
+          terminal: false,
+          ...(this.deps.elicitation === undefined
+            ? {}
+            : {
+                elicitationCreate: (request: unknown) =>
+                  this.deps.elicitation?.(request, {
+                    sessionID: entry.sessionID,
+                    signal: entry.turnSignal ?? new AbortController().signal,
+                  }) as never,
+              }),
+        },
+        permissionHandler: entryPermission,
+        onEvent: entryOnEvent,
+        ...(this.deps.env === undefined ? {} : { env: this.deps.env }),
+        ...(this.deps.executablePath === undefined ? {} : { executablePath: this.deps.executablePath }),
+        ...(this.deps.agentArgs === undefined ? {} : { args: [...this.deps.agentArgs] }),
+      });
+      entry.untrack = this.deps.trackAgent?.(agent) ?? null;
+      this.followSpare(input.cwd);
+    }
     entry.agent = agent;
-    entry.untrack = this.deps.trackAgent?.(agent) ?? null;
     this.entries.set(input.sessionID, entry);
 
     const retired = existing?.kind === "retired" ? existing : null;
@@ -895,12 +1861,22 @@ export class SessionRegistry {
       let loaded: Awaited<ReturnType<VibeAgent["session"]["load"]>> | undefined;
       let loadError: unknown;
       try {
-        loaded = await agent.session.load(retired.vibeSessionId);
+        loaded = await agent.session.load(retired.vibeSessionId, {
+          mcpServers: [...bridgeServers],
+        });
       } catch (error) {
         loadError = error;
       }
       const replay = entry.replayTexts;
       entry.replayTexts = null;
+      if (loaded !== undefined && entry.replayIds.length > 0) {
+        entry.journal.forEach((item, index) => {
+          if (item.id === undefined && entry.replayIds[index] !== undefined) {
+            item.id = entry.replayIds[index];
+          }
+        });
+      }
+      entry.replayIds = [];
       if (loaded === undefined) {
         if (retired.inflight !== undefined) {
           await this.refuseUnproven(entry, loadError);
@@ -919,7 +1895,9 @@ export class SessionRegistry {
       }
     }
     if (!opened) {
-      const created = await agent.createSession();
+      const created = await agent.createSession({
+        mcpServers: [...bridgeServers],
+      });
       entry.vibeSessionId = created.sessionId;
       entry.workspaceTrust = created.workspaceTrust;
       // A fresh session needs a seed this turn, even if the plan expected
@@ -937,6 +1915,15 @@ export class SessionRegistry {
     }
     entry.modelId = "";
     entry.thinking = null;
+    if (entry.pendingForkCut !== undefined) {
+      const cut = entry.pendingForkCut;
+      entry.pendingForkCut = undefined;
+      await this.applyForkLive(entry, cut);
+    } else if (entry.pendingRevertCut !== undefined) {
+      const cut = entry.pendingRevertCut;
+      entry.pendingRevertCut = undefined;
+      await this.applyRevertLive(entry, cut);
+    }
     return entry;
   }
 
@@ -949,7 +1936,7 @@ export class SessionRegistry {
     if (content?.type !== "text" || typeof content.text !== "string") return;
     const messageId = typeof update["messageId"] === "string" ? update["messageId"] : undefined;
     entry.replayTexts.push(content.text);
-    void messageId;
+    if (messageId !== undefined) entry.replayIds.push(messageId);
   }
 
   /**
@@ -1002,11 +1989,11 @@ export class SessionRegistry {
   private async allowanceGate(live: LiveEntry): Promise<void> {
     if (this.deps.readIdentity === undefined || this.deps.readAccount === undefined) return;
     if (live.checkedModel !== live.modelId || live.balance === undefined) {
-      const [identity, account] = await Promise.all([
-        this.deps.readIdentity(live.agent),
-        this.deps.readAccount(live.agent),
-      ]);
-      live.balance = decideAllowance(identity, account);
+      live.balance = await readBalance(
+        { readIdentity: this.deps.readIdentity, readAccount: this.deps.readAccount },
+        live.agent,
+        live.vibeSessionId,
+      );
       live.checkedModel = live.modelId;
     }
     const balance = live.balance;
@@ -1015,22 +2002,17 @@ export class SessionRegistry {
       // and judge on the fresh figure; a failed re-read keeps the refusal.
       if (allowanceResetPassed(balance)) {
         try {
-          const account = await this.deps.readAccount(live.agent);
-          const identity = await this.deps.readIdentity(live.agent);
+          const account = await this.deps.readAccount(live.agent, live.vibeSessionId);
+          const identity = await this.deps.readIdentity(live.agent, live.vibeSessionId);
           live.balance = decideAllowance(identity, account);
           live.checkedModel = live.modelId;
         } catch {
           // Keep the old reading; the refusal below stands.
         }
       }
-      const fresh = live.balance;
-      if (fresh.usage !== undefined && fresh.usage >= 100) {
-        throw new Error(
-          `vibe-agent: your Vibe subscription allowance is fully spent${
-            fresh.reset === undefined ? "" : ` (resets ${fresh.reset})`
-          }. Enable PAYG in vibe-agent.json (allowPayg: true) or wait for the reset; nothing was sent.`,
-        );
-      }
+      // Inside the !== true branch above, PAYG is not enabled.
+      const refusal = allowanceRefusal(live.balance, false);
+      if (refusal !== null) throw new Error(refusal);
     }
   }
 
@@ -1039,8 +2021,8 @@ export class SessionRegistry {
     if (this.deps.readAccount === undefined || this.deps.readIdentity === undefined) return;
     try {
       const [identity, account] = await Promise.all([
-        this.deps.readIdentity(live.agent),
-        this.deps.readAccount(live.agent),
+        this.deps.readIdentity(live.agent, live.vibeSessionId),
+        this.deps.readAccount(live.agent, live.vibeSessionId),
       ]);
       const balance = decideAllowance(identity, account);
       live.balance = balance;
@@ -1100,6 +2082,14 @@ export class SessionRegistry {
         ? {}
         : { baseline: entry.tracker.currentBaseline }),
       spend: entry.spend,
+      journal: entry.journal.map((item) => ({ ...item })),
+      foreign: [...entry.foreign],
+      pendingWakes: [...entry.pendingWakes],
+      committedWakes: [...entry.committedWakes],
+      ...(entry.pendingForkCut === undefined ? {} : { pendingForkCut: entry.pendingForkCut }),
+      ...(entry.pendingRevertCut === undefined
+        ? {}
+        : { pendingRevertCut: entry.pendingRevertCut }),
       ...(opts?.keepInflight === true && entry.inflight !== undefined
         ? { inflight: entry.inflight }
         : {}),
@@ -1131,6 +2121,10 @@ export class SessionRegistry {
       ...(this.claimedTitles.get(sessionID) === undefined
         ? {}
         : { claimedTitle: this.claimedTitles.get(sessionID) }),
+      journal: (entry.journal ?? []).map((item) => ({ ...item })),
+      foreign: [...(entry.foreign ?? [])],
+      pendingWakes: [...(entry.pendingWakes ?? [])],
+      committedWakes: [...(entry.committedWakes ?? [])],
       ...(entry.inflight === undefined ? {} : { inflight: entry.inflight }),
       ...(entry.stale === true ? { stale: true } : {}),
     };
@@ -1163,7 +2157,9 @@ export class SessionRegistry {
     const rows = [...this.entries.entries()]
       .filter(([, entry]) => entry.vibeSessionId.length > 0)
       .map(([sessionID, entry]) => this.toRow(entry, sessionID));
-    await this.store.save(rows);
+    const deleted = [...this.deletedIDs];
+    await this.store.save(rows, deleted);
+    for (const id of deleted) this.deletedIDs.delete(id);
   }
 
   private async ensureLoaded(): Promise<void> {
@@ -1189,6 +2185,14 @@ export class SessionRegistry {
         ...(row.spend === undefined ? {} : { spend: row.spend }),
         ...(row.inflight === undefined ? {} : { inflight: row.inflight }),
         ...(row.stale === true ? { stale: true } : {}),
+        ...(row.journal === undefined ? {} : { journal: row.journal.map((j) => ({ ...j })) }),
+        ...(row.foreign === undefined ? {} : { foreign: [...row.foreign] }),
+        ...(row.pendingWakes === undefined ? {} : { pendingWakes: [...row.pendingWakes] }),
+        ...(row.committedWakes === undefined ? {} : { committedWakes: [...row.committedWakes] }),
+        ...(row.pendingForkCut === undefined ? {} : { pendingForkCut: row.pendingForkCut }),
+        ...(row.pendingRevertCut === undefined
+          ? {}
+          : { pendingRevertCut: row.pendingRevertCut }),
       });
       if (row.title !== undefined) this.titles.set(row.sessionID, row.title);
       if (row.claimedTitle !== undefined) this.claimedTitles.set(row.sessionID, row.claimedTitle);
@@ -1200,16 +2204,37 @@ export class SessionRegistry {
     const store = this.deps.attachments;
     if (store === undefined) return;
     const keep = new Set<string>();
-    for (const entry of this.entries.values()) {
-      for (const refs of entry.deliveredImages) {
-        for (const ref of refs) keep.add(ref.sha256);
+    const collect = (rows: readonly SessionRow[]): void => {
+      for (const row of rows) {
+        for (const refs of row.deliveredImages) {
+          for (const ref of refs) keep.add(ref.sha256);
+        }
+        for (const ref of row.inflight?.imageRefs ?? []) keep.add(ref.sha256);
       }
-      for (const ref of entry.inflight?.imageRefs ?? []) keep.add(ref.sha256);
-    }
+    };
+    const run = (diskRows: readonly SessionRow[]): void => {
+      for (const entry of this.entries.values()) {
+        for (const refs of entry.deliveredImages) {
+          for (const ref of refs) keep.add(ref.sha256);
+        }
+        for (const ref of entry.inflight?.imageRefs ?? []) keep.add(ref.sha256);
+      }
+      collect(diskRows);
+      try {
+        store.sweep(keep);
+      } catch {
+        // Best effort: the next load/dispose sweeps again.
+      }
+    };
     try {
-      store.sweep(keep);
+      const loaded = this.store.load();
+      if (loaded instanceof Promise) {
+        void loaded.then(run).catch(() => run([]));
+      } else {
+        run(loaded);
+      }
     } catch {
-      // Best effort: the next load/dispose sweeps again.
+      run([]);
     }
   }
 
@@ -1228,6 +2253,11 @@ export class SessionRegistry {
   private async retire(sessionID: string): Promise<void> {
     const entry = this.entries.get(sessionID);
     if (entry?.kind !== "live") return;
+    if (entry.turnInFlight || entry.activeTurn !== undefined || entry.park !== undefined) {
+      // Never dispose a session mid-turn (F2): re-arm and revisit later.
+      this.touch(entry, sessionID);
+      return;
+    }
     // An unverified inflight marker survives retirement: it is the only
     // evidence that can settle the interrupted delivery on resume.
     this.entries.set(sessionID, this.toRetired(entry, { keepInflight: true }));
@@ -1242,6 +2272,7 @@ export class SessionRegistry {
       if (this.entries.size <= max) break;
       if (entry.kind === "retired" && entry.stale !== true && entry.inflight === undefined) {
         this.entries.delete(id);
+        this.deletedIDs.add(id);
       }
     }
     void this.persistAll().catch(() => undefined);
@@ -1249,6 +2280,7 @@ export class SessionRegistry {
   }
 
   private async disposeLive(entry: LiveEntry): Promise<void> {
+    this.failPark(entry, "vibe-agent: the session ended before the bridged call was answered, so it was abandoned and nothing may have run.");
     if (entry.idleTimer !== null) clearTimeout(entry.idleTimer);
     entry.idleTimer = null;
     entry.bridge.current = null;

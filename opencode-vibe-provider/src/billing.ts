@@ -24,12 +24,16 @@ import type { VibeAgent } from "opencode-acp-client/vibe";
  * audit restricts these literals to this file.
  */
 export function accountReaders(): {
-  readonly readIdentity: (agent: VibeAgent) => Promise<unknown>;
-  readonly readAccount: (agent: VibeAgent) => Promise<unknown>;
+  readonly readIdentity: (agent: VibeAgent, sessionID: string) => Promise<unknown>;
+  readonly readAccount: (agent: VibeAgent, sessionID: string) => Promise<unknown>;
 } {
+  // Both extensions take a SessionIdRequest: live vibe-acp rejects a
+  // missing sessionId (found in D4 live verification, 2026-12-12).
   return {
-    readIdentity: (agent) => agent.client.request("_identity/read", {}),
-    readAccount: (agent) => agent.client.request("_account/read", {}),
+    readIdentity: (agent, sessionID) =>
+      agent.client.request("_identity/read", { sessionId: sessionID }),
+    readAccount: (agent, sessionID) =>
+      agent.client.request("_account/read", { sessionId: sessionID }),
   };
 }
 
@@ -127,6 +131,37 @@ export function decideAllowance(identity: unknown, account: unknown): Balance {
     ...(reset === undefined ? {} : { reset }),
     payg,
   };
+}
+
+export interface AccountReaders {
+  readonly readIdentity: (agent: VibeAgent, sessionID: string) => Promise<unknown>;
+  readonly readAccount: (agent: VibeAgent, sessionID: string) => Promise<unknown>;
+}
+
+/** Reads both extensions and derives the balance; throws AllowanceRefusedError. */
+export async function readBalance(
+  readers: AccountReaders,
+  agent: VibeAgent,
+  sessionID: string,
+): Promise<Balance> {
+  const [identity, account] = await Promise.all([
+    readers.readIdentity(agent, sessionID),
+    readers.readAccount(agent, sessionID),
+  ]);
+  return decideAllowance(identity, account);
+}
+
+/**
+ * The pre-dispatch refusal for a spent allowance, or null when the turn
+ * may run (under quota, usage unknown, or PAYG enabled by the operator).
+ */
+export function allowanceRefusal(balance: Balance, allowPayg: boolean): string | null {
+  if (balance.usage === undefined || balance.usage < 100 || allowPayg) return null;
+  return (
+    `vibe-agent: your Vibe subscription allowance is fully spent${
+      balance.reset === undefined ? "" : ` (resets ${balance.reset})`
+    }. Enable PAYG in vibe-agent.json (allowPayg: true) or wait for the reset; nothing was sent.`
+  );
 }
 
 /** Whether a reading's allowance period has already reset (UTC calendar day). */

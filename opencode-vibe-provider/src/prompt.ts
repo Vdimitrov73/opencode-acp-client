@@ -140,6 +140,29 @@ export function thinkingOptionId(
 }
 
 /**
+ * Id of a non-default `agent` selection that must be reset before model
+ * pinning, or null when no reset is needed. A session opened under a
+ * named Vibe agent whose definition pins `active_model` (for example a
+ * project `.vibe/config.toml` with `default_agent`) never reflects model
+ * writes in its config snapshot - the pinned model wins every response,
+ * so model confirmation fails permanently. Resetting the agent to
+ * `default` (a confirmed write) unpins the session; the provider's
+ * contract is OpenCode-selected models, so the pin is dropped rather
+ * than honoured.
+ */
+export function agentResetOptionId(
+  configOptions: readonly ConfigOption[] | null | undefined,
+): string | null {
+  const option = configOptions?.find(
+    (candidate) =>
+      candidate.type === "select" &&
+      (candidate.id === "agent" || candidate.category === "agent"),
+  );
+  if (option === undefined || option.value === "default") return null;
+  return option.options?.some((choice) => choice.value === "default") ? option.id : null;
+}
+
+/**
  * Renders a provider prompt as the single task text sent to Vibe, capped at
  * `maxTaskChars` (default MAX_TASK_CHARS; callers scale it to the model's
  * published context so formal compaction, not silent truncation, is what
@@ -238,6 +261,27 @@ function capTotal(text: string, maxTaskChars: number): string {
   const tail = Math.floor(maxTaskChars / 3);
   const head = maxTaskChars - tail;
   return `${text.slice(0, head)}\n[...transcript truncated...]\n${text.slice(text.length - tail)}`;
+}
+
+/**
+ * Renders a slice of a provider prompt as transcript lines (foreign
+ * catch-up, R16): the same per-part rendering as a seed, without the
+ * header/system framing.
+ */
+export function renderPromptSlice(
+  prompt: LanguageModelV3Prompt,
+  sources?: InstructionSources,
+): string {
+  const lines: string[] = [];
+  for (const message of prompt) {
+    if (message.role === "system") continue;
+    for (const part of message.content) {
+      const rendered = renderPart(message.role, part);
+      if (rendered !== null) lines.push(rendered);
+    }
+  }
+  void sources;
+  return lines.join("\n");
 }
 
 /** Text of an agent_message_chunk update; every other update yields null. */

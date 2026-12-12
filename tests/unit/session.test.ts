@@ -447,6 +447,125 @@ describe("SessionManager setModel", () => {
     );
   });
 
+  it("re-issues a stale model confirmation once and accepts the catch-up (F9)", async () => {
+    let calls = 0;
+    const harness = await startHarness({
+      configOptions: modelOptions("fake-model-a"),
+      setConfigOptions: (value) => {
+        calls += 1;
+        // First response lags one write (previous model), second confirms.
+        return modelOptions(calls === 1 ? "fake-model-a" : value);
+      },
+    });
+    await harness.manager.newSession(harness.project);
+    const confirmed = await harness.manager.setModel("fake-model-b");
+    expect(confirmed.value).toBe("fake-model-b");
+    expect(calls).toBe(2);
+  });
+
+  it("still fails closed when the model never confirms after the re-issue (F9)", async () => {
+    let calls = 0;
+    const harness = await startHarness({
+      configOptions: modelOptions("fake-model-a"),
+      setConfigOptions: () => {
+        calls += 1;
+        return modelOptions("fake-model-a");
+      },
+    });
+    await harness.manager.newSession(harness.project);
+    await expect(harness.manager.setModel("fake-model-b")).rejects.toThrow(
+      /did not confirm model selection 'fake-model-b'.*'fake-model-a'/,
+    );
+    expect(calls).toBe(2);
+  });
+
+  it("accepts a stale thought_level snapshot on write acknowledgement (F11)", async () => {
+    let calls = 0;
+    const thinkingOption = (currentValue: string) => ({
+      id: "thinking",
+      name: "Thinking",
+      type: "select" as const,
+      category: "thought_level",
+      currentValue,
+      options: [
+        { value: "high", name: "High" },
+        { value: "max", name: "Max" },
+      ],
+    });
+    const harness = await startHarness({
+      configOptions: [...modelOptions("fake-model-a"), thinkingOption("high")],
+      // The write persists, but the snapshot never moves (catalog default).
+      setConfigOptions: () => {
+        calls += 1;
+        return [thinkingOption("high")];
+      },
+    });
+    await harness.manager.newSession(harness.project);
+    const confirmed = await harness.manager.setConfigOption("thinking", "max");
+    expect(confirmed.value).toBe("high");
+    expect(calls).toBe(1);
+  });
+
+  it("still rejects a thought_level write missing from the response (F11)", async () => {
+    const harness = await startHarness({
+      configOptions: [
+        ...modelOptions("fake-model-a"),
+        {
+          id: "thinking",
+          name: "Thinking",
+          type: "select" as const,
+          category: "thought_level",
+          currentValue: "high",
+          options: [{ value: "max", name: "Max" }],
+        },
+      ],
+      setConfigOptions: () => [],
+    });
+    await harness.manager.newSession(harness.project);
+    await expect(harness.manager.setConfigOption("thinking", "max")).rejects.toThrow(
+      /did not confirm thinking selection 'max'.*no thinking option/,
+    );
+  });
+
+  it("does not re-issue non-model options on a confirmation mismatch (F9)", async () => {
+    let calls = 0;
+    const harness = await startHarness({
+      configOptions: [
+        ...modelOptions("fake-model-a"),
+        {
+          id: "thinking",
+          name: "Thinking",
+          type: "select" as const,
+          currentValue: "high",
+          options: [
+            { value: "high", name: "High" },
+            { value: "max", name: "Max" },
+          ],
+        },
+      ],
+      setConfigOptions: () => {
+        calls += 1;
+        return [
+          {
+            id: "thinking",
+            name: "Thinking",
+            type: "select" as const,
+            currentValue: "high",
+            options: [
+              { value: "high", name: "High" },
+              { value: "max", name: "Max" },
+            ],
+          },
+        ];
+      },
+    });
+    await harness.manager.newSession(harness.project);
+    await expect(harness.manager.setConfigOption("thinking", "max")).rejects.toThrow(
+      /did not confirm thinking selection 'max'.*'high'/,
+    );
+    expect(calls).toBe(1);
+  });
+
   it("maps an agent rejection of set_config_option to SessionError", async () => {
     const harness = await startHarness({
       configOptions: modelOptions("fake-model-a"),

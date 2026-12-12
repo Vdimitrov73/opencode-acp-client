@@ -3,8 +3,8 @@
  * package in a throwaway project config (binary = node, agent = fake-agent
  * with the `model` scenario) must publish provider `vibe-agent` with both
  * fake models. A probe plugin samples ctx.provider.list() into a JSONL log;
- * the location boot request triggers lazy plugin loading, like the delegate
- * package's loading suites. No model prompt is ever sent.
+ * the location boot request triggers lazy plugin loading, like the former
+ * package loading suites. No model prompt is ever sent.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,7 +21,7 @@ import {
   workspacePort,
   type ServeHandle,
   type Workspace,
-} from "../../../opencode-plugin/tests/integration/helpers/live-harness.js";
+} from "../helpers/live-harness.js";
 
 const PROVIDER_DIR = fileURLToPath(new URL("../../", import.meta.url));
 const FAKE_AGENT = fileURLToPath(

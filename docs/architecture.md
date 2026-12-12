@@ -6,41 +6,52 @@ Sources consolidated: `docs/research/vibe-harness.md` (T01),
 `docs/research/community-implementations.md` (T03),
 `docs/research/tui-stack.md` (T04), plus the source files cited below.
 
+> **Removal note (2026-12-12):** the standalone Ink TUI (former component 9,
+> `src/tui/`, `src/cli/app-root.tsx`, `src/app.ts`), the `opencode-plugin/`
+> delegate package (`delegate_to_mistral_vibe` tool + Vibe Live Activity
+> panel), and the facade activity layer (`src/vibe/activity.ts`,
+> `onActivity`) were removed surgically. What remains: the shared ACP core
+> and facade (`src/vibe/index.ts`), the headless diagnostic CLI
+> (`--check`), and the `opencode-vibe-provider` plugin. Sections below that
+> describe the TUI, the delegate plugin, or the activity pipeline
+> (2.2-2.4, 7.10, parts of 3/4/5/8) are retained as historical record and
+> no longer describe shipped code.
+
 ## 1. What this program is
 
-A standalone TypeScript terminal application that acts as an ACP v1 client to
-the official Mistral Vibe harness, `vibe-acp`, spawned as a subprocess over
-stdio. It is a client plus a UI and nothing else:
+A TypeScript ACP v1 client stack for the official Mistral Vibe harness,
+`vibe-acp`, spawned as a subprocess over stdio: a headless diagnostic CLI
+plus the shared facade the OpenCode provider plugin consumes. It is a
+client and nothing else:
 
 - no agent loop, no tool implementations, no model routing;
 - no direct calls to any Mistral API host, enforced at build time (section 10.4);
 - no reading, copying, logging or duplicating Vibe credentials (`~/.vibe`,
   keyring, `.env`, env secrets);
-- no terminal multiplexing tricks: `vibe-acp` owns the protocol session and the
-  screen belongs to this client.
+- no terminal multiplexing tricks: `vibe-acp` owns the protocol session.
 
 The ACP layer (process, acp, session, state, permissions) is UI-independent and
-testable headless. The TUI renders an immutable view model. The same ACP layer
-is exposed as `src/vibe/index.ts` and consumed a second time by the OpenCode
-plugin in `opencode-plugin/` (section 2.1).
+testable headless; the state reducer produces an immutable view model for
+consumers. The same ACP layer is exposed as `src/vibe/index.ts` and consumed
+by the OpenCode provider plugin in `opencode-vibe-provider/` (section 2.1).
 
 Mistral documents ACP integration of this harness with third-party IDE clients
 (https://docs.mistral.ai/vibe/code/use-vibe-in-other-ides). This client uses
 only that documented interface.
 
-## 2. Component map (11 components)
+## 2. Component map (11 components; #9 removed 2026-12-12)
 
 | # | Component | Real location | Owns |
 |---|---|---|---|
-| 1 | CLI entry / args / composition | `src/cli/` (`main.ts`, `args.ts`, `check.ts`, `app-root.tsx`), `src/app.ts` | argv parsing, mode selection (`tui` / `--check`), absolute project dir, object graph, exit codes |
+| 1 | CLI entry / args / composition | `src/cli/` (`main.ts`, `args.ts`, `check.ts`) | argv parsing, diagnostic mode selection (`--check`), absolute project dir, exit codes |
 | 2 | vibe-acp process manager | `src/process/` | discovery, spawn with arg arrays, stdio pipes, stderr capture, shutdown ladder, orphan guards |
 | 3 | ACP client | `src/acp/client.ts`, `src/acp/registry.ts` | SDK `client()` app, `ndJsonStream`, initialize handshake, capability ledger, typed requests/notifications, reverse-request registry |
 | 4 | Session manager | `src/session/` (`manager.ts`, `types.ts`) | `session/new`, `prompt`, `cancel`, capability-gated `load`/`list`/`close`, replay routing |
 | 5 | Filesystem methods | `src/acp/fs.ts`, `src/acp/path-guard.ts` | `fs/read_text_file`, `fs/write_text_file`, root jail, symlink-safe resolution, size caps |
 | 6 | Terminal methods | `src/acp/terminal.ts` | `terminal/create|output|wait_for_exit|kill|release`, byte-capped output, process-group kill |
 | 7 | Permission manager | `src/permissions/` | pending queue, ask-first policy, dynamic option ids, timeout deny, cancel-all |
-| 8 | Event / state manager | `src/state/`, `src/core/state.ts` | pure `SessionUpdate` reducer, unknown-variant audit, subscription for the TUI |
-| 9 | TUI | `src/tui/`, `src/cli/app-root.tsx` | Ink shell (header, input, status bar, permission prompt, resize) and conversation rendering |
+| 8 | Event / state manager | `src/state/`, `src/core/state.ts` | pure `SessionUpdate` reducer, unknown-variant audit, subscription for consumers |
+| 9 | TUI (removed 2026-12-12) | ~~`src/tui/`, `src/cli/app-root.tsx`~~ | was: Ink shell and conversation rendering |
 | 10 | Config manager | `src/config/`, `src/core/config.ts` | platform config dir outside `~/.vibe`, strict schema, load/save |
 | 11 | Logging / diagnostics | `src/logging/` | file-only sink, levels, redaction, rotation |
 
@@ -48,32 +59,31 @@ only that documented interface.
 
 The ACP core is consumed through one Ink-free facade, `src/vibe/index.ts`
 (`createVibeAgent`, `VibeAgent`, `installReapOnlyGuard`), exported as
-`opencode-acp-client/vibe` (`dist/vibe/index.js`). Two consumers share it:
+`opencode-acp-client/vibe` (`dist/vibe/index.js`). Consumers share it:
 
 | Consumer | Entry point | Uses the facade for |
 |---|---|---|
-| A. Standalone CLI / TUI | `src/cli/main.ts`, `src/app.ts` | process, ACP, session, state and permissions; Ink renders the store |
-| B. OpenCode plugin | `opencode-plugin/src/index.ts`, tool `delegate_to_mistral_vibe` | one subprocess plus one ACP session per tool call, a `ctx.permission.assert` bridge and `context.progress({ status })` |
-| C. OpenCode provider plugin | `opencode-vibe-provider/src/index.ts`, provider `vibe-agent` | throwaway discovery session (model/thinking choices, 6 h catalogue cache, `_meta.thinking_levels`, models.dev output limits), then persistent subprocess plus ACP session per OpenCode session with incremental delivery, `/compact` mirroring of host checkpoints, title hook, idle retirement + `session/load` resume, reasoning/tool/plan streaming, occupancy usage + spend tracking, generation routing across plugin reloads, a permission bridge, `vibe-agent.json` settings with file-only security keys, and diagnostics RPC/log; see `docs/vibe-provider.md` and `docs/implementation-roadmap.md` |
+| A. Standalone diagnostic CLI | `src/cli/main.ts` (`--check`) | process discovery/spawn and the `initialize` handshake only |
+| B. OpenCode delegate plugin (removed 2026-12-12) | ~~`opencode-plugin/`~~ | was: one subprocess per `delegate_to_mistral_vibe` tool call |
+| C. OpenCode provider plugin | `opencode-vibe-provider/src/index.ts`, provider `vibe-agent` | throwaway discovery session (model/thinking choices, 6 h catalogue cache, `_meta.thinking_levels`, models.dev output limits), then persistent subprocess plus ACP session per OpenCode session with incremental delivery, `/compact` mirroring of host checkpoints, title hook, idle retirement + `session/load` resume, reasoning/tool/plan streaming, occupancy usage + spend tracking, generation routing across plugin reloads, a permission bridge, `vibe-agent.json` settings with file-only security keys, durable session rows with inflight/replay recovery, allowance gate, elicitation forms, an off-by-default host-tools MCP bridge with parks/wakes/steer, native fork/rewind lineage with foreign catch-up, a prestart spare, and diagnostics RPC/log; see `docs/vibe-provider.md` and `docs/implementation-roadmap.md` |
 
-`opencode-plugin/` is a separate private package (`opencode-vibe-delegate`) with
-its own `package.json`, `package-lock.json`, build and vitest suite; it depends
-on the root through `file:..`. The root package's dependencies, `bin` and CLI
-behaviour are unchanged. Operator documentation:
-`docs/opencode-plugin.md`; trust boundary: `docs/plugin-security.md`.
+`opencode-plugin/` (the former delegate package) was removed on
+2026-12-12 along with its operator docs; historical records remain in
+`docs/qa/` and section 2.2-2.4 below.
 `opencode-vibe-provider/` is a second separate private package
 (`opencode-vibe-provider`, provider id `vibe-agent`) with the same shape,
 consuming the facade for model discovery and per-call language-model
 execution; operator documentation: `docs/vibe-provider.md`.
 
 Import direction: the facade imports `core`, `logging`, `config`, `process`,
-`acp`, `session`, `state` and `permissions`, and nothing from `src/tui/` or
-`src/cli/`. ESLint carries mandate rules only (no import-direction rules), so
+`acp`, `session`, `state` and `permissions`, and nothing from `src/cli/`.
+ESLint carries mandate rules only (no import-direction rules), so
 `tests/unit/vibe-imports.test.ts` (BFS over static and dynamic imports) is the
-sole automated enforcement, and it covers both `src/tui/` and `src/cli/`.
+sole automated enforcement, and it covers `src/cli/`.
 
-Exit guards are split by consumer: consumer A keeps `installExitGuards` in
-`src/cli/main.ts` (signal handlers, shutdown ladder, `process.exitCode`). The
+Exit guards are split by consumer: `installExitGuards` (signal handlers,
+shutdown ladder, `process.exitCode`) remains available for standalone
+harnesses such as `tests/live/`; the diagnostic CLI installs none. The
 plugin must not touch host signal handling or the host exit code, so it
 registers only `installReapOnlyGuard` (`src/process/manager.ts:245-276`): one
 `process.on("exit")` listener that SIGKILLs live child trees, removed when the
@@ -107,8 +117,9 @@ Vibe.
 Import direction is unchanged: `src/vibe/activity.ts` imports core, logging,
 acp and state only, and `tests/unit/vibe-imports.test.ts` (BFS from
 `src/vibe/index.ts`) remains the sole automated enforcement of the
-TUI/CLI-free direction for `src/vibe/**`. Operator documentation:
-`docs/vibe-live-activity.md`; security: section 9.6 and `SECURITY.md`.
+CLI-free direction for `src/vibe/**`. Operator documentation:
+(operator documentation for the panel was removed with it, 2026-12-12);
+security: section 9.6 and `SECURITY.md`.
 
 ### 2.3 Activity pipeline: one sanitize pass and bounded work (added 2026-12-06)
 
@@ -451,7 +462,10 @@ promise; there is no second channel.
 
 ## 4. Data flow
 
-### 4.1 Startup (interactive)
+### 4.1 Startup (interactive) - REMOVED 2026-12-12
+
+The composition root described here (`src/app.ts` + renderer selection) was
+removed with the TUI; the facade path in 4.2/4.3 supersedes it.
 
 1. (1) parses argv, resolves `projectDir` to an absolute realpath (a missing
    or non-directory path is a usage error, exit 2), loads config via (10), opens
@@ -567,12 +581,10 @@ opencode-acp-client/
   scripts/
     audit-mandate.mjs          source scan + manifest/allowlist audit
   src/
-    app.ts                     composition root: start/stop, renderer selection
     cli/
       main.ts                  entry, mode dispatch, version, exit codes
       args.ts                  argv parser, usage text, env override
       check.ts                 --check handshake diagnostic
-      app-root.tsx             Ink root (store subscription, intents)
     core/                      shared types, no I/O
       types.ts                 ids, AgentInfo, StopReason, Usage, Unsubscribe
       state.ts                 view model (section 8)
@@ -616,29 +628,9 @@ opencode-acp-client/
       policy.ts                option classification, dangerous-request detection
       types.ts                 policy and event types
       index.ts                 barrel
-    tui/
-      types.ts                 prop types, pure projections, render options
-      shell/
-        App.tsx                frame, resize, /quit
-        Header.tsx
-        InputBox.tsx           multiline editor and history
-        StatusBar.tsx
-        PermissionPrompt.tsx
-        plain.ts               non-TTY / non-ANSI line output
-        index.ts
-      conversation/
-        Conversation.tsx       <Static> history + live tail
-        MessageView.tsx
-        ToolCallView.tsx
-        DiffBlock.tsx
-        PlanBlock.tsx
-        render.ts              markdown/code pipeline
-        sanitize.ts            control-sequence neutralization
-        marked-terminal.d.ts   local type declarations
-        index.ts
     config/
       manager.ts               config.json load/save, atomic write
-      schema.ts                client schema (adds optional projectDir)
+      schema.ts                client schema (adds optional projectDir; legacy tuiMode ignored)
       paths.ts                 platform directories, ~/.vibe guard
       index.ts                 barrel
     logging/
@@ -647,32 +639,15 @@ opencode-acp-client/
       index.ts                 barrel
     vibe/
       index.ts                 Ink-free facade: createVibeAgent, VibeAgent, installReapOnlyGuard
-      activity.ts              normalized activity union, mapper, sanitize layer 1 (no thought text)
   tests/
     unit/                      one file per module
     integration/               flows against the fake agent
     fake-agent/                deterministic ACP v1 agent + README
-  opencode-plugin/
-    package.json               private package opencode-vibe-delegate, deps: @opencode/plugin ^2.0.0 (any OpenCode v2), file:..
-                               exports "." (server) and "./tui" (activity panel)
-    src/
-      index.ts                 Plugin.define, tool registration, RPC registration, semaphore, reap guard
-      execute.ts               execute body plus activity wiring (sanitize -> store -> publisher -> emit)
-      cwd.ts, permission-bridge.ts, progress.ts, result.ts, semaphore.ts, timers.ts
-      rpc.ts                   shared portable activity RPC contract (both entries)
-      activity/                store.ts, publisher.ts, sanitize.ts, session.ts
-      tui/                     index.ts (TUI entry), client.ts, model.ts, view.ts, panel.tsx,
-                               context.ts, scroll.ts, types.ts
-    tests/                     unit, fake-agent integration, headless loading suite
   docs/
     architecture.md            this file
     acp-compatibility.md       method/capability matrix
     development.md             setup, scripts, fake-agent workflow
     troubleshooting.md         failure paths and fixes
-    opencode-plugin.md         plugin usage, install, result schema, limits
-    plugin-security.md         plugin trust boundary, F2, bridge guarantees
-    vibe-live-activity.md      live activity panel: commands, events, bounds, security, smoke test
-    opencode-plugin-verify.sh  headless, env-isolated plugin-loading check
     research/                  T01-T04 reports, vibe-check-output.md
     plan/                      plan and review notes
 ```
@@ -976,7 +951,11 @@ record is redacted: `Bearer ...`, `Authorization`, `key=value` secrets, `sk-`
 keys, long hex strings, and literal values of sensitive-looking environment
 variables (held in memory only for scrubbing).
 
-### 7.10 TUI boundary (component 9)
+### 7.10 TUI boundary (component 9) - REMOVED 2026-12-12
+
+Historical: the Ink root, plain fallback renderer, and input handling
+described here were deleted with `src/tui/`; the view model (section 8)
+remains for facade consumers.
 
 ```ts
 export interface TuiIntents {
@@ -1038,7 +1017,7 @@ usage errors (exit 2). Executable precedence: flag > `OPENCODE_ACP_CLIENT_VIBE_A
 2 (usage/config) or 3 (`NotInstalledError` when starting the TUI). The `bin/`
 launcher also uses 3 when `dist/` is missing.
 
-## 8. View-model contract (state <-> TUI)
+## 8. View-model contract (state <-> consumers)
 
 Implemented in `src/core/state.ts`; produced by `src/state/reducer.ts`.
 
@@ -1262,8 +1241,8 @@ The activity path is display-only and adds no authority:
   ACP jail and the panel sandbox nothing and grant nothing, and approvals stay
   in the permission bridge.
 
-Full statement: `SECURITY.md` (live-activity section) and
-`docs/vibe-live-activity.md`.
+Full statement: `SECURITY.md` (provider plugin section; the
+live-activity section was removed with the panel, 2026-12-12).
 
 ## 10. Protocol notes (ACP v1 + vibe-acp)
 

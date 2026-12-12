@@ -15,6 +15,27 @@ const readyAccount = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+describe("accountReaders", () => {
+  it("passes the live session id both extensions require (D4 live fix)", async () => {
+    const seen: Array<[string, unknown]> = [];
+    const agent = {
+      client: {
+        request: async (method: string, params: unknown) => {
+          seen.push([method, params]);
+          return {};
+        },
+      },
+    } as never;
+    const readers = accountReaders();
+    await readers.readIdentity(agent, "vibe-sess-9");
+    await readers.readAccount(agent, "vibe-sess-9");
+    expect(seen).toEqual([
+      ["_identity/read", { sessionId: "vibe-sess-9" }],
+      ["_account/read", { sessionId: "vibe-sess-9" }],
+    ]);
+  });
+});
+
 describe("decideAllowance", () => {
   it("accepts a ready subscription chat account and derives the balance", () => {
     expect(decideAllowance({ id: "a1" }, readyAccount())).toEqual({

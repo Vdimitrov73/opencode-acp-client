@@ -3,7 +3,7 @@
  *
  * The manager is UI-agnostic: a renderer (or any other consumer) subscribes to
  * its event stream, reads the queued requests and answers them with an
- * agent-owned option id. Nothing here imports src/tui.
+ * agent-owned option id. Nothing here imports src/cli.
  */
 
 import type { Logger } from "../core/logging.js";

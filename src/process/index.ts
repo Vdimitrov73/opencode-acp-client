@@ -2,7 +2,7 @@
  * Public surface of src/process (component 2).
  *
  * Later modules (cli, acp) import from here; nothing in this directory imports
- * src/tui, src/session or src/state.
+ * src/session or src/state.
  */
 
 export * from "./discovery.js";

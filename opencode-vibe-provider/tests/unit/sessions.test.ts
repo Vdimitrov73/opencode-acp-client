@@ -23,6 +23,8 @@ function makeRegistry(stub: ReturnType<typeof makeStubCreateAgent>, idleTimeoutM
   const registry = new SessionRegistry({
     createAgent: stub.createAgent,
     idleTimeoutMs,
+    // Prestart warm counts are asserted only in the dedicated R17 test.
+    prestart: false,
   });
   registries.push(registry);
   return registry;
@@ -224,6 +226,33 @@ describe("SessionRegistry", () => {
     expect(stub.calls.creates).toBe(1);
   });
 
+  it("never idle-retires a session while a turn is in flight (F2)", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"], holdRunTaskTimes: 2 });
+    const registry = makeRegistry(stub, 40);
+
+    stub.calls.releaseRunTask = null;
+    const first = registry.run(runInput("ses-1", ["first"]));
+    await viWaitFor(() => {
+      if (stub.calls.prompts.length !== 1) throw new Error("first turn not dispatched");
+    });
+    stub.calls.releaseRunTask?.();
+    await first;
+
+    // Second turn starts immediately and is held well past the 40 ms
+    // idle window armed at the first settle.
+    const second = registry.run(runInput("ses-1", ["first", "second"]));
+    await viWaitFor(() => {
+      if (stub.calls.prompts.length !== 2) throw new Error("second turn not dispatched");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    stub.calls.releaseRunTask?.();
+    const result = await second;
+
+    expect(result.text).toBe("ok");
+    expect(stub.calls.creates).toBe(1);
+    expect(stub.calls.disposed).toBe(0);
+  });
+
   it("resolves the thinking option by ACP category, not by historical id", async () => {
     const stub = makeStubCreateAgent({
       chunks: ["ok"],
@@ -240,6 +269,38 @@ describe("SessionRegistry", () => {
     await registry.run(runInput("ses-1", ["first", "second"], { thinking: "high" }));
     expect(stub.calls.setConfigOption).toHaveLength(1);
     expect(stub.calls.options[0]?.handlers).toEqual({ fs: false, terminal: false });
+  });
+
+  it("switches model and thinking together across turns (F9 case 6)", async () => {
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      thinkingByModel: { "fake-model-a": ["high"], "fake-model-b": ["low", "max"] },
+    });
+    const registry = makeRegistry(stub);
+
+    await registry.run(runInput("ses-1", ["one"], { thinking: "high" }));
+    await registry.run(
+      runInput("ses-1", ["one", "two"], { modelId: "fake-model-b", thinking: "low" }),
+    );
+
+    expect(stub.calls.setModel).toEqual(["fake-model-a", "fake-model-b"]);
+    expect(stub.calls.setConfigOption).toEqual([
+      { configId: "thinking", value: "high" },
+      { configId: "thinking", value: "low" },
+    ]);
+    expect(stub.calls.prompts).toHaveLength(2);
+  });
+
+  it("resets a pinned agent exactly once before model selection (F10)", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"], pinnedAgent: "gem-orchestrator" });
+    const registry = makeRegistry(stub);
+
+    await registry.run(runInput("ses-1", ["one"], { modelId: "fake-model-b" }));
+    await registry.run(runInput("ses-1", ["one", "two"], { modelId: "fake-model-b" }));
+
+    expect(stub.calls.setConfigOption).toEqual([{ configId: "agent", value: "default" }]);
+    expect(stub.calls.setModel).toEqual(["fake-model-b"]);
+    expect(stub.calls.prompts).toHaveLength(2);
   });
 
   it("surfaces a rejected thinking write instead of running at another effort", async () => {
@@ -262,6 +323,7 @@ describe("SessionRegistry", () => {
     const registry = new SessionRegistry({
       createAgent: stub.createAgent,
       idleTimeoutMs: 0,
+    prestart: false,
       onVibeTitle: async (sessionID, title) => {
         observed.push([sessionID, title]);
       },
@@ -319,3 +381,16 @@ describe("VibeLanguageModel with persistent sessions", () => {
     expect(stub.calls.prompts[1]).toBe("second");
   });
 });
+
+async function viWaitFor(assertion: () => void): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    try {
+      assertion();
+      return;
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+}

@@ -13,7 +13,8 @@
 //
 // See tests/fake-agent/README.md for the scenario catalogue and env vars.
 
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Readable, Writable } from "node:stream";
 
@@ -55,6 +56,37 @@ const CANARY_SECRET = "sk-testcanary1234567890abcdef";
 const sessions = new Map();
 let sessionCounter = 0;
 
+// Optional cross-process session state (R16 e2e): when FAKE_AGENT_STATE_DIR
+// is set, session journals persist to disk so a retired child (new fake
+// process) can still load/fork the session, like real vibe-acp's on-disk
+// session store. Off by default; existing suites are unaffected.
+const stateDir = process.env.FAKE_AGENT_STATE_DIR;
+function persistState() {
+  if (!stateDir) return;
+  try {
+    mkdirSync(stateDir, { recursive: true });
+    const data = {
+      counter: sessionCounter,
+      sessions: [...sessions.entries()].map(([id, s]) => [id, {
+        cwd: s.cwd, turns: s.turns ?? 0, model: s.model ?? MODEL_DEFAULT,
+        journal: s.journal ?? [], mcpServers: s.mcpServers ?? [],
+      }]),
+    };
+    writeFileSync(join(stateDir, "sessions.json"), JSON.stringify(data));
+  } catch { /* best effort test infra */ }
+}
+function restoreState() {
+  if (!stateDir) return;
+  try {
+    const data = JSON.parse(readFileSync(join(stateDir, "sessions.json"), "utf8"));
+    sessionCounter = data.counter ?? 0;
+    for (const [id, s] of data.sessions ?? []) {
+      sessions.set(id, { ...s, cancelled: false });
+    }
+  } catch { /* fresh state */ }
+}
+restoreState();
+
 const PROMPT_SCENARIOS = new Set([
   "stream",
   "activity",
@@ -69,6 +101,7 @@ const PROMPT_SCENARIOS = new Set([
   "unknown-update",
   "conn-loss",
   "multi-prompt",
+  "bridge",
 ]);
 
 // Scenarios that do not select a prompt behaviour but modify other handlers.
@@ -80,6 +113,9 @@ const MODIFIER_SCENARIOS = new Set([
   "late-updates",
   "perm-during-cancel",
   "permission-no-once",
+  "stale-model",
+  "agent-pinned",
+  "model-never-switches",
   "init-error",
   "model",
 ]);
@@ -101,6 +137,38 @@ function modelConfigOption(current) {
       name: value === "fake-model-a" ? "Fake Model A" : "Fake Model B",
     })),
   };
+}
+
+// `agent-pinned` (F10, live-diagnosed against vibe-acp 3.2.2 on Windows):
+// a session opened under a named agent whose definition pins a model
+// (project `.vibe/config.toml` default_agent) never reflects model writes
+// in its snapshot - the pinned model wins every response even though the
+// switch persists to shared config. Switching the agent back to `default`
+// unpins the session and the persisted model becomes visible.
+const AGENT_PINNED_NAME = "gem-orchestrator";
+function agentConfigOption(current) {
+  return {
+    id: "agent",
+    name: "Agent",
+    type: "select",
+    currentValue: current,
+    options: [
+      { value: "default", name: "Default" },
+      { value: AGENT_PINNED_NAME, name: AGENT_PINNED_NAME },
+    ],
+  };
+}
+function isAgentPinned(session) {
+  return hasScenario("agent-pinned") && (session?.agent ?? "default") !== "default";
+}
+function configOptionsFor(session) {
+  // While pinned, the snapshot always shows the agent's pinned model.
+  const shown = isAgentPinned(session) ? MODEL_DEFAULT : session.model;
+  const options = [modelConfigOption(shown)];
+  if (hasScenario("agent-pinned")) {
+    options.push(agentConfigOption(session.agent ?? AGENT_PINNED_NAME));
+  }
+  return options;
 }
 
 const ALL_SCENARIOS = new Set([...PROMPT_SCENARIOS, ...MODIFIER_SCENARIOS, "default"]);
@@ -307,6 +375,66 @@ function supportsList() {
 async function runDefault(ctx, sessionId) {
   await sendUpdate(ctx, sessionId, textChunk("msg-default-1", "Hello from fake-vibe."));
   return { stopReason: "end_turn" };
+}
+
+// R15 wire e2e: spawn the session's declared MCP bridge exactly like
+// vibe-acp would, call one host tool over stdio MCP, and surface the
+// result text. The bridge parks on the plugin; the reply arrives only
+// when the host continuation resolves the park.
+async function runBridge(ctx, sessionId, session) {
+  const server = Array.isArray(session.mcpServers) ? session.mcpServers[0] : undefined;
+  if (!server) {
+    await sendUpdate(ctx, sessionId, textChunk("msg-bridge-0", "no bridge declared"));
+    return { stopReason: "end_turn" };
+  }
+  const env = { ...process.env };
+  for (const entry of server.env ?? []) env[entry.name] = entry.value;
+  const child = spawn(server.command, [...(server.args ?? [])], {
+    shell: false,
+    stdio: ["pipe", "pipe", "pipe"],
+    env,
+  });
+  const pending = new Map();
+  let buffer = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    buffer += chunk;
+    let index;
+    while ((index = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, index).trim();
+      buffer = buffer.slice(index + 1);
+      if (line.length === 0) continue;
+      let message;
+      try { message = JSON.parse(line); } catch { continue; }
+      const waiter = pending.get(message.id);
+      if (waiter) { pending.delete(message.id); waiter(message); }
+    }
+  });
+  const rpc = (id, method, params) => new Promise((resolve) => {
+    pending.set(id, resolve);
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+  });
+  const withTimeout = (promise, ms) => Promise.race([
+    promise,
+    new Promise((resolve) => setTimeout(() => resolve(undefined), ms)),
+  ]);
+  try {
+    await withTimeout(rpc(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake-vibe", version: "0" } }), 15000);
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }) + "\n");
+    const listed = await withTimeout(rpc(2, "tools/list", {}), 15000);
+    const names = (listed?.result?.tools ?? []).map((tool) => tool.name);
+    recordEvent("bridge_tools", { sessionId, names });
+    const called = await withTimeout(
+      rpc(3, "tools/call", { name: "subagent", arguments: { task: "probe" } }),
+      30000,
+    );
+    recordEvent("bridge_result", { sessionId, result: called?.result ?? null });
+    const text = called?.result?.content?.[0]?.text ?? "bridge timeout";
+    await sendUpdate(ctx, sessionId, textChunk("msg-bridge-1", `bridge:${text}`));
+    return { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } };
+  } finally {
+    child.kill();
+  }
 }
 
 async function runStream(ctx, sessionId, cwd) {
@@ -1011,10 +1139,11 @@ handleRequest(methods.agent.session.new, (ctx) => {
   sessionCounter += 1;
   const sessionId = `sess-fake-${sessionCounter}`;
   const cwd = ctx.params.cwd;
-  sessions.set(sessionId, { cwd, cancelled: false, turns: 0, model: MODEL_DEFAULT });
+  sessions.set(sessionId, { cwd, cancelled: false, turns: 0, model: MODEL_DEFAULT, journal: [], mcpServers: ctx.params.mcpServers ?? [], ...(hasScenario("agent-pinned") ? { agent: AGENT_PINNED_NAME } : {}) });
   recordEvent("session_new", { sessionId, cwd });
+  persistState();
   if (hasScenario("model")) {
-    return { sessionId, configOptions: [modelConfigOption(MODEL_DEFAULT)] };
+    return { sessionId, configOptions: configOptionsFor(sessions.get(sessionId)) };
   }
   return { sessionId };
 });
@@ -1026,11 +1155,78 @@ handleRequest(methods.agent.session.setConfigOption, (ctx) => {
   if (!hasScenario("model") || !session) {
     throw new RequestError(-32602, `Unknown session: ${sessionId}`, { sessionId });
   }
+  if (configId === "agent" && hasScenario("agent-pinned")) {
+    if (!["default", AGENT_PINNED_NAME].includes(value)) {
+      throw new RequestError(-32602, `Unknown config option value: ${configId}=${value}`);
+    }
+    session.agent = value;
+    persistState();
+    return { configOptions: configOptionsFor(session) };
+  }
   if (configId !== "model" || !MODEL_VALUES.includes(value)) {
     throw new RequestError(-32602, `Unknown config option value: ${configId}=${value}`);
   }
+  const previous = session.model;
+  if (hasScenario("model-never-switches")) {
+    // Incorrect acknowledgement: report the old model forever, never apply.
+    return { configOptions: [modelConfigOption(previous)] };
+  }
   session.model = value;
-  return { configOptions: [modelConfigOption(value)] };
+  persistState();
+  // stale-model (F9): the snapshot lags one write - respond with the
+  // PREVIOUS model even though the switch was applied.
+  // agent-pinned (F10): while a named agent pins the model, the snapshot
+  // shows the pinned model no matter what was written.
+  const shown = isAgentPinned(session)
+    ? MODEL_DEFAULT
+    : hasScenario("stale-model")
+      ? previous
+      : value;
+  return { configOptions: [modelConfigOption(shown), ...(hasScenario("agent-pinned") ? [agentConfigOption(session.agent ?? AGENT_PINNED_NAME)] : [])] };
+});
+
+// session/fork is UNSTABLE ACP (absent from this SDK's method map), so it
+// is registered by literal name like the provider calls it.
+app.onRequest("session/fork", (params) => params, async (ctx) => {
+  logRecv("session/fork", ctx.requestId);
+  const { sessionId, messageId } = ctx.params;
+  const parent = sessions.get(sessionId);
+  if (!parent) {
+    throw new RequestError(-32602, `Session not found: ${sessionId}`, { sessionId });
+  }
+  const at = /^journal-(\d+)$/.exec(String(messageId))?.[1];
+  const cut = at === undefined ? (parent.journal?.length ?? 0) : Number(at) + 1;
+  sessionCounter += 1;
+  const forkedId = `sess-fake-${sessionCounter}`;
+  sessions.set(forkedId, {
+    ...parent,
+    journal: (parent.journal ?? []).slice(0, cut),
+    turns: 0,
+    cancelled: false,
+  });
+  recordEvent("session_fork", { sessionId, messageId, newSessionId: forkedId });
+  persistState();
+  if (hasScenario("model")) {
+    return { sessionId: forkedId, configOptions: configOptionsFor(sessions.get(forkedId)) };
+  }
+  return { sessionId: forkedId };
+});
+
+// Vibe _rewind/to extension (literal method, R16 wire coverage):
+// truncate the journal at the named entry id, like the real runtime.
+app.onRequest("_rewind/to", (params) => params, async (ctx) => {
+  logRecv("_rewind/to", ctx.requestId);
+  const { sessionId, messageId } = ctx.params;
+  const session = sessions.get(sessionId);
+  if (!session) {
+    throw new RequestError(-32602, `Session not found: ${sessionId}`, { sessionId });
+  }
+  const at = /^journal-(\d+)$/.exec(String(messageId))?.[1];
+  const cut = at === undefined ? (session.journal?.length ?? 0) : Number(at) + 1;
+  session.journal = (session.journal ?? []).slice(0, cut);
+  recordEvent("session_rewind", { sessionId, messageId, restoreFiles: ctx.params.restoreFiles ?? null });
+  persistState();
+  return {};
 });
 
 handleRequest(methods.agent.session.load, async (ctx) => {
@@ -1041,7 +1237,31 @@ handleRequest(methods.agent.session.load, async (ctx) => {
   if (sessionId !== CANNED_SESSION_ID && !sessions.has(sessionId)) {
     throw new RequestError(-32602, `Session not found: ${sessionId}`, { sessionId });
   }
-  sessions.set(sessionId, { cwd: ctx.params.cwd, cancelled: false, turns: 0 });
+  const existing = sessions.get(sessionId);
+  sessions.set(sessionId, {
+    ...existing,
+    cwd: ctx.params.cwd,
+    cancelled: false,
+    turns: existing?.turns ?? 0,
+    journal: existing?.journal ?? [],
+    mcpServers: ctx.params.mcpServers ?? existing?.mcpServers ?? [],
+  });
+
+  // Replay journaled user prompts with positional journal ids when this
+  // session recorded any; otherwise two canned updates (existing suites).
+  const journal = sessions.get(sessionId)?.journal ?? [];
+  if (journal.length > 0) {
+    for (const [index, text] of journal.entries()) {
+      await sendUpdate(ctx, sessionId, {
+        sessionUpdate: "user_message_chunk",
+        content: { type: "text", text },
+        messageId: `journal-${index}`,
+      });
+    }
+    return hasScenario("model")
+      ? { configOptions: configOptionsFor(sessions.get(sessionId) ?? { model: MODEL_DEFAULT }) }
+      : {};
+  }
 
   // Replay two canned updates before responding, like vibe-acp's history replay.
   await sendUpdate(ctx, sessionId, {
@@ -1054,7 +1274,9 @@ handleRequest(methods.agent.session.load, async (ctx) => {
     content: { type: "text", text: "Replayed answer." },
     messageId: "hist-2",
   });
-  return {};
+  return hasScenario("model")
+    ? { configOptions: configOptionsFor(sessions.get(sessionId) ?? { model: MODEL_DEFAULT }) }
+    : {};
 });
 
 handleRequest(methods.agent.session.list, (ctx) => {
@@ -1097,6 +1319,13 @@ handleRequest(methods.agent.session.prompt, async (ctx) => {
   }
   session.cancelled = false;
   const cwd = session.cwd;
+  const promptText = (ctx.params.prompt ?? [])
+    .filter((block) => block && block.type === "text")
+    .map((block) => block.text ?? "")
+    .join("\n");
+  (session.journal ??= []).push(promptText);
+  recordEvent("session_prompt", { sessionId, text: promptText });
+  persistState();
 
   switch (promptScenario) {
     case "stream":
@@ -1123,6 +1352,8 @@ handleRequest(methods.agent.session.prompt, async (ctx) => {
       return runUnknownUpdate(ctx, sessionId);
     case "conn-loss":
       return runConnLoss(ctx, sessionId);
+    case "bridge":
+      return runBridge(ctx, sessionId, session);
     case "multi-prompt":
       return runMultiPrompt(ctx, sessionId, session);
     default:

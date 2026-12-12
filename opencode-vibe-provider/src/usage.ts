@@ -247,6 +247,17 @@ export class UsageTracker {
     if (used !== undefined) this.turn.context = used;
   }
 
+  /** Non-destructive usage snapshot for a park hand-off (R15): same math as settle, no baseline advance. */
+  snapshot(reply?: PromptResult["usage"]): LanguageModelV3Usage {
+    const turn = this.turn;
+    const replyCounts = countsFromReply(reply);
+    if (turn?.cumulative === undefined) {
+      return replyCounts === undefined ? EMPTY_USAGE : usageOf(replyCounts);
+    }
+    const usage = lastCallUsage(turn.cumulative, turn.before, turn.context, this.baseline);
+    return withOutput(usage, replyCounts?.output) ?? EMPTY_USAGE;
+  }
+
   /**
    * Settles the turn: occupancy from the bracket (or lower bound), output
    * delta beside it, reply output filling only a missing total. Advances

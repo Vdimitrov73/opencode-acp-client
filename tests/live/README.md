@@ -17,12 +17,13 @@ node tests/live/live-verify.mjs --phase <1|2|3|4> [--vibe-acp <path>]
 
 ## What it exercises
 
-The harness composes the same modules in the same order as `src/app.ts`:
-`ProcessManager` (discovery, spawn, shutdown ladder), `AcpClient` (initialize,
-NDJSON transport, reverse-request router), `SessionManager` (new/load/list/
-close/prompt/cancel), `StateStore` (reducer) and `PermissionManager` (policy,
-answer path, cancel-all). It does not call `composeApp` because live
-verification also needs taps that the composition root keeps private:
+The harness composes the production modules directly, in the same order the
+facade (`src/vibe/index.ts`) wires them: `ProcessManager` (discovery, spawn,
+shutdown ladder), `AcpClient` (initialize, NDJSON transport, reverse-request
+router), `SessionManager` (new/load/list/close/prompt/cancel), `StateStore`
+(reducer) and `PermissionManager` (policy, answer path, cancel-all). It does
+not use the facade because live verification also needs taps the facade
+keeps private:
 
 - a wrapper around the fs and terminal handlers (records every reverse request,
   its path/cwd and its result);
@@ -33,7 +34,7 @@ verification also needs taps that the composition root keeps private:
 TypeScript sources are loaded through `tests/integration/helpers/ts-loader.mjs`
 (the same trick as `tests/integration/helpers/client-runner.mjs`), so no build
 step is required: `live-verify.mjs` registers the loader itself and then
-imports `src/app.ts`-level modules dynamically.
+imports the `src/` modules dynamically.
 
 ## Phases
 

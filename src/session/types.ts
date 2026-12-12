@@ -49,6 +49,14 @@ export type PromptBlock =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "image"; readonly data: string; readonly mimeType: string };
 
+/** One stdio MCP server declaration for session/new|load|fork (ACP shape). */
+export interface McpServerEntry {
+  readonly name: string;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly env: readonly { readonly name: string; readonly value: string }[];
+}
+
 export interface PromptResult {
   readonly stopReason: StopReason;
   readonly usage?: Usage;

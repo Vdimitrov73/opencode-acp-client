@@ -55,11 +55,46 @@ export interface SessionRow {
   readonly claimedTitle?: string;
   readonly inflight?: InflightRecord;
   readonly stale?: boolean;
+  /** Per-journal-entry mapping (Phase 3, R16): id from load replays, covers count. */
+  readonly journal?: readonly { readonly id?: string; readonly covers: number }[];
+  /** Assistant message ids from other providers already delivered (catch-up). */
+  readonly foreign?: readonly string[];
+  /** Background notification ids awaiting delivery (wakes, R15). */
+  readonly pendingWakes?: readonly string[];
+  /** Wake ids already delivered; a repeat is refused, never replayed. */
+  readonly committedWakes?: readonly string[];
+  /** Fork cut (delivered-message count) to apply at the next open (R16). */
+  readonly pendingForkCut?: number;
+  /** Revert cut (delivered-message count) to apply at the next turn (R16). */
+  readonly pendingRevertCut?: number;
 }
 
 export interface SessionStore {
   load(): SessionRow[] | Promise<SessionRow[]>;
-  save(rows: readonly SessionRow[]): void | Promise<void>;
+  /**
+   * Persists rows. `deletedSessionIDs` names rows this process removed
+   * since its last save: implementations merge against the current
+   * stored set (F3) so another process's rows survive this save, while
+   * tombstoned ids do not resurrect.
+   */
+  save(
+    rows: readonly SessionRow[],
+    deletedSessionIDs?: readonly string[],
+  ): void | Promise<void>;
+}
+
+/** Merge rule shared by both stores: incoming wins per id, tombstones drop. */
+function mergeRows(
+  current: readonly SessionRow[],
+  incoming: readonly SessionRow[],
+  deleted: ReadonlySet<string>,
+): SessionRow[] {
+  const byId = new Map<string, SessionRow>();
+  for (const row of current) {
+    if (!deleted.has(row.sessionID)) byId.set(row.sessionID, row);
+  }
+  for (const row of incoming) byId.set(row.sessionID, row);
+  return [...byId.values()].slice(0, MAX_SESSION_ROWS);
 }
 
 /** Volatile store for tests and store-less registries. */
@@ -70,8 +105,8 @@ export class MemorySessionStore implements SessionStore {
     return [...this.rows];
   }
 
-  save(rows: readonly SessionRow[]): void {
-    this.rows = rows.slice(0, MAX_SESSION_ROWS);
+  save(rows: readonly SessionRow[], deletedSessionIDs: readonly string[] = []): void {
+    this.rows = mergeRows(this.rows, rows, new Set(deletedSessionIDs));
   }
 }
 
@@ -111,10 +146,12 @@ export class FileSessionStore implements SessionStore {
     return parsed.filter(isRow).slice(0, MAX_SESSION_ROWS);
   }
 
-  save(rows: readonly SessionRow[]): void {
-    const bounded = rows.slice(0, MAX_SESSION_ROWS);
+  save(rows: readonly SessionRow[], deletedSessionIDs: readonly string[] = []): void {
+    // Re-read before writing so another process's rows survive (F3);
+    // tombstones (this process's deletions) still win over disk copies.
+    const merged = mergeRows(this.load(), rows, new Set(deletedSessionIDs));
     const tmp = join(this.path + ".tmp");
-    writeFileSync(tmp, JSON.stringify(bounded), "utf8");
+    writeFileSync(tmp, JSON.stringify(merged), "utf8");
     renameSync(tmp, this.path);
   }
 }

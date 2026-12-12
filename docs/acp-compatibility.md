@@ -254,10 +254,11 @@ instruction and the override hint. See the same transcript.
 ## 9. Consumers of this client
 
 The wire surface documented above is produced by `src/vibe/index.ts`, the
-Ink-free facade shared by the standalone CLI/TUI and by the OpenCode plugin
-(`opencode-plugin/`, tool `delegate_to_mistral_vibe`). Headless consumption
-changed no wire behavior: the same `initialize` handshake, the same reverse
-`fs/*` / `terminal/*` handlers, the same `session/request_permission` answers
-(`allow_once` or `cancelled`). The plugin adds no ACP methods, no capabilities
-and no `_meta` opt-ins; see `docs/opencode-plugin.md` and
-`docs/plugin-security.md`.
+facade shared by the standalone diagnostic CLI (`--check`) and by the
+OpenCode provider plugin (`opencode-vibe-provider/`, provider `vibe-agent`;
+the former `opencode-plugin/` delegate package was removed on 2026-12-12).
+Headless consumption changed no wire behavior: the same `initialize`
+handshake, the same reverse `fs/*` / `terminal/*` handlers, the same
+`session/request_permission` answers (`allow_once` or `cancelled`). The
+provider adds no ACP methods and no capabilities beyond the documented
+`_meta` thinking-level advert; see `docs/vibe-provider.md`.

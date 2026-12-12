@@ -66,6 +66,36 @@ describe("decodeImageData", () => {
   });
 });
 
+describe("FileSessionStore merge (F3)", () => {
+  const rowFor = (sessionID: string): SessionRow => ({
+    v: 1,
+    sessionID,
+    vibeSessionId: `vibe-${sessionID}`,
+    cwd: "/tmp/proj",
+    modelId: "fake-model-a",
+    thinking: null,
+    deliveredFingerprints: [],
+    deliveredImages: [],
+    messages: 0,
+  });
+
+  it("preserves another writer's rows and honours tombstones", () => {
+    const path = join(dir, "merge.json");
+    const a = new FileSessionStore(path);
+    const b = new FileSessionStore(path);
+    a.save([rowFor("ses-a")]);
+    b.save([rowFor("ses-b")]);
+    expect(new FileSessionStore(path).load().map((r) => r.sessionID).sort()).toEqual([
+      "ses-a",
+      "ses-b",
+    ]);
+    // Deleting ses-a from A must not resurrect it via B's later save.
+    a.save([], ["ses-a"]);
+    b.save([rowFor("ses-b")]);
+    expect(new FileSessionStore(path).load().map((r) => r.sessionID)).toEqual(["ses-b"]);
+  });
+});
+
 describe("FileSessionStore", () => {
   const row: SessionRow = {
     v: 1,

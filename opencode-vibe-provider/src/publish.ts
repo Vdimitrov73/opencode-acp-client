@@ -79,6 +79,9 @@ export function buildCatalog(
         ...(extras.outputLimits?.get(model.id) === undefined
           ? {}
           : { output: extras.outputLimits.get(model.id) }),
+        ...(model.confirmedThinking === undefined
+          ? {}
+          : { confirmedThinking: model.confirmedThinking }),
         ...(extras.thinkingFor === undefined
           ? {}
           : { thinkingDefault: extras.thinkingFor(model.id, model.thinking) }),
@@ -116,6 +119,8 @@ function modelInfo(input: {
   readonly output?: number;
   /** Resolved default: level name, null for none, undefined for strongest. */
   readonly thinkingDefault?: string | null;
+  /** Discovery-probed default level (F11); beats strongest. */
+  readonly confirmedThinking?: string;
 }): Model.Info {
   let defaults: Model.Info | null = null;
   try {
@@ -134,7 +139,10 @@ function modelInfo(input: {
       ? null
       : input.thinkingDefault !== undefined && input.thinking.includes(input.thinkingDefault)
         ? input.thinkingDefault
-        : strongestThinking(input.thinking);
+        : input.confirmedThinking !== undefined &&
+            input.thinking.includes(input.confirmedThinking)
+          ? input.confirmedThinking
+          : strongestThinking(input.thinking);
   return {
     ...base,
     name: input.name,

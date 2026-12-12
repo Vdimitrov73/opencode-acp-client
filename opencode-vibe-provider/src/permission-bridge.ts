@@ -1,7 +1,7 @@
 /**
  * ACP `session/request_permission` -> OpenCode `ctx.permission.assert` bridge
  * for provider-backed calls. Same locked rules as the delegate plugin's
- * bridge (opencode-plugin/src/permission-bridge.ts): `save: []` on every
+ * bridge (the former delegate plugin): `save: []` on every
  * assert, the answer is capped at the request's own one-time option by the
  * facade, and an unmapped kind is denied without asserting.
  *
@@ -31,23 +31,72 @@ export interface AssertInput {
 export interface BridgeContext {
   readonly sessionID: string;
   readonly agent?: string;
+  /** Session working directory for relative path normalization (F4). */
+  readonly cwd?: string;
+}
+
+/**
+ * Tool-name mapping (F4): the action OpenCode evaluates, and the raw
+ * input field carrying its resource. A known tool whose field is missing
+ * or non-string is refused (never downgraded to the prose title).
+ */
+const NAME_ACTIONS: Readonly<Record<string, { readonly action: string; readonly field: string; readonly path?: boolean }>> = {
+  write_file: { action: "edit", field: "filePath", path: true },
+  edit: { action: "edit", field: "filePath", path: true },
+  bash: { action: "shell", field: "command" },
+  git_bash: { action: "shell", field: "command" },
+  powershell: { action: "shell", field: "command" },
+  "process.start": { action: "shell", field: "command" },
+  grep: { action: "grep", field: "pattern" },
+  web_fetch: { action: "webfetch", field: "url" },
+  web_search: { action: "websearch", field: "query" },
+  read_file: { action: "read", field: "filePath", path: true },
+};
+
+function normalizePathResource(value: string, cwd: string | undefined): string {
+  const slashed = value.replace(/\\/g, "/");
+  if (cwd === undefined) return slashed;
+  const base = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+  const prefix = `${base}/`;
+  if (slashed === base) return ".";
+  if (slashed.startsWith(prefix)) return slashed.slice(prefix.length);
+  return slashed;
+}
+
+function fieldResource(request: PendingPermission, field: string): string | null {
+  const raw = request.toolCall.rawInput;
+  if (typeof raw !== "object" || raw === null) return null;
+  const value = (raw as Record<string, unknown>)[field];
+  return typeof value === "string" && value.length > 0 ? value : null;
 }
 
 const ALLOW: { readonly kind: "allow_once" } = { kind: "allow_once" };
 const DENY: { readonly kind: "deny" } = { kind: "deny" };
 
 /**
- * The mapping table: `read` -> read, `edit`/`write`/`delete`/`move` -> edit,
- * `execute` -> shell; every other kind returns `null` (deny without asking).
- * The resource is the request's own title (falling back to the tool name);
- * it is passed through as data, never parsed as an instruction.
+ * The mapping table (F4): known tool names map first (write_file/edit ->
+ * edit[filePath], bash family -> shell[command], grep/web_fetch/web_search/
+ * read_file likewise) with the resource extracted from the raw input
+ * field; a known tool missing its field is refused. Unknown names fall
+ * back to the kind table (read/edit family/execute) with the title as
+ * resource. Resources are data, never parsed as instructions.
  */
 export function mapPermissionRequest(
   request: PendingPermission,
+  cwd?: string,
 ): { readonly action: string; readonly resources: readonly [string] } | null {
+  const name = request.toolCall.name?.trim() ?? "";
+  const byName = NAME_ACTIONS[name];
+  if (byName !== undefined) {
+    const resource = fieldResource(request, byName.field);
+    if (resource === null) return null;
+    return {
+      action: byName.action,
+      resources: [byName.path === true ? normalizePathResource(resource, cwd) : resource],
+    };
+  }
   const kind = request.toolCall.kind.trim().toLowerCase();
   const title = request.toolCall.title.trim();
-  const name = request.toolCall.name?.trim() ?? "";
   const resource = title.length > 0 ? title : name;
   if (resource.length === 0) return null;
   switch (kind) {
@@ -71,7 +120,7 @@ export function createPermissionBridge(options: {
   readonly signal: AbortSignal;
 }): (request: PendingPermission) => Promise<{ kind: "allow_once" } | { kind: "deny" }> {
   return async (request) => {
-    const mapping = mapPermissionRequest(request);
+    const mapping = mapPermissionRequest(request, options.context.cwd);
     if (mapping === null) return DENY;
     if (options.signal.aborted) return DENY;
     try {

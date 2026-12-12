@@ -14,7 +14,6 @@ describe("config defaults", () => {
     expect(parseAppConfig({})).toEqual({
       exePath: "vibe-acp",
       extraArgs: [],
-      theme: "auto",
       permissionPolicy: "ask",
       logLevel: "info",
       startupTimeoutMs: 30_000,

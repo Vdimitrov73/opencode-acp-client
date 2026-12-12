@@ -2,7 +2,7 @@
  * Public surface of src/acp (components 3, 5, 6).
  *
  * Later tasks (session, permissions, cli) import from here; nothing in this
- * directory imports src/tui.
+ * directory imports src/cli.
  */
 
 export * from "./client.js";

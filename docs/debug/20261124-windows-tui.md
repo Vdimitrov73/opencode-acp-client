@@ -1,4 +1,8 @@
 # Debug report 20261124: Windows TUI symptoms (plan 20261124-win-tui-debug)
+> **Historical and obsolete (2026-12-12):** the standalone Ink TUI this report
+> debugged was removed (R19) together with its `tuiMode` renderer selection
+> and tests. Retained as a record of the Windows console/VT-capability
+> analysis; file and test references below no longer exist in the tree.
 
 Scope: UI/state layer only. ACP transport (`src/acp/client.ts` protocol
 handling, `src/process`) was inspected for a reproducible transport bug and

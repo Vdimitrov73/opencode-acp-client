@@ -14,7 +14,9 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import type { DiscoveredModel } from "./discovery.js";
 
-export const CATALOG_CACHE_VERSION = 1;
+// v2 (F11): thinking levels are no longer filter-probed; cached v1
+// catalogues may have dropped advertised levels and must re-probe.
+export const CATALOG_CACHE_VERSION = 2;
 export const CATALOG_TTL_MS = 6 * 60 * 60_000;
 const MAX_CACHE_BYTES = 1024 * 1024;
 

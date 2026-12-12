@@ -1,5 +1,5 @@
 /**
- * Integration tests for the CLI diagnostic and app composition (task T16).
+ * Integration tests for the CLI diagnostic and headless facade (task T16).
  *
  * All scenarios use the real ProcessManager and the fake ACP agent, so process
  * spawning, the NDJSON transport and the shutdown ladder are exercised end to
@@ -19,7 +19,7 @@
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { composeApp } from "../../src/app.js";
+import { createVibeAgent } from "../../src/vibe/index.js";
 import { defaultAppConfig } from "../../src/core/config.js";
 import { NULL_LOGGER } from "../../src/logging/index.js";
 import { runCheck } from "../../src/cli/check.js";
@@ -150,61 +150,57 @@ describe("CLI entry point", () => {
   });
 });
 
-describe("app composition (headless)", () => {
+describe("facade composition (headless)", () => {
   it("opens a session, streams a turn into the store and shuts down cleanly", async () => {
     const project = createProject();
     const logPath = join(project, ".requests.jsonl");
     const eventsPath = join(project, ".events.jsonl");
-    const app = composeApp({
+    const agent = await createVibeAgent({
       projectDir: project,
-      config: {
-        ...defaultAppConfig(),
-        startupTimeoutMs: STABLE_TIMEOUT_MS,
-        requestTimeoutMs: STABLE_TIMEOUT_MS,
-      },
       executablePath: process.execPath,
       args: [FAKE_AGENT, "--scenario", "stream"],
-      version: "0.0.0-test",
-      logger: NULL_LOGGER,
-      render: "none",
-      spawnEnv: {
+      env: {
         FAKE_AGENT_LOG: logPath,
         FAKE_AGENT_LOG_RESET: "1",
         FAKE_AGENT_EVENTS: eventsPath,
       },
+      logger: NULL_LOGGER,
+      clientInfo: { name: "opencode-acp-client", version: "0.0.0-test" },
+      config: {
+        startupTimeoutMs: STABLE_TIMEOUT_MS,
+        requestTimeoutMs: STABLE_TIMEOUT_MS,
+        permissionPolicy: defaultAppConfig().permissionPolicy,
+      },
     });
 
     try {
-      const runtime = await app.start();
-      try {
-        expect(runtime.client.protocolVersion).toBe(1);
-        expect(runtime.session.active?.cwd).toBe(realpathSync(project));
+      await agent.createSession();
+      expect(agent.client.protocolVersion).toBe(1);
+      expect(agent.session.active?.cwd).toBe(realpathSync(project));
 
-        const result = await runtime.submit("hello");
-        expect(result?.stopReason).toBe("end_turn");
+      const result = await agent.runTask("hello");
+      expect(result.stopReason).toBe("end_turn");
 
-        const state = runtime.store.getState();
-        const segments = state.conversation.finalized.flatMap((entry) => entry.segments);
-        const text = segments
-          .filter((segment) => segment.kind === "text")
-          .map((segment) => (segment.kind === "text" ? segment.text : ""))
-          .join("");
-        expect(text).toContain("Hello from the fake agent.");
-        expect(segments.some((segment) => segment.kind === "toolcall")).toBe(true);
-        expect(segments.some((segment) => segment.kind === "diff")).toBe(true);
-        expect(state.plan).toHaveLength(3);
+      const state = agent.store.getState();
+      const segments = state.conversation.finalized.flatMap((entry) => entry.segments);
+      const text = segments
+        .filter((segment) => segment.kind === "text")
+        .map((segment) => (segment.kind === "text" ? segment.text : ""))
+        .join("");
+      expect(text).toContain("Hello from the fake agent.");
+      expect(segments.some((segment) => segment.kind === "toolcall")).toBe(true);
+      expect(segments.some((segment) => segment.kind === "diff")).toBe(true);
+      expect(state.plan).toHaveLength(3);
 
-        expect(requestMethods(logPath)).toContain("session/new");
-        expect(requestMethods(logPath)).toContain("session/prompt");
-      } finally {
-        await app.stop("test-teardown");
-      }
-
-      expect(runtime.client.status).toBe("closed");
-      expect(runtime.pid).toBeGreaterThan(0);
-      expect(isAlive(runtime.pid)).toBe(false);
+      expect(requestMethods(logPath)).toContain("session/new");
+      expect(requestMethods(logPath)).toContain("session/prompt");
     } finally {
-      rmSync(project, { recursive: true, force: true });
+      await agent.dispose();
     }
+
+    expect(agent.client.status).toBe("closed");
+    expect(agent.pid).toBeGreaterThan(0);
+    expect(isAlive(agent.pid)).toBe(false);
+    rmSync(project, { recursive: true, force: true });
   });
 });

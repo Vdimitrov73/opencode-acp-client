@@ -605,23 +605,23 @@ Status vocabulary: Not Started / In Progress / Implemented / Verified / Deferred
 - Tests: unit elicitation.test.ts (mapping matrix incl. password/token-label, answerOf, fake-surface accept/abort/timeout/decline). Pass. No live form was rendered (automation discipline).
 - Outstanding: live dock rendering unverified; if a host build's form domain shape differs, surfaceOf returns undefined and elicitation stays off (fail-safe).
 
-### R15 Host-tools bridge - Status: Not Started (Deferred default-on per D4)
-- Notes: phased (a)-(d) in section 5 R15.
-- Files changed: - 
-- Tests: - 
-- Outstanding: live-verification checklist execution (manual, warned) before default-on.
+### R15 Host-tools bridge - Status: Verified with capability gating (Phase 3, uncommitted working tree at time of writing). Default remains OFF (D4).
+- Notes: Staged (a)-(d) all landed, off by default: (a) facade mcpServers plumbing (SessionManager new/load/fork, VibeAgent.createSession/fork). (b) bridge.ts + bridge.mjs (adapted MIT): per-generation unix-socket/named-pipe endpoint, random name, HMAC-SHA256 session token in env only (timingSafeEqual verify, wrong-token sockets destroyed pre-bind), tools/list hold-then-empty, parks as MCP results never JSON-RPC errors, stale-endpoint sweep (shape+30min age+probe, cap 200). Descriptor command from VIBE_AGENT_BRIDGE_BINARY or "node"; script copied to dist by scripts/copy-bridge.mjs in the build. Mandate exception (narrow, audited): node:net/listen allowed ONLY in bridge.ts/bridge.mjs (+ bridge unit test) in eslint.config.mjs bridgeRules and audit-mandate BRIDGE_FILES; AGENTS.md amended. (c) Parks: advertised = host function tools minus NATIVE_TOOL_NAMES minus invalid schemas, allowlist from file-only hostTools setting (absent/null/empty = off, Phase 3 default); todowrite/skill/question/subagent steers appended; question dropped only in auto mode when elicitation wired (auto unreachable from settings in Phase 3 - list-only, recorded). One park per turn; second/unadvertised/non-streaming calls refused isError; stream ends parked:true -> finishReason tool-calls; continuation detected by last tool message park id, replies bridge, resumes detached ACP turn on the new stream, steered user message follows in-call. permission.asked rejection via ctx.permission.reply when the host exposes it + park fail with policy-fix text (defensive parse; absent reply API degrades to Vibe's own MCP bound failing the park). (d) Wakes: inbox.enqueued synthetic -> pendingWakes (persisted), cancelled -> withdrawn, context hook intersects pending with request message ids and publishes options.wakes; language model reads providerOptions wakes; committed ids persisted and replays refused. Steer: delivery steer cancels live accepted turn (recorded pre-acceptance, fires on first acceptance), never while parked or for the turn's own message.
+- Files changed: opencode-vibe-provider/src/bridge.ts (new), bridge.mjs (new, adapted), scripts/copy-bridge.mjs (new), package.json (build copy step), sessions.ts (parks/continuation/wakes/steer/context), language-model.ts (toolSpecs/wakesOf/parked mapping), index.ts (bridge lifecycle, context hook, merged host-event loop), src/session/{manager,types}.ts + src/vibe/index.ts (mcpServers/fork plumbing), eslint.config.mjs, scripts/audit-mandate.mjs, AGENTS.md.
+- Tests: unit bridge.test.ts (endpoint bounds, wrong-token refusal, hello/call/reply wire, bind-failure disable), host-tools.test.ts (advertising filters, park->continue with native result, one-per-turn refusal, non-streaming refusal, steer cancel, wake intersect+replay refusal), PLUS fake-agent wire e2e (provider-fake-agent.test.ts): the fake agent spawns the real dist bridge.mjs, lists advertised tools, calls subagent mid-turn; stream parks with finishReason tool-calls; continuation resolves it and the reply text reaches the agent. Pass.
+- Outstanding: D4 live verification COMPLETED 2026-12-12 in an isolated live instance (docs/qa/phase3-d4-live-verification.md): all four checks PASS on runtime evidence; default still OFF pending the owner's default-on decision. Live-found fixes landed with it: billing readers now pass {sessionId} (whoami rejection), toolSpecs reads the AI SDK v3 tools ARRAY, sendAdvertisedTools no longer sends an empty list during session/new, revert event names corrected to session.revert.*, wake commit on session.inbox.delivered.
 
-### R16 Fork/rewind + catch-up - Status: Not Started (depends R11)
-- Notes: - 
-- Files changed: - 
-- Tests: - 
-- Outstanding: journal capture during replay (with R11).
+### R16 Fork/rewind + catch-up - Status: Verified (Phase 3, uncommitted working tree at time of writing)
+- Notes: Rows gained journal[]{id?,covers}, foreign[], pendingForkCut/pendingRevertCut (additive v1 fields). Journal appended per accepted prompt (seed covers all, incremental covers the delta); ids filled positionally from session/load replay user_message_chunk messageIds (captureReplay). Facade: SessionManager.fork (capability-gated session.fork, derived from raw capabilities since the pinned SDK lacks the unstable typing; literal method wire) and rewindTo (Vibe _rewind/to extension, restoreFiles:false always). Host events (session.forked, revert.staged) anchor via context-hook snapshots: cut = user messages before the boundary id, journal entry by positional covers. Fork: ensure ids (retire+load refresh replay), agent.fork at that journal id, best-effort parent close, trim fingerprints/images/journal/messages. Revert: rewindTo same edge + trim. Unmappable/failed branches set forkFallback -> next turn seeded restart with a visible stream notice (TurnConverter.announceNotice). Foreign catch-up: snapshot assistant ids with providerID != vibe-agent not yet recorded -> prompt slice after the last delivered user message rendered (renderPromptSlice) ahead of the new units, ids recorded on success. Post-compaction forks seed (journal ends at checkpoint, per PVLPM) via unplaced/divergence paths.
+- Files changed: src/core/capabilities.ts (session.fork feature), src/acp/client.ts (derive fork), src/session/manager.ts (fork/rewindTo), src/vibe/index.ts (facade passthroughs), opencode-vibe-provider/src/store.ts (row fields), sessions.ts (journal/capture/applyFork/applyRevert/catchUpText/ensureJournalIds), prompt.ts (renderPromptSlice), stream.ts (announceNotice), index.ts (branch event wiring).
+- Tests: unit fork-rewind.test.ts (fork trim+continue, rewind trim+redeliver, unmappable fallback seed, foreign catch-up without reseed), PLUS fake-agent wire e2e: journal-persisting fake (FAKE_AGENT_STATE_DIR) survives the retire+reopen refresh, session/fork fires with journal-0, continuation delivers only the trimmed tail. Pass. _rewind/to remains stub-level (fake has no rewind scenario).
+- Outstanding: _rewind/to wire scenario not added (stub proves registry logic; facade pass-through typechecked). Edge semantics simplified: boundary cut counts user messages before the boundary id for both fork and revert (PVLPM distinguishes through/before for assistant boundaries; ours approximates, falling back to seed when unmappable).
 
-### R17 Prestart spare - Status: Not Started (last)
-- Notes: - 
-- Files changed: - 
-- Tests: - 
-- Outstanding: re-evaluate necessity after R11 (cold-start cost measurement).
+### R17 Prestart spare - Status: Verified (Phase 3, uncommitted working tree at time of writing)
+- Notes: Simplified warm/adopt/displace: warmSpare spawns one facade agent for a directory with holder-indirection callbacks (events/permissions dropped pre-adoption); openEntry adopts on normalised same-cwd (win32 case-insensitive), rewires the holder to the entry, and warms the next spare behind adoption; fresh spawns followSpare (mismatched spare disposed, then warm for the spawn cwd; failed warms retry at next spawn, never loop). Same idle clock as sessions (idleTimeoutMinutes); disposeAll awaits any in-flight warm then disposes the spare (leak found+fixed via integration orphan check). Index warms once after successful discovery for the server cwd. deps.prestart:false disables (tests). Spare handshake is the facade createVibeAgent initialize; a spare whose handshake failed never exists (creation rejects, caught).
+- Files changed: opencode-vibe-provider/src/sessions.ts (spare lifecycle + adoption in openEntry), index.ts (post-discovery warm).
+- Tests: unit fork-rewind.test.ts spare adoption (warm -> adopt -> replacement warming, single prompt); integration orphan check after disposeAll. Pass.
+- Outstanding: spare callbacks are dropped pre-adoption (titles/usage of a spare replays nothing - it has no session yet, matching PVLPM); cold-start benefit unmeasured live.
 
 ### R18 Diagnostics/cost - Status: Verified with one deferral (Phase 1, uncommitted working tree at time of writing)
 - Notes: Notifier (notify.ts) dedupes by level+message (bounded 256), writes stderr first then a bounded log file opencode-vibe-provider.log in the host log dir (1 MiB rotate to single .1 backup, 2 MiB ceiling drop with one note, disabled-after-failure with one note), and feeds an RPC sink. RPC (rpc.ts): rpc.opencode-vibe-provider with pending (bounded 50 replay), cost(sessionID), notice/cost events; registration failure costs the channel only. Cost (cost.ts): usage_update.cost wins, else reconstruction at host mistral prices read in the transform (editor.get("mistral"), first cost entry, exact ids only); advance() meter-reset semantics; -vibe-free reports 0; spend carried in registry memory + retired tombstones (durable persistence is Phase 2 R11). DEFERRED: the TUI cost footer surface (no provider TUI entry exists; cost is available via RPC cost/pending for a future slot consumer) and spend reconstruction when the host exposes no mistral record (reports nothing, as designed).
@@ -723,6 +723,119 @@ carry messages count but NOT per-entry journal covers; R16 must add covers
 last, after R15/R16 fencing is stable. (5) Settings already reserve
 `hostTools` (file-only) - R15 consumes it.
 
+**Phase 3 completion record (2026-12-11):** R15 Verified with capability gating
+(OFF by default, D4 stands), R16 Verified, R17 Verified. Gates: root
+build/typecheck/lint/audit clean (audit scans 155 files incl. the two bridge
+files under the scoped local-IPC exception); root unit 333 + integration 49;
+provider 142 tests (incl. fake-agent bridge park/continue and fork wire e2e, real-server loading); delegate 365.
+Recorded deviations/simplifications: fork/revert boundary cut counts user
+messages before the boundary for both ops (PVLPM distinguishes through/before
+for assistant boundaries; unmappable falls back to seed); continuation-request
+steered messages deliver as an in-call follow-up prompt (usage from the final
+dispatch); permission.asked rejection is defensive (absent reply API degrades
+to Vibe's MCP bound); settings hostTools is list-only in Phase 3 ("auto" mode
+exists in code but is unreachable from config until D4 flips - deliberately).
+Fake-agent wire e2e covers park->continue and fork. D4 live
+verification completed 2026-12-12 in an isolated interactive instance
+(docs/qa/phase3-d4-live-verification.md): park/continuation PASS,
+wake exactly-once PASS, inbox/message-id PASS by direct same-run
+comparison (committed wake id == DB carrying message id
+msg_267b1e61400103X6LaPXz25gpi), permission-ask PASS (~24ms park
+rejection, no 60s hang). Live bugs found+fixed: whoami sessionId,
+toolSpecs array shape, empty-tools-at-hello, revert event names.
+Recorded open finding at the time: published strongest thinking default
+'max' unconfirmable on deepseek-4.1 (Vibe effective 'high') - FIXED
+same day by a discovery confirmability probe (fresh session per model;
+clamped levels unpublished; confirmed level is the default) and
+live-reverified with no variant pin (turn completes, cache shows
+deepseek confirmedThinking=high, max excluded). Probe cost: +1 spawn
+per model per uncached discovery. Default-on remains the owner's
+call (D4).
+
+**Phase 3 sign-off (2026-12-12):** R15 Verified (bridge auth/park/continue,
+permission-ask rejection, wakes with direct ID comparison - all live-proven;
+OFF by default per D4), R16 Verified (fork wire-proven, rewind stub-proven,
+catch-up unit-proven), R17 Verified (adoption + cleanup, orphan checks).
+Thinking-clamp fix live-reverified; all-levels probing evaluated and rejected
+(D7) with the intermediate-level limitation recorded. Final gates: root
+333+49, provider 142, delegate 365, lint/typecheck/audit clean. No remaining
+Phase 3 criteria open; post-roadmap candidates stand as listed in section 9. Working tree uncommitted at time of writing.
+
+**Post-roadmap state:** R1-R18 are now all implemented at their recorded
+statuses (R18's TUI cost footer remains the one deferred surface; R15 default
+remains OFF). There is no Phase 4 in this roadmap. Further work candidates,
+in rough order: live-verify D4 points then reconsider R15 default;
+fake-agent fork/rewind wire scenarios; ctx.storage migration of the session
+store; R18 TUI cost footer.
+
+**F9 model-selection confirmation (2026-12-12, resolved):** live sessions
+failed switching to deepseek-4.1 with a stale model snapshot
+(value 'mistral-large-4') - vibe-acp's model snapshot can lag one
+write on later switches in a session. Core manager now re-issues the
+identical model write once and requires confirmation (fail-closed
+preserved; thinking unchanged); fake stale/never-switch scenarios +
+root/provider regression tests; live-reverified both switch
+directions in one long-lived isolated session. See the F9 section of
+docs/qa/final-qa-report.md. **Correction (same day, F10):** the lag
+explanation was wrong - the proven cause is a named Vibe agent pinning
+`active_model` (project `.vibe/config.toml` `default_agent`), which
+overrides every model snapshot in the session. Provider, discovery and
+delegate now reset a pinned `agent` selection to `default` (confirmed
+write) before model selection; the core re-issue is retained as
+defense-in-depth. Fake `agent-pinned` wire scenario + unit/wire/order
+tests; live-verified on Windows (Bun + vibe-acp.exe, pinned-agent
+project cwd, DeepSeek and Mistral turns complete). A running server
+must restart to load the fix. **F11 (same day):** thinking snapshots
+proved stale-by-construction (writes persist per-model; snapshot always
+shows the catalog default), so thought_level confirmation is now
+write-ack plus advertised-choice validation and discovery publishes all
+advertised levels, probing only the default (D8 revised; cache v2);
+live-verified on Windows with xhigh/low selections. See the F11 section
+of docs/qa/final-qa-report.md.
+
+**Removal (2026-12-12, R19):** the standalone Ink TUI (`src/tui/`,
+`src/cli/app-root.tsx`, `src/app.ts`, config `tuiMode`), the entire
+`opencode-plugin/` delegate package (`delegate_to_mistral_vibe` tool, RPC,
+Live Activity panel, its tests/scripts/docs), and the facade activity layer
+(`src/vibe/activity.ts`, `onActivity`/`invocationId`) were removed.
+Retained: shared ACP core + `createVibeAgent` facade, diagnostic CLI
+(`--check`/`--help`/`--version`; interactive invocation is now a usage
+error), `opencode-vibe-provider` including the R15 host-tools bridge, and
+the security mandates. Root tests were re-pointed from `composeApp` to the
+facade; the provider's real-server loading helper moved from the deleted
+package into `opencode-vibe-provider/tests/helpers/`. Historical QA
+evidence under `docs/qa/` is preserved unchanged. Decision D9.
+
+**Final QA audit (2026-12-12, docs/qa/final-qa-report.md):** independent
+re-verification found no Critical issues and two High interaction defects
+the phase suites did not cover: (F1) prestart-spare adoption silently
+disables elicitation (spare created without the handler; capability
+negotiated at initialize) - R14 is off on the default path until fixed;
+(F2) idle retirement has no in-flight guard, so a turn longer than the
+remaining idle window (15 min default) can be disposed mid-turn. Also
+recorded: multi-process store/sweep clobbering (F3), ephemeral-path
+billing-gate absence (F7), root pack lacking a `files` whitelist
+(F6). Release assessment in the QA report: conditional GO, fix F1/F2
+first. These findings supersede the R14/R17 "Verified" shorthand where
+they intersect (R14 capability gating is correct; the spare path
+bypasses it).
+
+**Remediation (2026-12-12, same day):** F1 fixed (spare created with
+holder-dispatched elicitation; adoption rewires it - regression test
+proves capability + answer on the adopted child). F2 fixed
+(turn-in-flight guard + timer cleared at dispatch; long-turn test).
+F6 fixed (root `files` whitelist; 271-file tarball, install-from-
+tarball verified). F3 merge-on-save with tombstones + disk-aware
+sweep; F4 name/field permission mapping in both bridges (`rawInput`
+plumbed through the core summary); F5 fake `_rewind/to` wire e2e;
+F7 ephemeral billing gate (shared helpers); F8 park-abandonment
+tests. Final gates: root 333+49, provider 153, delegate 365 (+2
+skipped; loading-activity green on isolated re-run), lint/audit
+clean. Revised assessment in docs/qa/final-qa-report.md: GO on
+Linux/WSL; remaining limitations are the documented D7 intermediate-
+thinking assumption, stub-level rewind live proof, multi-process
+race window, and unhosted Windows/macOS paths.
+
 Per-item "Verified" additionally requires: tracking entry (section 8) completed in the
 implementing commit; no live model prompt sent by automation at any point.
 
@@ -740,10 +853,18 @@ implementing commit; no live model prompt sent by automation at any point.
  dependency: the surface is the host's own `ctx.session.form` domain
  (in-process, so same-host proof is inherent). Capability advertised only
  when that domain exists; absent domain = feature off, provider unaffected.
-- **D4 - Host-tools default (OPEN, default: OFF).** Flip to on only after live
- verification of: context-hook wakes published, inbox-id == carrying message-id,
- `permission.asked` payload incl. `source.id`, continuation last-tool-message
- shape (the four PVLPM ARCH section 6 unverified points).
+- **D4 - Host-tools default (VERIFIED 2026-12-12; DECISION: keep OFF by default).** All four live points pass in an isolated instance (docs/qa/phase3-d4-live-verification.md). Users enable individual tools explicitly via the file-only `hostTools` allowlist in vibe-agent.json; flipping the shipped default remains a product decision, not a verification gap.
+- **D7 - Thinking-level verification scope (DECIDED Phase 3 closeout).** Only the strongest advertised level per model is probe-verified at discovery (fresh session per model; clamped levels unpublished). Verifying EVERY level was evaluated and rejected: up to ~30 extra spawns per uncached discovery and repeated writes to Vibe's shared user config (model/thinking defaults) as side effects, for a failure mode not observed (only strongest-level clamps seen live: max->high). Remaining limitation: intermediate levels (e.g. xhigh on deepseek-4.1) are assumed confirmable; an explicit selection of a clamped level still fails closed at turn time. Revisit only on observed intermediate clamps.
+- **D8 - Thinking confirmation stays fail-closed (DECIDED Phase 3 closeout; REVISED by F11, 2026-12-12).** The facade confirm (Phase 0 R3) is preserved: an explicitly selected level that Vibe does not confirm refuses the turn before any prompt. Probing only improves the PUBLISHED default; it never silently downgrades an explicit user selection. **F11 revision:** live Windows probes proved the thought_level snapshot is stale by construction - thinking writes persist per-model to shared config (the value generation runs at) while the snapshot always shows the model's catalog default, so snapshot-equality confirmation measured a display artifact, not a clamp, and made every non-default variant unusable (`xhigh` on deepseek-4.1). Confirmation for `thought_level` is now the write acknowledgement plus advertised-choice validation (a missing option or a rejected write still fails closed); model and other options keep exact snapshot equality. Discovery publishes all advertised levels unfiltered and probes only the default level; catalogue cache bumped to v2. D7's revisit trigger (an observed intermediate-level failure) is what fired this revision.
+- **D9 - Remove Ink TUI and delegate plugin (DECIDED 2026-12-12).** The
+  project is now exactly three things: shared ACP core/facade, headless
+  diagnostic CLI, and `opencode-vibe-provider`. The delegate tool's only
+  consumers were the TUI shell and the OpenCode tool; the provider never
+  depended on either (its host-tools bridge is independent). The facade
+  activity stream existed solely for the delegate panel/TUI and was
+  removed with them (`onActivity`/`invocationId` gone); provider RPC/log
+  surfaces use their own paths and are unaffected. Reintroducing a
+  terminal UI or a delegate tool requires a new explicit decision.
 - **D5 - ACP SDK version (OPEN).** Root pins `^2.9.1`; PVLPM uses `^2.12.0`.
  Upgrade only if R14/R16 need newer surface; separate PR with compat-doc update.
 - **D6 - Windows containment honesty.** Ours = `taskkill /T` default (no

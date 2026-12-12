@@ -1,10 +1,12 @@
 # opencode-acp-client
 
-A standalone terminal client for the official Mistral Vibe harness (`vibe-acp`),
-speaking ACP v1 over stdio.
+A headless diagnostic CLI and shared ACP facade for the official Mistral Vibe
+harness (`vibe-acp`), speaking ACP v1 over stdio. Interactive use lives in
+the `opencode-vibe-provider` OpenCode plugin (see below); the standalone
+binary provides the non-billable `--check` handshake diagnostic.
 
-It is a **pure ACP client**: an Ink/React TUI plus the client-side protocol
-plumbing the agent asks for. It has
+It is a **pure ACP client**: the client-side protocol plumbing the agent
+asks for, with no UI of its own. It has
 
 - **no agent loop** and no tool implementations of its own;
 - **no direct Mistral API calls** (no `@mistralai/*`, no API host, no API key);
@@ -18,13 +20,14 @@ harness from third-party IDE clients over ACP
 (https://docs.mistral.ai/vibe/code/use-vibe-in-other-ides); this project relies
 only on that documented interface.
 
-The same ACP core also runs headlessly inside OpenCode as the plugin tool
-`delegate_to_mistral_vibe` (see "OpenCode plugin" below).
+The same ACP core runs inside OpenCode as the `vibe-agent` provider
+(`opencode-vibe-provider/`, see below).
 
 Status: version 0.1.0, ACP v1 only. `--check` has been verified against
-`vibe-acp` 3.1.2 on Linux (see `docs/research/vibe-check-output.md`). A live
-interactive session that sends a model prompt has **not** been run (it requires
-explicit user authorization and is billable).
+`vibe-acp` 3.1.2 on Linux (see `docs/research/vibe-check-output.md`). Live
+provider turns (including model switching and thinking-variant selection)
+were verified on Windows and WSL in December 2026; evidence in
+`docs/qa/final-qa-report.md`.
 
 ## Requirements
 
@@ -48,12 +51,11 @@ npm run build
 node dist/cli/main.js --check
 ```
 
-Run the app from the repository:
+Run the diagnostic from the repository:
 
 ```sh
-node dist/cli/main.js /path/to/project
-# or: npm run dev -- /path/to/project   (build + run)
-# or: node bin/opencode-acp-client.js /path/to/project
+node dist/cli/main.js --check
+# or: node bin/opencode-acp-client.js --check
 ```
 
 Local link (after `npm run build`):
@@ -87,7 +89,6 @@ cd /path/to/opencode-acp-client
 npm install
 npm run build
 node dist/cli/main.js --check        # non-billable ACP handshake
-node dist/cli/main.js /path/to/project
 ```
 
 `--check` output on a working install looks like:
@@ -131,81 +132,50 @@ Executable precedence: `--vibe-acp` > `OPENCODE_ACP_CLIENT_VIBE_ACP` > config
 
 Exit codes: `0` success / diagnostic ok; `1` runtime or diagnostic failure
 (`--check` reports a missing harness as 1); `2` usage or configuration error;
-`3` harness not installed when starting the TUI, or build output missing in the
-`bin/` launcher.
+`3` build output missing in the `bin/` launcher.
 
-Interactive keys:
-
-| Key | Action |
-| --- | --- |
-| Enter | Insert a newline (never sends) |
-| Ctrl+Enter | Send, where the terminal reports it distinctly (Kitty protocol, e.g. kitty/WezTerm/Ghostty, `TERM=...-kitty`) |
-| Ctrl+S | Send on every platform; the documented send key on Windows |
-| Esc | Cancel the running turn (or clear the draft when idle) |
-| Ctrl+C | Clear the draft |
-| Ctrl+Q or `/quit` | Quit |
-| Up/Down | Prompt history |
-
-A legacy Windows console (conhost) folds Ctrl+Enter into a bare Enter, so on
-Windows the send key is Ctrl+S; Windows Terminal is recommended and is detected
-as ANSI-capable. When the console cannot process ANSI redraws, the app starts
-the plain line renderer instead of Ink (force either mode with `tuiMode` in
-`config.json`: `auto` (default), `ink` or `plain`).
-
-When stdout/stdin are not a TTY (pipes, CI) or the console has no ANSI
-support, the app prints one status line per state change instead of rendering
-Ink. See `docs/troubleshooting.md`.
+There is no interactive mode: invoking the binary without `--check` is a
+usage error (exit 2). The standalone Ink TUI and the
+`delegate_to_mistral_vibe` OpenCode plugin were removed on 2026-12-12;
+interactive Vibe sessions are the `opencode-vibe-provider` plugin's job.
+See `docs/troubleshooting.md` for the Windows/WSL module-link note.
 
 ## How it works
 
 The CLI resolves the project directory, spawns `vibe-acp` with an argument array
 and a filtered environment, and exchanges ACP v1 JSON-RPC over the child's
-stdio. A pure reducer turns `session/update` notifications into an immutable
-view model; Ink renders that model. Agent-initiated work (`fs/*`, `terminal/*`,
-`session/request_permission`) is served by the client inside a project-root
-jail, with interactive approval by default. Full design:
+stdio. The shared facade (`src/vibe/`, exported as `opencode-acp-client/vibe`)
+owns process/session/permission management for both the diagnostic and the
+provider plugin. Agent-initiated work (`fs/*`, `terminal/*`,
+`session/request_permission`) is served inside a project-root jail when the
+consumer enables those handlers; the provider keeps Vibe's native tools and
+routes permissions through OpenCode. Full design:
 [docs/architecture.md](docs/architecture.md).
 
-## OpenCode plugin (delegate_to_mistral_vibe)
+## OpenCode provider (vibe-agent)
 
-The ACP core (`src/vibe/`, exported as `opencode-acp-client/vibe`) has two
-consumers: (A) the standalone CLI/TUI documented above, and (B)
-`opencode-plugin/`, an OpenCode v2 server plugin that registers one tool,
-`delegate_to_mistral_vibe`. A tool call spawns `vibe-acp` for the calling
-session's workspace, surfaces every Vibe permission through OpenCode's native
-prompt (one-time approval only) and returns a structured report whose status
-comes from the ACP prompt result, never from a process exit code.
-
-A second plugin package, `opencode-vibe-provider/`, goes further: it
-registers Vibe as a native OpenCode provider (`vibe-agent`) so every model
-alias `vibe-acp` advertises is selectable like any other OpenCode model
-(`vibe-agent/<alias>`, thinking levels as variants) with no delegation
-prompt needed. Discovery and calls follow the same permission bridge rules.
+`opencode-vibe-provider/` registers Vibe as a native OpenCode provider
+(`vibe-agent`) so every model alias `vibe-acp` advertises is selectable like
+any other OpenCode model (`vibe-agent/<alias>`, thinking levels as variants)
+with no delegation prompt needed. It keeps persistent per-session Vibe
+sessions with incremental delivery, recovery, and an optional host-tools
+bridge (off by default) that exposes OpenCode tools to Vibe over a local
+IPC socket. Discovery and calls follow the permission bridge rules.
 Details and limits: [docs/vibe-provider.md](docs/vibe-provider.md).
-
-While a delegation runs, a **Vibe Live Activity** panel can show its progress in
-the OpenCode TUI: lifecycle status, current activity, plan, live assistant text,
-tools and capped diffs, informational permissions, usage and the final summary.
-It opens once per matching session by default (`options.autoOpen: false`
-disables that) and toggles with `/vibe-activity` or `ctrl+shift+v`
-(`options.keybind` overrides the key). The panel is read-only: it never spawns
-Vibe, never approves anything, and closing it never cancels the delegation.
-Details: [docs/vibe-live-activity.md](docs/vibe-live-activity.md).
 
 Supported: **any OpenCode v2 with the V2 plugin API (`@opencode/plugin@^2.0.0`)**.
 The V1 plugin API and any v3+ runtime are out of scope. Both of the user's
 connections are targets: the Windows host and the Debian WSL instance.
-Installing it is a user action - build
-both packages, back up `~/.config/opencode/opencode.json`, add one `plugins`
-entry, verify headlessly, restart - and no task in this repository writes your
-OpenCode config.
+Installing it is a user action - build the provider package, back up
+`~/.config/opencode/opencode.json`, add one `plugins` entry, verify
+headlessly, restart. The former `opencode-plugin/` delegate package
+(`delegate_to_mistral_vibe` tool plus Live Activity panel) was removed on
+2026-12-12; delete its `plugins` entry if still present. No task in this
+repository writes your OpenCode config.
 
-Vibe's own builtin tools are not sandboxed by this client or by the plugin: in
-Vibe local mode they run inside the Vibe process, not through the ACP handlers
-(F2, see [SECURITY.md](SECURITY.md)). Install steps, usage, result schema,
-troubleshooting and the warned manual live test:
-[docs/opencode-plugin.md](docs/opencode-plugin.md). Trust boundary:
-[docs/plugin-security.md](docs/plugin-security.md).
+Vibe's own builtin tools are not sandboxed by this client or by the provider:
+in Vibe local mode they run inside the Vibe process, not through the ACP
+handlers (F2, see [SECURITY.md](SECURITY.md)).
 
 ## Testing
 
@@ -213,6 +183,9 @@ troubleshooting and the warned manual live test:
 npm run unit          # headless unit tests
 npm run integration   # full flows against tests/fake-agent
 npm test              # both, sequentially
+
+cd opencode-vibe-provider && npm test   # provider unit, fake-agent and
+                                        # real-server loading suites
 ```
 
 Fake-agent-first rule: every development step and every regression test runs
@@ -265,15 +238,11 @@ logs under `~/.vibe/logs`.
 
 - Protocol v1 only. A v2 answer closes the connection with an explicit error.
 - No authentication UI: authenticate with the official Vibe CLI.
-- No session resume/fork/delete/config-option UI in the CLI/TUI (the OpenCode
-  plugin accepts an optional per-call `model` alias instead); `session/load`
-  and `session/list` are used only when the agent advertises them.
-- Live model prompts through the plugin: one read-only delegation has run
-  (2026-12-11, completed `end_turn`); multi-turn standalone sessions, write
-  delegations and per-call `model` selection have not run live. The fake
-  agent covers protocol behavior.
-- Windows and macOS behavior is implemented and unit-tested but was not
-  exercised on those hosts during development.
+- The standalone CLI is diagnostic-only (`--check` handshake; no session
+  UI). Persistent sessions, resume/fork/rewind and model/thinking selection
+  are provider-plugin features built on the same facade.
+- Windows (native) and WSL/Linux provider operation were live-verified in
+  December 2026 (see `docs/qa/`); macOS paths are unit-tested only.
 - Global bin installation requires `npm run build` first; the bin is a compiled
   `dist/cli/main.js`, not the TypeScript source.
 

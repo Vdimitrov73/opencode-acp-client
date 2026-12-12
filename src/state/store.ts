@@ -4,7 +4,7 @@
  *
  * The store owns the current immutable `ViewState`, a monotonic id sequence and
  * a deterministic clock injection. It performs no I/O: the ACP client and
- * session manager push updates in, the TUI subscribes.
+ * session manager push updates in, consumers subscribe.
  */
 
 import type {

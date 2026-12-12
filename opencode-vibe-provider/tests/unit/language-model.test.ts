@@ -7,7 +7,9 @@ import {
   VibeLanguageModel,
   CWD_HEADER,
   toFinishReason,
+  toolSpecs,
 } from "../../src/language-model.js";
+import { accountReaders } from "../../src/billing.js";
 import { createSemaphore } from "../../src/semaphore.js";
 import { makeStubCreateAgent } from "../helpers/stub-agent.js";
 
@@ -142,7 +144,9 @@ describe("VibeLanguageModel", () => {
       permission: { permission: { assert } },
     });
     await model.doGenerate(
-      callOptions({ headers: { "x-opencode-session-id": "ses-1" } }),
+      callOptions({
+        headers: { "x-opencode-session-id": "ses-1", [CWD_HEADER]: "/tmp/opencode-lm-cwd" },
+      }),
     );
 
     const handler = stub.calls.options[0]?.permissionHandler;
@@ -152,14 +156,20 @@ describe("VibeLanguageModel", () => {
       id: "req-1",
       sessionId: "sess-stub",
       dangerous: false,
-      toolCall: { toolCallId: "tc-1", title: "Read a.txt", kind: "read", name: "read_file" },
+      toolCall: {
+        toolCallId: "tc-1",
+        title: "Read a.txt",
+        kind: "read",
+        name: "read_file",
+        rawInput: { filePath: "/tmp/opencode-lm-cwd/a.txt" },
+      },
     } as never;
     await expect(handler(readRequest)).resolves.toEqual({ kind: "allow_once" });
     expect(assert).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionID: "ses-1",
         action: "read",
-        resources: ["Read a.txt"],
+        resources: ["a.txt"],
         save: [],
       }),
     );
@@ -229,6 +239,48 @@ describe("streamed parts (R6)", () => {
     expect(types).toContain("tool-call");
     expect(types).toContain("tool-result");
     expect(types.at(-1)).toBe("finish");
+  });
+});
+
+describe("ephemeral billing gate (F7)", () => {
+  it("refuses a spent allowance before dispatch when PAYG is not enabled", async () => {
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      account: {
+        status: "ready",
+        plan: { kind: "chat", title: "Pro" },
+        budget: { usagePercentage: 100, resetAt: "2099-01-01T00:00:00Z", paygEnabled: true },
+      },
+    });
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore: createSemaphore(1),
+      createAgent: stub.createAgent,
+      ...accountReaders(),
+      allowPayg: false,
+    });
+    await expect(
+      model.doGenerate(callOptions({ headers: { [CWD_HEADER]: "/tmp/opencode-lm-cwd" } })),
+    ).rejects.toThrow(/allowance is fully spent/);
+    expect(stub.calls.prompts).toEqual([]);
+  });
+});
+
+describe("toolSpecs", () => {
+  it("reads AI SDK v3 array-form function tools by their own names", () => {
+    expect(
+      toolSpecs([
+        {
+          type: "function",
+          name: "subagent",
+          description: "spawn",
+          inputSchema: { type: "object" },
+        } as never,
+        { type: "provider", name: "web_search" } as never,
+      ]),
+    ).toEqual([
+      { name: "subagent", description: "spawn", inputSchema: { type: "object" } },
+    ]);
+    expect(toolSpecs(undefined)).toEqual([]);
   });
 });
 

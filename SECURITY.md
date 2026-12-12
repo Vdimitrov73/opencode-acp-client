@@ -200,106 +200,42 @@ security advisory on the hosting platform) with:
 
 Never include API keys, tokens or the contents of `~/.vibe`.
 
-## OpenCode plugin (delegate_to_mistral_vibe)
+## OpenCode provider plugin (vibe-agent)
 
-`opencode-plugin/` exposes the same ACP core to OpenCode as the tool
-`delegate_to_mistral_vibe`. It adds no agent loop, no model routing, no network
-server, no shell-string execution and no credential access. The full statement,
-with source citations, is `docs/plugin-security.md`; operator documentation is
-`docs/opencode-plugin.md`.
+> **Removal note (2026-12-12):** the former delegate plugin
+> (`opencode-plugin/`, tool `delegate_to_mistral_vibe`) and its Vibe Live
+> Activity panel were removed. The guarantees below are the ones that carry
+> over to the provider plugin, which exposes the same ACP core as a native
+> OpenCode provider. It adds no agent loop, no model routing, no network
+> server (sole exception: the host-tools bridge's local IPC endpoint under
+> the temp directory, no TCP), no shell-string execution and no credential
+> access. Operator documentation: `docs/vibe-provider.md`.
 
-- F2 is unchanged and extended, never weakened: Vibe 3.1.2 local mode runs its
-  own builtin tools (`file_system.read_file`, `file_system.edit`,
-  `file_system.bash`, ...) inside the Vibe process under the OS permissions of
-  the user. The ACP `fs/*` and `terminal/*` handlers are not invoked for them,
-  and neither the path jail nor the plugin's session-workspace containment
-  sandboxes them. The control point is Vibe's own permission system, surfaced
-  through the plugin's bridge.
+- F2 is unchanged and never weakened: Vibe local mode runs its own builtin
+  tools (`file_system.read_file`, `file_system.edit`, `file_system.bash`,
+  ...) inside the Vibe process under the OS permissions of the user. The ACP
+  `fs/*` and `terminal/*` handlers are not invoked for them, and neither the
+  path jail nor any session-workspace containment sandboxes them. The
+  control point is Vibe's own permission system, surfaced through the
+  provider's bridge. Never describe a session as sandboxed.
 - Permission bridge: every Vibe `session/request_permission` reaches the
-  OpenCode user through the native permission prompt. The answer is capped at
-  the request's own one-time (`allow_once`-class) option, never `allow_always`,
-  session, permanent or path-scoped; `save: []` is sent on every assert so
-  nothing is persisted; an ACP tool kind the mapping does not know is denied
-  without prompting; deny, abort, timeout (300000 ms, unref'd), a missing
-  one-time option or a broken assert answer `cancelled`, which Vibe reads as
-  deny. There is no auto-approval mode.
-- Workspace boundary: the cwd is the OpenCode session's
-  `location.directory`, validated, `realpath`-resolved and containment-checked.
-  An optional `cwd` must stay inside it, and a symlink that escapes is
-  rejected. The plugin-instance directory is never used, and any failure fails
-  the call closed.
+  OpenCode user through the native permission prompt. The answer is capped
+  at the request's own one-time (`allow_once`-class) option, never
+  `allow_always`, session, permanent or path-scoped; `save: []` is sent on
+  every assert so nothing is persisted; an ACP tool kind the mapping does
+  not know is denied without prompting; deny, abort or timeout answers
+  `cancelled`, which Vibe reads as deny. There is no auto-approval mode.
 - Child environment: the `buildChildEnv` allowlist only, plus explicit
   overrides. No credential-shaped variables and no `MISTRAL_API_KEY`; the
-  plugin never opens `~/.vibe`, `~/.vibe/.env`, a keyring or an OS secret store.
-- Untrusted output: Vibe-authored text is sanitised, capped and returned as
-  data. It is never executed, never parsed as instructions and never used as a
-  status source; status comes from the ACP prompt result, the abort signal and
-  the execution timer, never from a process exit code. Verified file changes
-  are kept apart from Vibe's unbacked claims.
-- Lifecycle: one `vibe-acp` per invocation, disposed in a `finally`. The plugin
-  registers a single exit-only reap guard (`installReapOnlyGuard`), no signal
-  handlers, and never mutates the host's `process.exitCode`.
-- Concurrency defaults to 1; each additional slot is another harness process.
-- Approval decisions and Vibe's own allow/deny configuration remain the user's
-  responsibility, exactly as stated in the sections above. The plugin does not
-  sandbox the agent, does not store credentials and does not bypass approvals.
-
-## Vibe Live Activity panel (opencode-acp-client.vibe-activity)
-
-The plugin's TUI entry renders a live, read-only view of a running delegation in
-OpenCode's `session.panel`. It adds a display surface, not authority:
-`/vibe-activity` (default bind `ctrl+shift+v`, `options.keybind` override) only
-opens or releases the panel, and closing it never cancels the delegation. The
-TUI entry imports no Vibe facade, no process module and no network module; it
-cannot spawn `vibe-acp` and never touches ACP. Supported: any OpenCode v2 with
-the V2 plugin API, on both the Windows host and the Debian WSL connection.
-Operator documentation: `docs/vibe-live-activity.md`.
-
-- **No thought content, globally.** `agent_thought_chunk` text is never read by
-  the activity mapper (`src/vibe/activity.ts`), which emits only
-  `reasoning_activity { active }`; the RPC schema gives that variant exactly
-  `{ active }` with `additionalProperties: false`, so text cannot travel. The
-  plugin's `context.progress` status shows the fixed neutral `Reasoning` and
-  never the chunk text. No event, log line, RPC payload or disk write carries
-  thought content, in either the standalone client's activity path or the
-  plugin. The only place thought text is still rendered is the pre-existing
-  standalone Ink client's own conversation view, which predates this feature
-  and is outside the OpenCode activity surface.
-- **Two sanitization layers.** Layer 1 in the core mapper, before `onActivity`,
-  applies `SecretRedactor` (Bearer/Authorization headers, `key=value` secrets,
-  `sk-` keys, 32+ hex blobs, sensitive environment values held in memory only),
-  strips ANSI/OSC/CSI and control characters, and caps every string
-  surrogate-safely, the agent-supplied identifier fields included. Layer 2 in
-  the plugin store at append, before the ring and before emit, rebuilds each
-  event from its declared fields and applies that full pass to anything layer 1
-  did not mark; for an event carrying the facade's non-enumerable marker it
-  re-applies only the caps, because the marker means layer 1 already did the
-  rest. The store never holds unsanitized payloads and the marker cannot be
-  serialized onto the wire, so a future core regression cannot put unsanitized
-  content on the wire: an unmarked event always takes the full layer-2 pass.
-  Both paths are pinned to byte-identical output by the equivalence tests
-  (`docs/architecture.md` section 2.3).
-- **Broadcast honesty.** RPC events in every verified OpenCode v2 release are
-  delivered to every client connected to the same `opencode serve` instance. There is no
-  per-session or per-location server-side scoping of `rpc.*` events, and the
-  optional `?location=` query is routing, not authorization. `invocationId` and
-  `opencodeSessionID` are render filters, not access control: any client that
-  subscribes to `rpc.opencode-acp-client.vibe-activity.activity` receives the
-  same payloads. Safety rests on content - no thought text, no credentials after
-  redaction, capped payloads only - not on restricting delivery.
-- **Bounded, memory-only.** 200 events per invocation, 15 minutes retention for
-  closed invocations (unref'd sweeper), at most 50 tracked invocations, a 32 MiB
-  total store budget, and self-capped payloads (text/delta/message 4000, diff
-  20000 combined, title 200, message 1000, plan 100 x 500). Payloads are never
-  written to disk: no `storage.store`, no filesystem writes, no transcripts;
-  `storage.memory` is used only for ephemeral UI state.
-- **Permissions remain the bridge's.** The panel lists
-  `permission_requested/approved/rejected/timed_out` as information only and
-  offers no approve or deny action. Every request still reaches OpenCode's
-  native prompt with `save: []` and at most a one-time approval, as described
-  above; the panel grants nothing and never auto-approves.
-- **F2 unchanged.** Vibe 3.1.2 local mode runs its own builtin tools inside the
-  Vibe process under the OS permissions of the user. Neither the ACP path jail
-  nor the session-workspace containment sandboxes them, and the activity panel
-  does not either; it is a display surface. Do not read the panel as a sandbox
-  indicator, and do not describe a delegation as sandboxed.
+  plugin never opens `~/.vibe`, `~/.vibe/.env`, a keyring or an OS secret
+  store.
+- Untrusted output: Vibe-authored text is sanitised and capped where it is
+  logged or republished; status comes from ACP prompt results and the abort
+  signal, never from a process exit code.
+- Lifecycle: the facade owns one `vibe-acp` subprocess per session with a
+  bounded shutdown ladder; plugin unload registers only the exit-only reap
+  guard (`installReapOnlyGuard`) — no signal handlers, and the host's
+  `process.exitCode` is never mutated.
+- Approval decisions and Vibe's own allow/deny configuration remain the
+  user's responsibility. The provider does not sandbox the agent, does not
+  store credentials and does not bypass approvals.

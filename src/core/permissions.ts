@@ -23,6 +23,13 @@ export interface PermissionToolCallSummary {
   readonly name: string | null;
   /** Agent-provided kind string, preserved verbatim. */
   readonly kind: string;
+  /**
+   * The agent's raw tool input when it carried one (F4): bridges extract
+   * structured resources (path/command/URL) from named fields instead of
+   * matching policy against the prose title. Request-scoped; never logged
+   * by the core.
+   */
+  readonly rawInput?: unknown;
 }
 
 /** The request as it arrives from the agent. */

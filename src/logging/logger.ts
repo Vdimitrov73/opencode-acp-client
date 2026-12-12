@@ -3,7 +3,7 @@
  *
  * The only sink is a file under ConfigPaths.logDir. The logger never holds a
  * reference to process.stdout/stderr or to fd 1, so nothing it does can corrupt
- * the ACP protocol stream or the Ink screen. Every record is redacted before it
+ * the ACP protocol stream or the terminal output. Every record is redacted before it
  * is serialized, and the file is capped with one-generation rotation
  * (`app.log` -> `app.log.1`) so diagnostics cannot grow without bound.
  *

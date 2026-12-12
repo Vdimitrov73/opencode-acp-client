@@ -1,7 +1,7 @@
 /**
  * Public surface of the state module (component 8).
  *
- * Pure: no I/O imports, no imports from src/tui (docs/architecture.md 6.1).
+ * Pure: no I/O imports, no imports from src/cli (docs/architecture.md 6.1).
  */
 
 export {

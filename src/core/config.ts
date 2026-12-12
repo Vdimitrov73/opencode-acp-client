@@ -12,10 +12,6 @@ import { z } from "zod";
 import { ConfigError } from "./errors.js";
 import { LOG_LEVELS } from "./logging.js";
 
-export const THEMES = ["auto", "dark", "light"] as const;
-
-export type Theme = (typeof THEMES)[number];
-
 export const PERMISSION_POLICIES = ["ask"] as const;
 
 export type PermissionPolicy = (typeof PERMISSION_POLICIES)[number];
@@ -27,7 +23,6 @@ export const appConfigSchema = z
   .object({
     exePath: z.string().trim().min(1).default("vibe-acp"),
     extraArgs: z.array(z.string()).default([]),
-    theme: z.enum(THEMES).default("auto"),
     permissionPolicy: z.enum(PERMISSION_POLICIES).default("ask"),
     logLevel: z.enum(LOG_LEVELS).default("info"),
     startupTimeoutMs: z.number().int().positive().default(DEFAULT_STARTUP_TIMEOUT_MS),

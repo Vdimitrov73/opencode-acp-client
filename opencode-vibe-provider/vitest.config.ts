@@ -1,8 +1,8 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
-// Mirror of opencode-plugin/vitest.config.ts: tests must exercise the facade
-// built from the same checkout, so the specifier aliases to the live sources.
+// Tests must exercise the facade built from the same checkout, so the
+// specifier aliases to the live sources.
 const rootFacade = fileURLToPath(
   new URL("../src/vibe/index.ts", import.meta.url),
 );

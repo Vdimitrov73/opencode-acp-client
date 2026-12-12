@@ -1,8 +1,8 @@
 /**
  * Public surface of src/permissions (component 7).
  *
- * UI-agnostic: src/tui (and the CLI wiring) import from here; this module never
- * imports src/tui.
+ * UI-agnostic: consumers (the CLI wiring, the facade) import from here; this
+ * module never imports src/cli.
  */
 
 export * from "./types.js";
