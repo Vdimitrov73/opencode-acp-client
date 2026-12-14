@@ -26,7 +26,7 @@ const snapshot = [
 ];
 
 describe("native fork/rewind lineage (R16)", () => {
-  it("forks at the boundary journal entry and continues trimmed", async () => {
+  it("falls back to a seeded restart when the packed seed has no before edge (N4)", async () => {
     const stub = makeStubCreateAgent({
       chunks: ["ok"],
       replayUserTexts: ["one", "two", "three"],
@@ -38,14 +38,17 @@ describe("native fork/rewind lineage (R16)", () => {
     await registry.run(input("ses-1", [user("one"), user("two"), user("three")]));
     registry.observeContext("ses-1", snapshot);
 
-    // Boundary at u2 keeps only "one" delivered.
+    // Legacy string boundary = before(u2). The seed journal entry packs
+    // one+two, so no journal edge ends at or before u2's index: PVLPM
+    // edge semantics fall back to a seeded restart (previously this
+    // forked at the packed entry and trimmed lineage inside it).
     await registry.applyFork("ses-1", "u2");
-    expect(stub.calls.forks).toEqual(["replay-0"]);
+    expect(stub.calls.forks).toEqual([]);
 
     await registry.run(input("ses-1", [user("one"), user("two"), user("three")]));
     const lastPrompt = stub.calls.prompts.at(-1) ?? "";
-    expect(lastPrompt).toContain("two");
-    expect(lastPrompt).not.toContain("User: one");
+    expect(lastPrompt).toContain("User: one");
+    expect(lastPrompt).toContain("User: two");
   });
 
   it("rewinds at the boundary and redelivers only the cut tail", async () => {
@@ -60,10 +63,11 @@ describe("native fork/rewind lineage (R16)", () => {
     await registry.run(input("ses-1", [user("one"), user("two"), user("three")]));
     registry.observeContext("ses-1", snapshot);
 
-    // Boundary at u3 keeps "one"+"two" delivered: rewind to the journal
-    // entry covering them (the seed entry, replay-0), dropping the rest.
+    // Boundary at u3: _rewind/to drops the entry CONTAINING u3 (the
+    // follow-up entry, replay-1) and everything after it, keeping
+    // "one"+"two" (N4 corrected semantics - named entry is removed).
     await registry.applyRevert("ses-1", "u3");
-    expect(stub.calls.rewinds).toEqual(["replay-0"]);
+    expect(stub.calls.rewinds).toEqual(["replay-1"]);
 
     await registry.run(input("ses-1", [user("one"), user("two"), user("three")]));
     expect(stub.calls.prompts.at(-1)).toBe("three");
@@ -84,6 +88,86 @@ describe("native fork/rewind lineage (R16)", () => {
     expect(stub.calls.creates).toBeGreaterThanOrEqual(createsBefore);
     expect(stub.calls.prompts.at(-1)).toContain("User: one");
     expect(stub.calls.prompts.at(-1)).toContain("User: two");
+  });
+});
+
+describe("fork boundaries before/through (N4)", () => {
+  async function seededRegistry() {
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      replayUserTexts: ["one", "two", "three"],
+    });
+    const registry = new SessionRegistry({ createAgent: stub.createAgent, idleTimeoutMs: 0 });
+    registries.push(registry);
+    await registry.run(input("ses-1", [user("one"), user("two")]));
+    await registry.run(input("ses-1", [user("one"), user("two"), user("three")]));
+    registry.observeContext("ses-1", snapshot);
+    return { stub, registry };
+  }
+
+  // Journal shape in these tests: the seed entry (replay-0) packs
+  // one+two (covers 2); the follow-up entry (replay-1) carries three.
+
+  it("through a user boundary retains that user (fork at its journal entry)", async () => {
+    const { stub, registry } = await seededRegistry();
+    await registry.applyFork("ses-1", { type: "through", messageID: "u2" });
+    expect(stub.calls.forks).toEqual(["replay-0"]);
+    await registry.run(input("ses-1", [user("one"), user("two"), user("three")]));
+    expect(stub.calls.prompts.at(-1)).toBe("three");
+  });
+
+  it("through an assistant boundary retains the turn it ended", async () => {
+    const { stub, registry } = await seededRegistry();
+    await registry.applyFork("ses-1", { type: "through", messageID: "a2" });
+    expect(stub.calls.forks).toEqual(["replay-0"]);
+    await registry.run(input("ses-1", [user("one"), user("two"), user("three")]));
+    expect(stub.calls.prompts.at(-1)).toBe("three");
+  });
+
+  it("before an assistant boundary keeps the same edge as through", async () => {
+    const { stub, registry } = await seededRegistry();
+    await registry.applyFork("ses-1", { type: "before", messageID: "a2" });
+    expect(stub.calls.forks).toEqual(["replay-0"]);
+    await registry.run(input("ses-1", [user("one"), user("two"), user("three")]));
+    expect(stub.calls.prompts.at(-1)).toBe("three");
+  });
+
+  it("revert to a user boundary rewinds the entry containing it (packed seed goes whole)", async () => {
+    const { stub, registry } = await seededRegistry();
+    await registry.applyRevert("ses-1", "u2");
+    // Real _rewind/to drops the named entry and everything after it. u2
+    // sits in the packed seed entry, so the whole entry goes and the
+    // next prompt re-seeds [one, two] into the emptied session.
+    expect(stub.calls.rewinds).toEqual(["replay-0"]);
+    await registry.run(input("ses-1", [user("one"), user("two")]));
+    const lastPrompt = stub.calls.prompts.at(-1) ?? "";
+    expect(lastPrompt).toContain("User: one");
+    expect(lastPrompt).toContain("User: two");
+  });
+
+  it("revert to an assistant boundary rewinds the following entry", async () => {
+    const { stub, registry } = await seededRegistry();
+    // To a2 (the answer after u2): nothing after a2 is retained, so the
+    // entry carrying u3 is the one removed.
+    await registry.applyRevert("ses-1", "a2");
+    expect(stub.calls.rewinds).toEqual(["replay-1"]);
+    await registry.run(input("ses-1", [user("one"), user("two"), user("three")]));
+    expect(stub.calls.prompts.at(-1)).toBe("three");
+  });
+
+  it("parent->child fork: child adopts the forked session trimmed, parent untouched", async () => {
+    const { stub, registry } = await seededRegistry();
+    await registry.applyFork("ses-child", { type: "through", messageID: "u2" }, "ses-1");
+    expect(stub.calls.forks).toEqual(["replay-0"]);
+
+    // Child host history after a through-u2 fork is [one, two]; the next
+    // ask continues the forked Vibe session instead of re-seeding.
+    await registry.run(input("ses-child", [user("one"), user("two"), user("three")]));
+    expect(stub.calls.prompts.at(-1)).toBe("three");
+
+    // Parent lineage is not trimmed by the child's fork.
+    await registry.run(input("ses-1", [user("one"), user("two"), user("three"), user("four")]));
+    expect(stub.calls.prompts.at(-1)).toBe("four");
   });
 });
 

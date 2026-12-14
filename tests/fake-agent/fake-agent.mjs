@@ -119,6 +119,11 @@ const MODIFIER_SCENARIOS = new Set([
   "agent-pinned",
   "model-never-switches",
   "init-error",
+  "init-refuse-elicitation",
+  "init-refuse-elicitation-close",
+  "init-crash",
+  "retrying",
+  "profile-switch",
   "model",
 ]);
 
@@ -1156,9 +1161,26 @@ function handleNotification(method, handler) {
   });
 }
 
-handleRequest(methods.agent.initialize, () => {
+handleRequest(methods.agent.initialize, (ctx) => {
   if (hasScenario("init-error")) {
     throw new RequestError(-32603, "initialize refused");
+  }
+  // N7 handshake scenarios: refuse elicitation.form (finite JSON-RPC
+  // code) - live connection, connection-ending, or outright death.
+  const elicitationAdvertised =
+    ctx.params?.clientCapabilities?.elicitation !== undefined;
+  if (hasScenario("init-refuse-elicitation") && elicitationAdvertised) {
+    throw new RequestError(-32602, "elicitation.form is not supported by this runtime");
+  }
+  if (hasScenario("init-refuse-elicitation-close") && elicitationAdvertised) {
+    // Close shortly after the refusal frame flushes (mirrors a runtime
+    // that answers then hangs up, within the client's grace window).
+    setTimeout(() => connection.close(), 10);
+    throw new RequestError(-32602, "elicitation.form is not supported by this runtime");
+  }
+  if (hasScenario("init-crash")) {
+    logErr("init-crash: exiting before answering initialize");
+    process.exit(1);
   }
   return {
     protocolVersion: PROTOCOL_VERSION,
@@ -1264,7 +1286,9 @@ app.onRequest("session/fork", (params) => params, async (ctx) => {
 });
 
 // Vibe _rewind/to extension (literal method, R16 wire coverage):
-// truncate the journal at the named entry id, like the real runtime.
+// drop the named journal entry and everything after it, matching the
+// real runtime (vibe/acp/agent.py `_rewind/to`; corrected in N4 - this
+// fake previously kept the named entry, masking a revert off-by-one).
 app.onRequest("_rewind/to", (params) => params, async (ctx) => {
   logRecv("_rewind/to", ctx.requestId);
   const { sessionId, messageId } = ctx.params;
@@ -1273,7 +1297,7 @@ app.onRequest("_rewind/to", (params) => params, async (ctx) => {
     throw new RequestError(-32602, `Session not found: ${sessionId}`, { sessionId });
   }
   const at = /^journal-(\d+)$/.exec(String(messageId))?.[1];
-  const cut = at === undefined ? (session.journal?.length ?? 0) : Number(at) + 1;
+  const cut = at === undefined ? (session.journal?.length ?? 0) : Number(at);
   session.journal = (session.journal ?? []).slice(0, cut);
   recordEvent("session_rewind", { sessionId, messageId, restoreFiles: ctx.params.restoreFiles ?? null });
   persistState();
@@ -1377,6 +1401,26 @@ handleRequest(methods.agent.session.prompt, async (ctx) => {
   (session.journal ??= []).push(promptText);
   recordEvent("session_prompt", { sessionId, text: promptText });
   persistState();
+
+  // N10 modifiers, fired at prompt start before the scenario behaviour:
+  // an unsolicited profile switch, and a dirty `_session/retrying`
+  // notification (control char + overlong detail to prove sanitizing).
+  if (hasScenario("profile-switch") && session.profileSwitched !== true) {
+    session.profileSwitched = true;
+    await sendUpdate(ctx, sessionId, {
+      sessionUpdate: "config_option_update",
+      configOptions: [modelConfigOption("fake-model-b")],
+    });
+    recordEvent("profile_switched", { sessionId });
+  }
+  if (hasScenario("retrying")) {
+    await ctx.client.notify("_session/retrying", {
+      sessionId,
+      category: "rate-limit",
+      detail: "slow down\u0007 " + "x".repeat(400),
+    });
+    recordEvent("retrying_sent", { sessionId });
+  }
 
   switch (promptScenario) {
     case "stream":

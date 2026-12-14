@@ -9,7 +9,13 @@
 import { PassThrough, Readable, Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import * as acp from "@agentclientprotocol/sdk";
-import { AppError, PromptIdleTimeoutError, ProtocolError } from "../../src/core/errors.js";
+import {
+  AppError,
+  ConnectionClosedError,
+  ElicitationRefusedConnectionEndedError,
+  PromptIdleTimeoutError,
+  ProtocolError,
+} from "../../src/core/errors.js";
 import type { ProcessHandle } from "../../src/core/process.js";
 import { AcpClient } from "../../src/acp/index.js";
 
@@ -17,13 +23,15 @@ interface InProcessAgent {
   readonly handle: ProcessHandle;
   readonly initializeParams: () => acp.InitializeRequest | null;
   close(): void;
+  /** Abruptly ends both pipes (transport death, no protocol close). */
+  killTransport(): void;
 }
 
 function createInProcessAgent(
   respond: (
     params: acp.InitializeRequest,
     ctx: acp.AgentRequestContext<acp.InitializeRequest>,
-  ) => acp.InitializeResponse,
+  ) => acp.InitializeResponse | Promise<acp.InitializeResponse>,
   onPrompt?: (
     ctx: acp.AgentRequestContext<acp.PromptRequest>,
   ) => Promise<acp.PromptResponse>,
@@ -67,6 +75,15 @@ function createInProcessAgent(
     initializeParams: () => initializeParams,
     close: () => {
       connection.close();
+    },
+    killTransport: () => {
+      toClient.end();
+      toAgent.destroy();
+      try {
+        connection.close();
+      } catch {
+        // Already closed.
+      }
     },
   };
 }
@@ -357,6 +374,126 @@ describe("AcpClient prompt idle timeout", () => {
     expect(failure).not.toBeInstanceOf(PromptIdleTimeoutError);
     expect((failure as AppError).message).toContain("timed out after 200ms");
 
+    await client.close();
+    agent.close();
+  });
+});
+
+describe("AcpClient elicitation handshake recovery (N7)", () => {
+  const okResponse = (): acp.InitializeResponse => ({
+    protocolVersion: 1,
+    agentInfo: { name: "test-agent", version: "1.0.0" },
+    agentCapabilities: { loadSession: false },
+  });
+
+  function elicitationClient(agent: InProcessAgent): AcpClient {
+    return new AcpClient({
+      process: agent.handle,
+      clientInfo: clientInfo(),
+      handlers: { elicitationCreate: async () => ({ action: "decline" }) },
+    });
+  }
+
+  it("retries once without elicitation when a live connection refuses it", async () => {
+    let attempts = 0;
+    const agent = createInProcessAgent((params) => {
+      attempts += 1;
+      if (params.clientCapabilities?.elicitation !== undefined) {
+        throw new acp.RequestError(-32602, "elicitation.form is not supported");
+      }
+      return okResponse();
+    });
+    const client = elicitationClient(agent);
+
+    const ledger = await client.start();
+
+    expect(attempts).toBe(2);
+    expect(ledger.advertised.elicitation).toBeUndefined();
+    expect(ledger.protocolVersion).toBe(1);
+
+    await client.close();
+    agent.close();
+  });
+
+  it("surfaces the typed replacement signal when the refusal ends the connection (no retry on the corpse)", async () => {
+    let attempts = 0;
+    let agentRef: InProcessAgent | undefined;
+    const agent = createInProcessAgent(() => {
+      attempts += 1;
+      // End the agent->client pipe after the refusal frame has flushed
+      // (10 ms): FIFO order delivers the refusal first, EOF second -
+      // the subprocess ordering - inside the client's grace window.
+      setTimeout(() => {
+        (agentRef?.handle.stdout as unknown as { end(): void }).end();
+      }, 10);
+      throw new acp.RequestError(-32602, "elicitation.form is not supported");
+    });
+    agentRef = agent;
+    const client = elicitationClient(agent);
+
+    const failure: unknown = await client.start().then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(ElicitationRefusedConnectionEndedError);
+    expect(attempts).toBe(1);
+  });
+
+  it("never retries transport death (no JSON-RPC code on the failure)", async () => {
+    let attempts = 0;
+    let agentRef: InProcessAgent | undefined;
+    const agent = createInProcessAgent(() => {
+      attempts += 1;
+      setTimeout(() => agentRef?.killTransport(), 0);
+      return new Promise<acp.InitializeResponse>(() => undefined);
+    });
+    agentRef = agent;
+    const client = elicitationClient(agent);
+
+    const failure: unknown = await client.start().then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(ConnectionClosedError);
+    expect(failure).not.toBeInstanceOf(ElicitationRefusedConnectionEndedError);
+    expect(attempts).toBe(1);
+  });
+
+  it("does not retry a refusal when elicitation was never advertised", async () => {
+    let attempts = 0;
+    const agent = createInProcessAgent(() => {
+      attempts += 1;
+      throw new acp.RequestError(-32602, "nope");
+    });
+    const client = new AcpClient({ process: agent.handle, clientInfo: clientInfo() });
+
+    const failure: unknown = await client.start().then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect((failure as { code?: unknown }).code).toBe(-32602);
+    expect(attempts).toBe(1);
+    agent.close();
+  });
+
+  it("retries at most once: a persistent finite-code refusal still fails startup", async () => {
+    let attempts = 0;
+    const agent = createInProcessAgent(() => {
+      attempts += 1;
+      throw new acp.RequestError(-32603, "initialize refused");
+    });
+    const client = elicitationClient(agent);
+
+    const failure: unknown = await client.start().then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect((failure as { code?: unknown }).code).toBe(-32603);
+    expect(attempts).toBe(2);
     await client.close();
     agent.close();
   });

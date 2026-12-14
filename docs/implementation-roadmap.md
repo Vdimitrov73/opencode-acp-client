@@ -1096,3 +1096,101 @@ integration above). Remaining limitations: win32 orphan containment
 per comparison sec. 7 - Bun FFI vs Node portability); Windows CI
 first-runner results pending; macOS paths remain unit-simulated.
 No commit made.
+
+## 17. Phase C: N4/N6/N7/N9/N10 (2026-12-13)
+
+From docs/research/pvlpm-comparison.md Phase B/C ordering (this phase
+is the comparison's section 6 items N4, N6, N7, N9, N10). Each item
+was reproduced or investigated before correction; F13 + prior-phase
+working-tree changes preserved (backup /tmp/opencode/pre-phaseC-wt.patch).
+
+- **N4 Fork/rewind boundary semantics - Implemented + Verified
+  (genuine discrepancies reproduced first).** Three defects, all
+  reproduced red before fixing: (1) the host `session.forked` payload
+  carries `boundary {type:before|through, messageID}` + `parentID`
+  (installed 2.5.1 schema) but our handler discarded the type, so
+  `through(user)` collapsed to `before(user)` - off by one entry,
+  redelivering a message the forked Vibe session already held;
+  (2) revert rewound the last RETAINED entry instead of the entry
+  CONTAINING the target - with real `_rewind/to` semantics (drop
+  named entry and after; PVLPM client + fake, citing agent.py) that
+  deletes one extra entry: silent context loss. Our fake agent
+  implemented the opposite (keep-named) semantics and masked it -
+  corrected to drop-named. (3) `session.forked` names the CHILD
+  session; our handler looked the child up in the registry (absent)
+  and no-oped, so native fork never fired from a real host event.
+  Fix (adapted from PVLPM `contextIndex`/`EDGE_CUTS`): per-message
+  places in context snapshots; retained-count via edge rules
+  (`before`: entries ending <= index; `through`: <= index+1; rewind:
+  containing entry, retained = entries before it - stored
+  pendingRevertCut numerics are unchanged, no store version bump);
+  parent->child forks execute on the parent (serialised on its queue,
+  raw client fork + release, parent active session untouched) and are
+  adopted trimmed on the child's first turn via memory-only
+  `pendingForks` (restart between event and first turn falls back to
+  seeding, as in PVLPM). Packed-entry before-edges with no journal
+  edge fall back to seeded restart (PVLPM semantics; the pre-N4
+  same-session test expectation was updated accordingly). Tests:
+  6 new unit boundary cases + corrected legacy fork/revert cases
+  (`fork-rewind.test.ts` 12/12), wire e2e fork (through) + rewind
+  (journal-1) updated and passing.
+- **N6 Withdrawn steer tracking - Implemented + Verified.**
+  `pendingSteer: boolean` replaced by bounded per-turn set
+  (`pendingSteers`, cap 16); `withdrawSteer` on `session.inbox.cancelled`
+  (wired beside `withdrawWake`); acceptance fires only when a
+  non-withdrawn steer remains. Own-message/parked/no-turn guards
+  unchanged. Tests: withdrawn-before-acceptance (no cancel), two
+  steers one withdrawn (one cancel), bound behavior - host-tools
+  suite green.
+- **N7 Elicitation handshake recovery - Implemented + Verified.**
+  `AcpClient` initialize now (a) distinguishes finite JSON-RPC refusal
+  codes from transport failures (string-coded/timeout/codeless errors
+  are never retried as refusals; codeless dead-connection failures
+  normalize to `ConnectionClosedError`), (b) retries exactly once
+  without elicitation only on a live connection, (c) on
+  refusal-ended-connection throws new
+  `ElicitationRefusedConnectionEndedError` (code
+  `elicitation-refused-ended`) instead of retrying on the corpse.
+  Initialize runs on the raw SDK request (timeout race only): our
+  disconnect race otherwise swallowed the refusal before
+  classification (found by failing unit test). Facade: on the typed
+  error, closes the client, shuts the child down and confirms exit
+  (waitForExit + not running) BEFORE spawning the replacement without
+  elicitation; unconfirmed teardown rethrows (never spawns beside).
+  One replacement only. Fake-agent scenarios `init-refuse-elicitation`,
+  `init-refuse-elicitation-close`, `init-crash` (+README). Tests:
+  5 in-process unit cases (live retry, ended signal, transport death,
+  no-advertise no-retry, one-retry limit) + 3 facade subprocess cases.
+- **N9 Cache-read accounting - Verified no-op (no code change).**
+  Investigation: PVLPM 0.4.2's shipped `usageOf` is byte-identical to
+  ours (`cacheRead: counts.cached`, undefined when absent; the 0.4.2
+  "known zero" fix was the `noCache` computation via
+  `read = cached ?? 0`, already ported in R7). AI SDK types allow
+  `undefined`; no installed host-contract evidence contradicts it.
+  Emitting `cacheRead: 0` therefore has no evidence basis and was not
+  done. Added 6 pinning tests (absent / explicit zero / positive /
+  above-input / unknown-input / bracket-absent) proving noCache
+  correctness in `usage.test.ts`.
+- **N10 Profile switch + retrying - Implemented + Verified.**
+  `config_option_update` for the entry's Vibe session drops the
+  model/thinking pin and allowance check (`checkedModel`), so the
+  next turn re-writes with confirmation and re-reads the account.
+  `_session/retrying` (unknown-notification subscription per entry)
+  surfaces as one sanitized (controls stripped, whitespace collapsed,
+  category <=40 / detail <=200 chars) text line via
+  `announceNotice`, suppressed when not streaming, during recovery,
+  while parked, or for another session's id. Fake-agent modifiers
+  `profile-switch` / `retrying` (+ dirty payload). Tests: unit
+  (emit/suppress guards, pin rewrite via stub eventsOnRun) + wire
+  integration (profile-switch two model writes; retrying line present,
+  bounded, control-free). Park/recovering suppression shares the one
+  early-return guard test-covered for wrong-session/no-turn; park and
+  recovery paths are code-verified, not separately choreographed.
+
+Gates (2026-12-13): root build/typecheck/lint clean, audit clean
+(111 files); root unit 256/256, root integration 49/49 (clean run;
+the prompt-idle-timeout flake from sec. 15 did not recur); provider
+typecheck clean, provider unit 192/192, provider integration 25/25
+(4 files incl. real-server loading, elicitation e2e and
+form-visibility conditional suites). No defaults changed, no new
+dependencies, no commit made.

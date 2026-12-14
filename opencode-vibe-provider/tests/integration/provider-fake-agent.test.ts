@@ -360,7 +360,9 @@ describe("vibe provider against the fake agent", () => {
         { id: "a2", role: "assistant", providerID: "vibe-agent" },
         { id: "u3", role: "user" },
       ]);
-      await registry.applyFork("ses-fork-1", "u2");
+      // N4: through(u2) retains the packed seed entry (journal-0,
+      // covering one+two); the next turn delivers only "three".
+      await registry.applyFork("ses-fork-1", { type: "through", messageID: "u2" });
       await model.doGenerate({ prompt: [u("one"), u("two"), u("three")], headers });
     } finally {
       await registry.disposeAll();
@@ -373,7 +375,7 @@ describe("vibe provider against the fake agent", () => {
     const prompts = events
       .filter((event) => event["event"] === "session_prompt")
       .map((event) => event["text"]);
-    expect(prompts.at(-1)).toBe("two\n\nthree");
+    expect(prompts.at(-1)).toBe("three");
   });
 
   it("rewinds over the wire at the journal boundary (R16 e2e, F5)", async () => {
@@ -411,7 +413,9 @@ describe("vibe provider against the fake agent", () => {
     }
     const events = readJsonl(eventsPath);
     const rewind = events.find((event) => event["event"] === "session_rewind");
-    expect(rewind?.["messageId"]).toBe("journal-0");
+    // N4: _rewind/to drops the named entry; reverting to u3 removes the
+    // follow-up entry carrying it (journal-1), keeping the seed entry.
+    expect(rewind?.["messageId"]).toBe("journal-1");
     expect(rewind?.["restoreFiles"]).toBe(false);
     const prompts = events
       .filter((event) => event["event"] === "session_prompt")
@@ -548,5 +552,86 @@ describe("vibe provider against the fake agent", () => {
       (event) => event["event"] === "session_prompt",
     );
     expect(prompts).toHaveLength(0);
+  });
+
+  it("re-writes the model next turn after an unsolicited profile switch (N10)", async () => {
+    const dir = project();
+    const eventsPath = join(dir, ".events.jsonl");
+    const registry = new SessionRegistry({
+      prestart: false,
+      executablePath: process.execPath,
+      agentArgs: [
+        ...AGENT_ARGS,
+        "--scenario",
+        "model",
+        "--scenario",
+        "profile-switch",
+      ],
+      env: { FAKE_AGENT_EVENTS: eventsPath, FAKE_AGENT_STATE_DIR: join(dir, "state") },
+    });
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore: createSemaphore(1),
+      sessions: registry,
+    });
+    const headers = {
+      "x-opencode-session-id": "ses-profile-1",
+      "x-vibe-agent-cwd": dir,
+    };
+    const u = (text: string) => ({ role: "user" as const, content: [{ type: "text" as const, text }] });
+    try {
+      // Turn 1 writes the model pin; the fake switches profile mid-turn.
+      await model.doGenerate({ prompt: [u("one")], headers });
+      // Turn 2 must re-write (and re-confirm) the pin, not skip it.
+      await model.doGenerate({ prompt: [u("one"), u("two")], headers });
+    } finally {
+      await registry.disposeAll();
+    }
+    const events = readJsonl(eventsPath);
+    expect(events.some((event) => event["event"] === "profile_switched")).toBe(true);
+    const modelWrites = events.filter(
+      (event) => event["event"] === "set_config_option" && event["configId"] === "model",
+    );
+    expect(modelWrites).toHaveLength(2);
+  });
+
+  it("surfaces _session/retrying as one sanitized capped line (N10)", async () => {
+    const dir = project();
+    const eventsPath = join(dir, ".events.jsonl");
+    const registry = new SessionRegistry({
+      prestart: false,
+      executablePath: process.execPath,
+      agentArgs: [...AGENT_ARGS, "--scenario", "retrying"],
+      env: { FAKE_AGENT_EVENTS: eventsPath, FAKE_AGENT_STATE_DIR: join(dir, "state") },
+    });
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore: createSemaphore(1),
+      sessions: registry,
+    });
+    try {
+      const { stream } = await model.doStream({
+        prompt: [{ role: "user", content: [{ type: "text", text: "say hello" }] }],
+        headers: {
+          "x-opencode-session-id": "ses-retrying-1",
+          "x-vibe-agent-cwd": dir,
+        },
+      });
+      const parts: LanguageModelV3StreamPart[] = [];
+      const reader = stream.getReader();
+      for (;;) {
+        const next = await reader.read();
+        if (next.done) break;
+        parts.push(next.value);
+      }
+      const text = parts
+        .filter((part) => part.type === "text-delta")
+        .map((part) => (part.type === "text-delta" ? part.delta : ""))
+        .join("");
+      expect(text).toContain("[Vibe is retrying (rate-limit): slow down");
+      expect(text).not.toContain("\u0007");
+      expect(text).not.toContain("x".repeat(201));
+    } finally {
+      await registry.disposeAll();
+    }
+    expect(readJsonl(eventsPath).some((event) => event["event"] === "retrying_sent")).toBe(true);
   });
 });

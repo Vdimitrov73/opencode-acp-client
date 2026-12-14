@@ -28,7 +28,7 @@ import {
   DEFAULT_REQUEST_TIMEOUT_MS,
   DEFAULT_STARTUP_TIMEOUT_MS,
 } from "../core/config.js";
-import { AppError } from "../core/errors.js";
+import { AppError, ElicitationRefusedConnectionEndedError } from "../core/errors.js";
 import type { ConfigOption } from "../core/types.js";
 import type { Logger } from "../core/logging.js";
 import type { PendingPermission } from "../core/permissions.js";
@@ -380,24 +380,81 @@ export async function createVibeAgent(
             executablePath: options.executablePath,
           });
 
-    handle = await processManager.spawnAgent({
-      executable: executablePath,
-      args: [...(options.args ?? [])],
-      cwd: projectDir,
-      env: options.env ?? {},
-      startupTimeoutMs,
-      label: CLIENT_NAME,
-    });
+    const spawnAndStart = async (withElicitation: boolean) => {
+      const spawned = await processManager.spawnAgent({
+        executable: executablePath,
+        args: [...(options.args ?? [])],
+        cwd: projectDir,
+        env: options.env ?? {},
+        startupTimeoutMs,
+        label: CLIENT_NAME,
+      });
 
-    client = new AcpClient({
-      process: handle,
-      clientInfo: options.clientInfo ?? DEFAULT_CLIENT_INFO,
-      projectRoot: projectDir,
-      ...(options.handlers === undefined ? {} : { handlers: options.handlers }),
-      logger,
-      requestTimeoutMs,
-    });
-    const ledger = await client.start();
+      const startedClient = new AcpClient({
+        process: spawned,
+        clientInfo: options.clientInfo ?? DEFAULT_CLIENT_INFO,
+        projectRoot: projectDir,
+        ...(options.handlers === undefined
+          ? {}
+          : {
+              handlers: withElicitation
+                ? options.handlers
+                : { ...options.handlers, elicitationCreate: undefined },
+            }),
+        logger,
+        requestTimeoutMs,
+      });
+      handle = spawned;
+      client = startedClient;
+      const startedLedger = await startedClient.start();
+      return { handle: spawned, client: startedClient, ledger: startedLedger };
+    };
+
+    let started;
+    try {
+      started = await spawnAndStart(true);
+    } catch (error) {
+      // N7: the runtime refused elicitation AND ended the connection.
+      // Replace the child only after its teardown is confirmed - never
+      // spawn beside the refused process. One replacement only: a
+      // second refusal propagates to the caller.
+      if (!(error instanceof ElicitationRefusedConnectionEndedError)) throw error;
+      // Assigned inside spawnAndStart above; the flow narrowing cannot
+      // see closure assignments, hence the explicit casts.
+      const refusedHandle = handle as unknown as ManagedProcessHandle | null;
+      const refusedClient = client as unknown as AcpClient | null;
+      try {
+        await refusedClient?.close({ reason: "elicitation-refused-replace" });
+      } catch {
+        // The connection already ended; close is best-effort here.
+      }
+      let confirmed = false;
+      if (refusedHandle !== null) {
+        try {
+          await processManager.shutdown(refusedHandle, SHUTDOWN_OPTIONS);
+          await refusedHandle.waitForExit(2_000);
+          confirmed = !refusedHandle.running;
+        } catch {
+          confirmed = false;
+        }
+      }
+      if (!confirmed) {
+        try {
+          refusedHandle?.kill("SIGKILL");
+          processManager.killAllSync();
+        } catch {
+          // Best effort: the refusal error is what propagates.
+        }
+        throw error;
+      }
+      logger.warn("replacing vibe-acp child after elicitation refusal ended its connection", {
+        reason: messageOf(error),
+      });
+      started = await spawnAndStart(false);
+    }
+    handle = started.handle;
+    client = started.client;
+    const ledger = started.ledger;
 
     // Installed after start(): the last registration wins over the client's
     // fail-closed default, and no tool call can precede session creation.

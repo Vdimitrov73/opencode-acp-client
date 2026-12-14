@@ -289,4 +289,54 @@ describe("core facade against the fake agent", () => {
 
     await expectReaped(fixture);
   });
+
+  it("retries initialize without elicitation when the runtime refuses it on a live connection (N7)", async () => {
+    const fixture = await startAgent("stream", {
+      args: [FAKE_AGENT, "--scenario", "stream", "--scenario", "init-refuse-elicitation"],
+      handlers: { elicitationCreate: async () => ({ action: "decline" } as never) },
+    });
+    expect(fixture.agent.ledger.advertised.elicitation).toBeUndefined();
+
+    await fixture.agent.createSession();
+    const result = await fixture.agent.runTask("say hello");
+    expect(result.stopReason).toBe("end_turn");
+
+    await expectReaped(fixture);
+  });
+
+  it("replaces the child (after confirmed teardown) when the refusal ends the connection (N7)", async () => {
+    const fixture = await startAgent("stream", {
+      args: [
+        FAKE_AGENT,
+        "--scenario",
+        "stream",
+        "--scenario",
+        "init-refuse-elicitation-close",
+      ],
+      handlers: { elicitationCreate: async () => ({ action: "decline" } as never) },
+    });
+    // The replacement child never advertises elicitation again.
+    expect(fixture.agent.ledger.advertised.elicitation).toBeUndefined();
+
+    await fixture.agent.createSession();
+    const result = await fixture.agent.runTask("say hello");
+    expect(result.stopReason).toBe("end_turn");
+
+    await expectReaped(fixture);
+  });
+
+  it("fails startup without retry when the agent dies during initialize (N7 transport death)", async () => {
+    const project = makeProject("vibe-int-init-crash-");
+    await expect(
+      createVibeAgent({
+        projectDir: project,
+        executablePath: process.execPath,
+        args: [FAKE_AGENT, "--scenario", "stream", "--scenario", "init-crash"],
+        env: { FAKE_AGENT_EVENTS: join(project, ".events.jsonl") },
+        clientInfo: { name: "vibe-integration", version: "0.0.0" },
+        logger: NULL_LOGGER,
+        handlers: { elicitationCreate: async () => ({ action: "decline" } as never) },
+      }),
+    ).rejects.toMatchObject({ code: "connection-closed" });
+  });
 });

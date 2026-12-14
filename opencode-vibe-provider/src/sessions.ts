@@ -100,6 +100,8 @@ const COMPACT_COMMAND = "/compact";
 const CHECKPOINT_OPEN = "<conversation-checkpoint>";
 const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000;
 const DEFAULT_MAX_ENTRIES = 50;
+/** Pre-acceptance steers recorded per turn (N6 bound). */
+const MAX_PENDING_STEERS = 16;
 const RECOVERY_BACKOFF_MS = [250, 500, 1000, 2000, 4000] as const;
 const PRE_ADMISSION_CODES = new Set([-32600, -32601, -32602]);
 
@@ -255,7 +257,8 @@ interface LiveEntry {
   advertTools: BridgeTool[];
   park?: ParkState;
   activeTurn?: ActiveTurn;
-  pendingSteer: boolean;
+  /** Pre-acceptance steer inbox ids awaiting first evidence (N6, bounded). */
+  pendingSteers: Set<string>;
   acceptedTurn: boolean;
   /** A dispatch (or parked continuation) is in flight; retirement waits. */
   turnInFlight: boolean;
@@ -291,6 +294,23 @@ interface RetiredEntry {
   committedWakes?: string[];
   pendingForkCut?: number;
   pendingRevertCut?: number;
+}
+
+/** A forked Vibe session handed to a child OpenCode session (N4). */
+interface PendingFork {
+  readonly vibeSessionId: string;
+  readonly cwd: string;
+  readonly deliveredFingerprints: readonly string[];
+  readonly deliveredImages: readonly (readonly ImageRef[])[];
+  readonly journal: readonly { readonly id?: string; readonly covers: number }[];
+  readonly messages: number;
+  readonly foreign: readonly string[];
+}
+
+/** Host fork boundary as carried by `session.forked` (N4). */
+export interface ForkBoundaryInput {
+  readonly type: "before" | "through";
+  readonly messageID: string;
 }
 
 interface ParkState {
@@ -513,8 +533,12 @@ export class SessionRegistry {
     {
       readonly messages: readonly { id?: string; role?: string; providerID?: string }[];
       readonly servingIds: ReadonlySet<string>;
+      /** Per-message place (N4): role plus how many user messages precede it. */
+      readonly places: ReadonlyMap<string, { readonly user: boolean; readonly before: number }>;
     }
   >();
+  /** Native-fork outcomes awaiting the child session's first turn (N4). */
+  private readonly pendingForks = new Map<string, PendingFork>();
   private parkSeq = 0;
   private readonly advertisedPending = new Map<string, BridgeTool[]>();
   private spare:
@@ -661,6 +685,7 @@ export class SessionRegistry {
     const entry = this.entries.get(sessionID);
     this.titles.delete(sessionID);
     this.claimedTitles.delete(sessionID);
+    this.pendingForks.delete(sessionID);
     if (entry !== undefined) {
       this.entries.delete(sessionID);
       this.deletedIDs.add(sessionID);
@@ -876,6 +901,8 @@ export class SessionRegistry {
   observeContext(sessionID: string, messages: readonly unknown[]): readonly string[] {
     const parsed: { id?: string; role?: string; providerID?: string }[] = [];
     const serving = new Set<string>();
+    const places = new Map<string, { readonly user: boolean; readonly before: number }>();
+    let usersBefore = 0;
     for (const raw of messages) {
       if (typeof raw !== "object" || raw === null) continue;
       const record = raw as Record<string, unknown>;
@@ -885,7 +912,12 @@ export class SessionRegistry {
           : typeof record["messageID"] === "string"
             ? record["messageID"]
             : undefined;
-      if (id !== undefined) serving.add(id);
+      if (id !== undefined) {
+        serving.add(id);
+        const user = record["role"] === "user";
+        places.set(id, { user, before: usersBefore });
+        if (user) usersBefore += 1;
+      }
       const model = record["model"] as Record<string, unknown> | undefined;
       parsed.push({
         ...(id === undefined ? {} : { id }),
@@ -897,7 +929,7 @@ export class SessionRegistry {
             : {}),
       });
     }
-    this.contexts.set(sessionID, { messages: parsed, servingIds: serving });
+    this.contexts.set(sessionID, { messages: parsed, servingIds: serving, places });
     const entry = this.entries.get(sessionID);
     if (entry === undefined) return [];
     return (entry.pendingWakes ?? []).filter((id) => serving.has(id));
@@ -918,8 +950,70 @@ export class SessionRegistry {
       } catch {
         // Best effort.
       }
-    } else {
-      entry.pendingSteer = true;
+    } else if (entry.pendingSteers.size < MAX_PENDING_STEERS) {
+      entry.pendingSteers.add(inboxID);
+    }
+  }
+
+  /**
+   * Withdraws a recorded steer (N6): the host cancelled that inbox
+   * message, so it will never arrive - firing its cancel would end a
+   * turn for a message nobody will send. No-op for unknown ids, during
+   * an accepted turn (the cancel already fired), or without a live entry.
+   */
+  withdrawSteer(sessionID: string, inboxID: string): void {
+    const entry = this.entries.get(sessionID);
+    if (entry?.kind !== "live") return;
+    entry.pendingSteers.delete(inboxID);
+  }
+
+  /**
+   * Unsolicited profile switch (N10): Vibe changed configuration under
+   * us (e.g. another client switched the model in shared config). Drop
+   * the model/thinking pin and the allowance check so the next turn
+   * re-writes both with confirmation and re-reads the account, instead
+   * of silently running at the switched values. Echoes of our own
+   * writes also land here; resetting then only costs one re-write.
+   */
+  private noteProfileSwitch(entry: LiveEntry, event: SessionUpdateEvent): void {
+    const update = event.update as unknown as Record<string, unknown>;
+    if (update["sessionUpdate"] !== "config_option_update") return;
+    if (event.sessionId !== entry.vibeSessionId) return;
+    entry.modelId = "";
+    entry.thinking = null;
+    entry.checkedModel = undefined;
+  }
+
+  /**
+   * Vibe retry notice (N10): `_session/retrying` is an extension
+   * notification with no stream part of its own in OpenCode, so surface
+   * it as a bounded, sanitized text line mid-turn. Suppressed outside a
+   * live streaming turn, during stale-turn recovery (its updates belong
+   * to the abandoned turn), and while a host-tool park is outstanding.
+   */
+  private noteRetrying(entry: LiveEntry, params: unknown): void {
+    if (entry.recovering || entry.park !== undefined) return;
+    const turn = entry.activeTurn;
+    if (turn === undefined || entry.onEvent.current === null) return;
+    const record =
+      typeof params === "object" && params !== null
+        ? (params as Record<string, unknown>)
+        : {};
+    const sessionId =
+      typeof record["sessionId"] === "string" ? record["sessionId"] : undefined;
+    if (sessionId !== undefined && sessionId !== entry.vibeSessionId) return;
+    const clean = (value: unknown, cap: number): string =>
+      typeof value === "string"
+        ? value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, cap)
+        : "";
+    const category = clean(record["category"], 40);
+    const detail = clean(record["detail"], 200);
+    const label = detail.length > 0 ? detail : category;
+    if (label.length === 0) return;
+    const text =
+      `\n[Vibe is retrying${category.length > 0 && detail.length > 0 ? ` (${category})` : ""}: ${label}]\n`;
+    for (const part of turn.converter.announceNotice(text)) {
+      turn.onPart?.(part);
     }
   }
 
@@ -929,8 +1023,8 @@ export class SessionRegistry {
     if (typeof kind !== "string" || !ACCEPTANCE_KINDS.has(kind)) return;
     if (entry.recovering) return;
     entry.acceptedTurn = true;
-    if (entry.pendingSteer) {
-      entry.pendingSteer = false;
+    if (entry.pendingSteers.size > 0) {
+      entry.pendingSteers.clear();
       try {
         entry.agent.cancel();
       } catch {
@@ -939,14 +1033,61 @@ export class SessionRegistry {
     }
   }
 
-  /** User-message count strictly before a snapshot message id, or null. */
-  private userCutFor(sessionID: string, messageID: string): number | null {
-    const snapshot = this.contexts.get(sessionID);
-    if (snapshot === undefined) return null;
-    let users = 0;
-    for (const message of snapshot.messages) {
-      if (message.id === messageID) return users;
-      if (message.role === "user") users += 1;
+  /**
+   * The user-message position a branch boundary names (N4), or null when
+   * the latest context snapshot never showed the id. A user message names
+   * itself (its 0-based index). An assistant boundary sits at the prompt
+   * edge before it: `through` keeps the turn that answer ended
+   * (index = users-before - 1, i.e. that turn's user message), while
+   * `before`/`rewind` keep everything shown before it (index =
+   * users-before). Adapted from PVLPM/opencode-vibe-agent `contextIndex`.
+   */
+  private boundaryIndex(
+    sessionID: string,
+    messageID: string,
+    edge: "before" | "through" | "rewind",
+  ): number | null {
+    const place = this.contexts.get(sessionID)?.places.get(messageID);
+    if (place === undefined) return null;
+    if (place.user) return place.before;
+    return edge === "through" ? place.before - 1 : place.before;
+  }
+
+  /**
+   * Retained user count and journal entry for a fork edge (N4): `before`
+   * keeps entries ending at or before `index`, `through` entries ending
+   * at or before `index + 1`. Null when no entry reaches the edge (the
+   * seeded restart stays the fallback).
+   */
+  private edgeRetained(
+    journal: readonly { readonly covers: number }[],
+    index: number,
+    edge: "before" | "through",
+  ): { readonly at: number; readonly retained: number } | null {
+    let start = 0;
+    let at: number | undefined;
+    let retained = 0;
+    for (let i = 0; i < journal.length; i += 1) {
+      const end = start + (journal[i] as { covers: number }).covers;
+      if (edge === "before" ? end <= index : end <= index + 1) {
+        at = i;
+        retained = end;
+      }
+      start = end;
+    }
+    return at === undefined ? null : { at, retained };
+  }
+
+  /** Journal entry containing user position `index` (rewind removes it). */
+  private rewindEntryAt(
+    journal: readonly { readonly covers: number }[],
+    index: number,
+  ): { readonly at: number; readonly retained: number } | null {
+    let start = 0;
+    for (let i = 0; i < journal.length; i += 1) {
+      const end = start + (journal[i] as { covers: number }).covers;
+      if (start <= index && index < end) return { at: i, retained: start };
+      start = end;
     }
     return null;
   }
@@ -980,35 +1121,145 @@ export class SessionRegistry {
   }
 
   /**
-   * Native fork (R16): cut the Vibe session at the boundary's journal entry
-   * and continue with trimmed lineage. Any failure falls back to a seeded
-   * restart on the next turn (forkFallback), never a hard error.
+   * Native fork (R16, boundary semantics N4): cut the Vibe session at the
+   * boundary's journal edge and continue with trimmed lineage. The host
+   * `session.forked` event names the CHILD session plus `parentID` and a
+   * `{type: "before"|"through", messageID}` boundary; a bare string is
+   * the legacy same-session `before` form. Child forks are recorded in
+   * `pendingForks` and adopted on the child's first turn; the parent
+   * entry is untouched. Any failure falls back to a seeded restart
+   * (forkFallback / natural seed), never a hard error.
    */
-  async applyFork(sessionID: string, boundaryMessageID: string): Promise<void> {
-    const entry = this.entries.get(sessionID);
-    if (entry === undefined) return;
-    const cut = this.userCutFor(sessionID, boundaryMessageID);
-    if (cut === null) {
-      entry.pendingForkCut = undefined;
-      if (entry.kind === "live") entry.forkFallback = true;
-      await this.persistAll().catch(() => undefined);
-      return;
-    }
-    if (entry.kind !== "live") {
-      entry.pendingForkCut = cut;
-      await this.persistAll().catch(() => undefined);
-      return;
-    }
-    await this.applyForkLive(entry, cut);
+  async applyFork(
+    sessionID: string,
+    boundary: string | ForkBoundaryInput,
+    parentID?: string,
+  ): Promise<void> {
+    const parsed: ForkBoundaryInput =
+      typeof boundary === "string" ? { type: "before", messageID: boundary } : boundary;
+    const parentKey = parentID ?? sessionID;
+    const childMode = parentKey !== sessionID;
+    const work = async (): Promise<void> => {
+      if (childMode) {
+        const child = this.entries.get(sessionID);
+        if (child !== undefined && child.vibeSessionId.length > 0) return;
+        if (this.pendingForks.has(sessionID)) return;
+      }
+      const entry = this.entries.get(parentKey);
+      if (entry === undefined) return;
+      const index = this.boundaryIndex(parentKey, parsed.messageID, parsed.type);
+      if (index === null) {
+        if (!childMode) {
+          entry.pendingForkCut = undefined;
+          if (entry.kind === "live") entry.forkFallback = true;
+          await this.persistAll().catch(() => undefined);
+        }
+        return;
+      }
+      if (entry.kind !== "live") {
+        if (childMode) {
+          // Open the parent to fork from it (its row carries the journal);
+          // it stays live-idle afterwards and retires on the idle clock.
+          const live = await this.openEntry(
+            {
+              sessionID: parentKey,
+              cwd: entry.cwd,
+              modelId: entry.modelId,
+              prompt: [],
+            },
+            entry,
+            { seed: false, restart: false, units: [], newFingerprints: [] },
+          );
+          const edge = this.edgeRetained(live.journal, index, parsed.type);
+          if (edge === null) return;
+          await this.applyForkLive(live, edge.retained, sessionID);
+          return;
+        }
+        const edge = this.edgeRetained(entry.journal ?? [], index, parsed.type);
+        entry.pendingForkCut = edge?.retained ?? 0;
+        await this.persistAll().catch(() => undefined);
+        return;
+      }
+      const edge = this.edgeRetained(entry.journal, index, parsed.type);
+      if (edge === null) {
+        if (!childMode) {
+          entry.pendingForkCut = undefined;
+          entry.forkFallback = true;
+          await this.persistAll().catch(() => undefined);
+        }
+        return;
+      }
+      await this.applyForkLive(entry, edge.retained, childMode ? sessionID : undefined);
+    };
+    // A child fork reads the parent's journal: join the parent's queue so
+    // a mid-turn parent settles first (PVLPM waits the same way).
+    if (childMode) await this.serialised(parentKey, work);
+    else await work();
   }
 
-  private async applyForkLive(entry: LiveEntry, cut: number): Promise<void> {
+  /** Per-session promise queue shared with `run()` (fork waits its turn). */
+  private serialised(sessionID: string, work: () => Promise<void>): Promise<void> {
+    const previous = this.locks.get(sessionID) ?? Promise.resolve();
+    const next = previous.then(work, work);
+    this.locks.set(
+      sessionID,
+      next.then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
+    return next;
+  }
+
+  private async applyForkLive(
+    entry: LiveEntry,
+    retained: number,
+    childSessionID?: string,
+  ): Promise<void> {
     try {
+      if (retained < 1) throw new Error("fork retains no journal entry");
       await this.ensureJournalIds(entry);
       const journal = entry.journal;
-      const index = this.journalIndexAt(journal, Math.max(0, cut - 1));
-      const journalId = journal[index]?.id;
+      const at = this.journalIndexAt(journal, retained - 1);
+      const journalId = journal[at]?.id;
       if (journalId === undefined) throw new Error("no journal id at the fork boundary");
+      if (childSessionID !== undefined) {
+        // Raw fork on the parent connection: the facade `fork` would
+        // switch the parent agent's active session to the child. Release
+        // the forked session here so the child's own child can load it.
+        const response = (await entry.agent.client.request("session/fork", {
+          sessionId: entry.vibeSessionId,
+          messageId: journalId,
+          _meta: { messageId: journalId },
+          cwd: entry.cwd,
+          mcpServers: [...this.bridgeServers(entry.sessionID)],
+        })) as { readonly sessionId?: unknown } | null;
+        const forkedId =
+          typeof response?.sessionId === "string" ? response.sessionId : undefined;
+        if (forkedId === undefined) throw new Error("fork answer carries no session id");
+        try {
+          await entry.agent.client.request("session/close", { sessionId: forkedId });
+        } catch {
+          // Release is best-effort: a failed release surfaces as a load
+          // failure on the child, which falls back to seeding.
+        }
+        if (this.pendingForks.size >= 50 && !this.pendingForks.has(childSessionID)) {
+          const oldest = this.pendingForks.keys().next().value;
+          if (oldest !== undefined) this.pendingForks.delete(oldest);
+        }
+        this.pendingForks.set(childSessionID, {
+          vibeSessionId: forkedId,
+          cwd: entry.cwd,
+          deliveredFingerprints: entry.deliveredFingerprints.slice(0, retained),
+          deliveredImages: entry.deliveredImages
+            .slice(0, retained)
+            .map((refs) => [...refs]),
+          journal: journal.slice(0, at + 1).map((item) => ({ ...item })),
+          messages: at + 1,
+          foreign: [...entry.foreign],
+        });
+        return;
+      }
       const parentId = entry.vibeSessionId;
       const forked = await entry.agent.fork(parentId, journalId, {
         mcpServers: this.bridgeServers(entry.sessionID),
@@ -1020,44 +1271,55 @@ export class SessionRegistry {
       }
       entry.vibeSessionId = forked.sessionId;
       entry.workspaceTrust = forked.workspaceTrust;
-      this.trimToCut(entry, cut);
+      this.trimToCut(entry, retained);
       entry.seedPending = false;
       entry.forkFallback = false;
       entry.behind = [];
       await this.persistEntry(entry).catch(() => undefined);
     } catch {
+      if (childSessionID !== undefined) return;
       entry.forkFallback = true;
       entry.pendingForkCut = undefined;
       await this.persistAll().catch(() => undefined);
     }
   }
 
-  /** Native revert (R16): `_rewind/to` at the boundary journal entry. */
+  /**
+   * Native revert (R16, entry semantics N4): `_rewind/to` removes the
+   * named journal entry and everything after it (real runtime
+   * semantics), so the entry removed is the one CONTAINING the target's
+   * user position, and the retained lineage is the entries before it
+   * (a packed entry goes whole; its remaining messages are redelivered
+   * by the next prompt). The stored `pendingRevertCut` is that user
+   * position - numerically equal to the pre-N4 "users before" count,
+   * so rows written by older builds stay readable.
+   */
   async applyRevert(sessionID: string, boundaryMessageID: string): Promise<void> {
     const entry = this.entries.get(sessionID);
     if (entry === undefined) return;
-    const cut = this.userCutFor(sessionID, boundaryMessageID);
-    if (cut === null) {
+    const index = this.boundaryIndex(sessionID, boundaryMessageID, "rewind");
+    if (index === null) {
       if (entry.kind === "live") entry.forkFallback = true;
       return;
     }
     if (entry.kind !== "live") {
-      entry.pendingRevertCut = cut;
+      entry.pendingRevertCut = index;
       await this.persistAll().catch(() => undefined);
       return;
     }
-    await this.applyRevertLive(entry, cut);
+    await this.applyRevertLive(entry, index);
   }
 
-  private async applyRevertLive(entry: LiveEntry, cut: number): Promise<void> {
+  private async applyRevertLive(entry: LiveEntry, index: number): Promise<void> {
     try {
       await this.ensureJournalIds(entry);
       const journal = entry.journal;
-      const index = this.journalIndexAt(journal, Math.max(0, cut - 1));
-      const journalId = journal[index]?.id;
+      const at = this.rewindEntryAt(journal, index);
+      if (at === null) throw new Error("no journal entry contains the revert boundary");
+      const journalId = journal[at.at]?.id;
       if (journalId === undefined) throw new Error("no journal id at the revert boundary");
       await entry.agent.rewindTo(entry.vibeSessionId, journalId);
-      this.trimToCut(entry, cut);
+      this.trimToCut(entry, at.retained);
       entry.behind = [];
       await this.persistEntry(entry).catch(() => undefined);
     } catch {
@@ -1371,6 +1633,31 @@ export class SessionRegistry {
       }
       entry = this.entries.get(input.sessionID) ?? entry;
     }
+    // N4: a native fork handed this child its Vibe session before its
+    // first turn. Materialize it as the retired row openEntry resumes
+    // from (session/load on the child's own child); a failed load keeps
+    // the existing re-seed fallback.
+    if (entry === undefined) {
+      const pending = this.pendingForks.get(input.sessionID);
+      if (pending !== undefined) {
+        this.pendingForks.delete(input.sessionID);
+        entry = {
+          kind: "retired",
+          vibeSessionId: pending.vibeSessionId,
+          cwd: pending.cwd,
+          modelId: input.modelId,
+          thinking: null,
+          deliveredFingerprints: [...pending.deliveredFingerprints],
+          deliveredImages: pending.deliveredImages.map((refs) => [...refs]),
+          messages: pending.messages,
+          behind: [],
+          journal: pending.journal.map((item) => ({ ...item })),
+          foreign: [...pending.foreign],
+          pendingWakes: [],
+          committedWakes: [],
+        };
+      }
+    }
     let plan = planDelivery(this.stateOf(entry), planned);
     const forkFallbackSeed =
       (entry?.kind === "live" && entry.forkFallback) || plan.restart;
@@ -1555,7 +1842,7 @@ export class SessionRegistry {
       live.idleTimer = null;
       live.turnInFlight = true;
       live.acceptedTurn = false;
-      live.pendingSteer = false;
+      live.pendingSteers.clear();
       if (seed && forkFallbackSeed) {
         for (const part of converter.announceNotice(
           "The Vibe session was restarted and re-seeded from the visible history.\n",
@@ -1785,7 +2072,7 @@ export class SessionRegistry {
         : { pendingRevertCut: existing.pendingRevertCut }),
       forkFallback: false,
       advertTools: this.advertisedToolsFor(input.tools),
-      pendingSteer: false,
+      pendingSteers: new Set<string>(),
       acceptedTurn: false,
       turnInFlight: false,
       idleTimer: null,
@@ -1796,6 +2083,7 @@ export class SessionRegistry {
       this.bill(entry, event);
       this.observeTitleEvent(entry.sessionID, event);
       this.captureReplay(entry, event);
+      this.noteProfileSwitch(entry, event);
       this.noteAcceptance(entry, event);
       if (entry.onEvent.current === null) {
         // Idle update (e.g. a late usage snapshot): only the baseline moves.
@@ -1856,6 +2144,11 @@ export class SessionRegistry {
       this.followSpare(input.cwd);
     }
     entry.agent = agent;
+    // N10: `_session/retrying` arrives as an unknown notification (not a
+    // session/update), so it needs its own subscription on the client.
+    agent.client.onUnknownNotification?.((event) => {
+      if (event.method === "_session/retrying") this.noteRetrying(entry, event.params);
+    });
     this.entries.set(input.sessionID, entry);
 
     const retired = existing?.kind === "retired" ? existing : null;

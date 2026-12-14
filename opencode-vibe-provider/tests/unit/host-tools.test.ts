@@ -209,6 +209,166 @@ describe("host-tools bridge parks (R15)", () => {
     expect(stub.calls.cancels).toBe(1);
   });
 
+  it("a steer withdrawn before acceptance does not cancel the turn (N6)", async () => {
+    const replies: Array<{sessionID: string; rpcId: string; result: BridgeResult}> = [];
+    const stub = makeStubCreateAgent({ chunks: ["ok"], holdRunTask: true });
+    const registry = makeRegistry(stub, replies);
+    registry.observeContext("ses-3", [{ id: "m1", role: "user" }]);
+    const running = registry.run({
+      sessionID: "ses-3",
+      cwd: "/tmp/opencode-host-tools",
+      modelId: "fake-model-a",
+      prompt: [user("go")],
+      tools: toolSpecs,
+      onPart: () => undefined,
+    });
+    await viWaitFor(() => expect(stub.calls.prompts).toHaveLength(1));
+    registry.steer("ses-3", "inbox-9");
+    registry.withdrawSteer("ses-3", "inbox-9");
+    stub.calls.releaseRunTask?.();
+    await running;
+    expect(stub.calls.cancels).toBe(0);
+  });
+
+  it("one withdrawn steer of two still fires the recorded cancel (N6)", async () => {
+    const replies: Array<{sessionID: string; rpcId: string; result: BridgeResult}> = [];
+    const stub = makeStubCreateAgent({ chunks: ["ok"], holdRunTask: true });
+    const registry = makeRegistry(stub, replies);
+    registry.observeContext("ses-3", [{ id: "m1", role: "user" }]);
+    const running = registry.run({
+      sessionID: "ses-3",
+      cwd: "/tmp/opencode-host-tools",
+      modelId: "fake-model-a",
+      prompt: [user("go")],
+      tools: toolSpecs,
+      onPart: () => undefined,
+    });
+    await viWaitFor(() => expect(stub.calls.prompts).toHaveLength(1));
+    registry.steer("ses-3", "inbox-9");
+    registry.steer("ses-3", "inbox-10");
+    registry.withdrawSteer("ses-3", "inbox-9");
+    registry.withdrawSteer("ses-3", "inbox-never-recorded");
+    stub.calls.releaseRunTask?.();
+    await running;
+    expect(stub.calls.cancels).toBe(1);
+  });
+
+  it("pending steers are bounded per turn (N6)", async () => {
+    const replies: Array<{sessionID: string; rpcId: string; result: BridgeResult}> = [];
+    const stub = makeStubCreateAgent({ chunks: ["ok"], holdRunTask: true });
+    const registry = makeRegistry(stub, replies);
+    registry.observeContext("ses-3", [{ id: "m1", role: "user" }]);
+    const running = registry.run({
+      sessionID: "ses-3",
+      cwd: "/tmp/opencode-host-tools",
+      modelId: "fake-model-a",
+      prompt: [user("go")],
+      tools: toolSpecs,
+      onPart: () => undefined,
+    });
+    await viWaitFor(() => expect(stub.calls.prompts).toHaveLength(1));
+    for (let i = 1; i <= 17; i += 1) registry.steer("ses-3", `inbox-${i}`);
+    for (let i = 1; i <= 16; i += 1) registry.withdrawSteer("ses-3", `inbox-${i}`);
+    stub.calls.releaseRunTask?.();
+    await running;
+    // The 17th steer was never recorded (bound 16), so withdrawing the
+    // recorded sixteen leaves nothing to fire.
+    expect(stub.calls.cancels).toBe(0);
+  });
+
+  it("surfaces _session/retrying as a sanitized text line during a live turn (N10)", async () => {
+    const replies: Array<{sessionID: string; rpcId: string; result: BridgeResult}> = [];
+    const stub = makeStubCreateAgent({ chunks: ["ok"], holdRunTask: true });
+    const registry = makeRegistry(stub, replies);
+    const parts: LanguageModelV3StreamPart[] = [];
+    const running = registry.run({
+      sessionID: "ses-3",
+      cwd: "/tmp/opencode-host-tools",
+      modelId: "fake-model-a",
+      prompt: [user("go")],
+      tools: toolSpecs,
+      onPart: (part) => parts.push(part),
+    });
+    await viWaitFor(() => expect(stub.calls.prompts).toHaveLength(1));
+    stub.calls.fireUnknownNotification("_session/retrying", {
+      sessionId: "sess-stub",
+      category: "rate-limit",
+      detail: "slow\u0007 down " + "x".repeat(400),
+    });
+    stub.calls.releaseRunTask?.();
+    await running;
+    const text = parts
+      .filter((part) => part.type === "text-delta")
+      .map((part) => (part.type === "text-delta" ? part.delta : ""))
+      .join("");
+    expect(text).toContain("[Vibe is retrying (rate-limit): slow down");
+    expect(text).not.toContain("\u0007");
+    expect(text).not.toContain("x".repeat(201));
+  });
+
+  it("drops retrying notices for other sessions and outside a live turn (N10)", async () => {
+    const replies: Array<{sessionID: string; rpcId: string; result: BridgeResult}> = [];
+    const stub = makeStubCreateAgent({ chunks: ["ok"], holdRunTask: true });
+    const registry = makeRegistry(stub, replies);
+    const parts: LanguageModelV3StreamPart[] = [];
+
+    // No entry/no turn yet: must be a harmless no-op.
+    stub.calls.fireUnknownNotification("_session/retrying", {
+      sessionId: "sess-stub",
+      detail: "early",
+    });
+
+    const running = registry.run({
+      sessionID: "ses-3",
+      cwd: "/tmp/opencode-host-tools",
+      modelId: "fake-model-a",
+      prompt: [user("go")],
+      tools: toolSpecs,
+      onPart: (part) => parts.push(part),
+    });
+    await viWaitFor(() => expect(stub.calls.prompts).toHaveLength(1));
+    stub.calls.fireUnknownNotification("_session/retrying", {
+      sessionId: "some-other-session",
+      detail: "not ours",
+    });
+    stub.calls.releaseRunTask?.();
+    await running;
+    const text = parts
+      .filter((part) => part.type === "text-delta")
+      .map((part) => (part.type === "text-delta" ? part.delta : ""))
+      .join("");
+    expect(text).not.toContain("retrying");
+  });
+
+  it("an unsolicited config_option_update forces model re-write and allowance re-check next turn (N10)", async () => {
+    const replies: Array<{sessionID: string; rpcId: string; result: BridgeResult}> = [];
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      eventsOnRun: [
+        {
+          sessionUpdate: "config_option_update",
+          configOptions: [
+            { id: "model", name: "Model", type: "select", currentValue: "fake-model-b" },
+          ],
+        },
+      ],
+    });
+    const registry = makeRegistry(stub, replies);
+    const runInput = {
+      sessionID: "ses-3",
+      cwd: "/tmp/opencode-host-tools",
+      modelId: "fake-model-a",
+      prompt: [user("go")],
+      tools: toolSpecs,
+    };
+    await registry.run(runInput);
+    const afterFirst = stub.calls.setModel.length;
+    await registry.run({ ...runInput, prompt: [user("go"), user("again")] });
+    // Without invalidation the pin would skip the write on turn two.
+    expect(stub.calls.setModel.length).toBeGreaterThan(afterFirst);
+    expect(stub.calls.setModel.at(-1)).toBe("fake-model-a");
+  });
+
   it("intersects pending wakes with the request and refuses replays", async () => {
     const replies: Array<{sessionID: string; rpcId: string; result: BridgeResult}> = [];
     const stub = makeStubCreateAgent({ chunks: ["ok"] });

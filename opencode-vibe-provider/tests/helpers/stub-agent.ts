@@ -70,6 +70,8 @@ export interface StubCalls {
   readonly loads: string[];
   creates: number;
   disposed: number;
+  readonly unknownListeners: Set<(event: { method: string; params: unknown }) => void>;
+  fireUnknownNotification(method: string, params: unknown): void;
 }
 
 function modelOption(
@@ -136,6 +138,10 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
     loads: [],
     creates: 0,
     disposed: 0,
+    unknownListeners: new Set(),
+    fireUnknownNotification(method: string, params: unknown): void {
+      for (const listener of [...calls.unknownListeners]) listener({ method, params });
+    },
   };
   const models = config.models ?? ["fake-model-a", "fake-model-b"];
   let active: SessionHandle | null = null;
@@ -156,6 +162,12 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
       },
       processManager: { killAllSync: () => 0 },
       client: {
+        onUnknownNotification: (listener: (event: { method: string; params: unknown }) => void) => {
+          calls.unknownListeners.add(listener);
+          return () => {
+            calls.unknownListeners.delete(listener);
+          };
+        },
         request: async (method: string, params?: unknown) => {
           if (method === "session/set_config_option") {
             const record = params as { configId?: string; value?: string };
@@ -166,6 +178,14 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
                 { id: record.configId ?? "thinking", currentValue: confirmed },
               ],
             };
+          }
+          if (method === "session/fork") {
+            const record = params as { messageId?: string };
+            calls.forks.push(record.messageId ?? "");
+            return { sessionId: "sess-forked" };
+          }
+          if (method === "session/close") {
+            return {};
           }
           if (method === "_identity/read") {
             return config.identity ?? { id: "acct-stub" };

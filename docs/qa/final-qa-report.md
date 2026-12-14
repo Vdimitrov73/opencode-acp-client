@@ -742,3 +742,52 @@ configurable. A running OpenCode serve must restart to load the fix.
 **GO** stands, with long streaming prompts no longer bounded by the old
 120 s wall clock. Note: the local `v0.1.0` tag (c3f1f37) predates this
 correction; retag at the fix commit (or release as v0.1.1) before pushing.
+
+## Phase C verification - N4/N6/N7/N9/N10 (2026-12-13, resolved/deferred items noted)
+
+Recorded from `docs/research/pvlpm-comparison.md` Phase C. Each item
+was reproduced or investigated before correction; results below are
+the executed evidence (no live model prompts used).
+
+- **N4 forks/reverts - Verified after correction.** Reproduced red:
+  `through(user)` collapsed to `before(user)` (boundary type was
+  discarded), revert targeted the last retained entry (real
+  `_rewind/to` drops the named entry - our fake implemented the
+  opposite and masked it), and `session.forked` names the child
+  session our handler never resolved. After the fix: 6 new boundary
+  unit cases (through/before user+assistant, revert user+assistant,
+  parent->child adoption) and wire e2e (through fork at journal-0,
+  rewind at journal-1) pass. Packed-entry before-edges fall back to
+  seeded restart by design.
+- **N6 withdrawn steers - Verified.** Bounded per-turn steer-id set;
+  withdrawal before acceptance suppresses the cancel (unit), one of
+  two steers withdrawn still fires, 17th steer beyond cap 16 never
+  recorded. Existing accepted-turn immediate steer unchanged.
+- **N7 elicitation handshake - Verified.** Finite-code refusal on a
+  live connection retries once without elicitation; refusal that ends
+  the connection surfaces the typed replacement signal and the facade
+  replaces the child only after confirmed teardown; transport death
+  (no code) never retries and normalizes to `ConnectionClosedError`.
+  5 in-process unit cases + 3 facade subprocess cases (fake-agent
+  `init-refuse-elicitation`, `init-refuse-elicitation-close`,
+  `init-crash`). One-retry limit pinned.
+- **N9 cacheRead - Verified no-op.** PVLPM's shipped conversion is
+  identical to ours; their 0.4.2 meter fix was the `noCache`
+  computation already ported in R7. No host-contract evidence supports
+  emitting `cacheRead: 0`; behavior pinned by 6 new tests
+  (absent/zero/positive/above-input/unknown-input/bracket paths).
+- **N10 profile switch + retrying - Verified.** Unsolicited
+  `config_option_update` drops pin + allowance check (next turn
+  re-writes model - wire-proven count 2). `_session/retrying`
+  surfaces one sanitized, capped line mid-turn (control char stripped,
+  400-char detail bounded); suppressed for other sessions / no live
+  turn (unit) and by the recovering/parked guards (same early return;
+  park/recovery choreography not separately exercised).
+
+Gates for the phase: root unit 256/256, root integration 49/49
+(prompt-idle flake from the pre-Phase-B run did not recur), provider
+unit 192/192, provider integration 25/25 including real-server
+loading, build/typecheck/lint clean, `audit:mandate` clean (111
+files). Remaining Phase C-adjacent limitations: win32 orphan
+containment (expected-failure assertion in CI), live-runtime fork
+verification (manual session only, by mandate).

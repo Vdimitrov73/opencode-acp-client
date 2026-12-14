@@ -18,6 +18,7 @@ export type AppErrorCode =
   | "request-cancelled"
   | "prompt-idle-timeout"
   | "not-installed"
+  | "elicitation-refused-ended"
   | "internal";
 
 /** Exit codes from docs/architecture.md 7.11: ok | failure | usage | not installed. */
@@ -41,6 +42,7 @@ const DEFAULT_EXIT_CODES: Readonly<Record<AppErrorCode, ExitCode>> = {
   "request-cancelled": 1,
   "prompt-idle-timeout": 1,
   "not-installed": 3,
+  "elicitation-refused-ended": 1,
   internal: 1,
 };
 
@@ -126,6 +128,18 @@ export class PromptIdleTimeoutError extends AppError {
 export class RequestCancelledError extends AppError {
   constructor(message: string, options: Omit<AppErrorOptions, "exitCode"> = {}) {
     super({ code: "request-cancelled", message, ...options });
+  }
+}
+
+/**
+ * The runtime refused the elicitation capability in `initialize` AND
+ * ended the connection doing so (N7). The client cannot retry on the
+ * dead connection; the owner may replace the child - but only after
+ * the refused child's teardown is confirmed, never beside it.
+ */
+export class ElicitationRefusedConnectionEndedError extends AppError {
+  constructor(message: string, options: Omit<AppErrorOptions, "exitCode"> = {}) {
+    super({ code: "elicitation-refused-ended", message, ...options });
   }
 }
 

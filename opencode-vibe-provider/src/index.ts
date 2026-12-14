@@ -495,7 +495,12 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
             sessions.noteWake(sessionID, inboxID);
           }
         } else if (type === "session.inbox.cancelled") {
-          if (inboxID !== null) sessions.withdrawWake(sessionID, inboxID);
+          if (inboxID !== null) {
+            sessions.withdrawWake(sessionID, inboxID);
+            // N6: a cancelled steer will never arrive; forget it so its
+            // recorded cancel does not fire on acceptance.
+            sessions.withdrawSteer(sessionID, inboxID);
+          }
         } else if (type === "session.inbox.delivery.changed") {
           if (textOf(props["delivery"]) === "steer" && inboxID !== null) {
             sessions.steer(sessionID, inboxID);
@@ -509,9 +514,14 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
           // committed so a later replay is refused, never redelivered.
           if (inboxID !== null) sessions.commitWake(sessionID, inboxID);
         } else if (type === "session.forked") {
-          const boundary = boundaryIdOf(props);
+          // N4: the event names the CHILD session (sessionID) plus the
+          // parent and a {type: "before"|"through", messageID} boundary.
+          const boundary = forkBoundaryOf(props);
+          const parentID = textOf(props["parentID"]);
           if (boundary !== null) {
-            void sessions.applyFork(sessionID, boundary).catch(() => undefined);
+            void sessions
+              .applyFork(sessionID, boundary, parentID ?? undefined)
+              .catch(() => undefined);
           }
         } else if (type === "session.revert.staged") {
           const boundary = boundaryIdOf(props);
@@ -699,6 +709,19 @@ function textOf(value: unknown): string | null {
 function eventTypeOf(record: Record<string, unknown>): string | null {
   const nested = asRecord(record["event"]);
   return textOf(nested?.["type"]) ?? textOf(record["name"]);
+}
+
+/** Fork boundary from a `session.forked` payload (N4). */
+function forkBoundaryOf(
+  props: Record<string, unknown>,
+): { readonly type: "before" | "through"; readonly messageID: string } | null {
+  const boundary = asRecord(props["boundary"]);
+  const messageID = textOf(boundary?.["messageID"]) ?? boundaryIdOf(props);
+  if (messageID === null) return null;
+  return {
+    type: textOf(boundary?.["type"]) === "through" ? "through" : "before",
+    messageID,
+  };
 }
 
 function boundaryIdOf(props: Record<string, unknown>): string | null {

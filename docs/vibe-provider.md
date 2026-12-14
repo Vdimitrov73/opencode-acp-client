@@ -149,23 +149,38 @@ either streams the install/upgrade command as the reply and spawns nothing.
   fix named, since nobody can answer it inside Vibe's MCP bound).
   Background subagent results arrive as wakes (committed ids persisted,
   replays refused); a message typed mid-turn steers (cancels) the live
-  turn. Lists are fixed when a Vibe session opens. The interpreter Vibe
+  turn - a steer withdrawn from the inbox before the turn is accepted
+  does not fire (N6). Lists are fixed when a Vibe session opens. The interpreter Vibe
   spawns `bridge.mjs` under is resolved absolutely at activation (N5,
   2026-12-13): `VIBE_AGENT_BRIDGE_BINARY` override if it resolves to an
   executable, else `node` on PATH, else the standard per-platform Node
   install locations - never `process.execPath` (under a packaged host
   that is not Node) and never the bare string `"node"`. When no Node
   resolves, the bridge stays disabled with a notice naming the reason
-  and the provider keeps serving. Default-off stands
-  until the four live-verification points in the roadmap (D4) pass in a
-  manual session; fake-agent coverage is in the unit suites.
-- **Lineage branches are native when mappable (Phase 3).** Journal
+  and the provider keeps serving. The four D4
+  live-verification points passed on 2026-12-12 in an isolated
+  interactive instance (`docs/qa/phase3-d4-live-verification.md`:
+  park/continuation, wake exactly-once, inbox id == carrying message
+  id by direct same-run comparison, permission-ask rejection).
+  Default-off remains the recorded owner decision (roadmap D4), not a
+  pending verification; wiring the `"auto"` mode is the separate N15
+  decision (D4 verified explicit-list mode live, not auto
+  advertisement). Fake-agent coverage is in the unit suites. This D4
+  record is distinct from F13 elicitation delivery (roadmap
+  section 14).
+- **Lineage branches are native when mappable (Phase 3; boundary
+  semantics completed in N4, 2026-12-13).** Journal
   entries (`{id, covers}`) are captured from `session/load` replays and
-  persisted. Host fork/revert events cut at the boundary's journal entry
-  (`session/fork` capability-gated; `_rewind/to` with `restoreFiles:
-  false` - OpenCode owns the tree); other providers' turns catch up in
-  one prompt instead of re-seeding. Unmappable boundaries fall back to a
-  seeded restart with a visible notice.
+  persisted. Host fork events carry a `{type: "before"|"through",
+  messageID}` boundary plus the parent session: `through` keeps the
+  boundary's journal entry, `before` the last entry ending before it,
+  and the child session adopts the forked Vibe session trimmed on its
+  first turn (the parent is untouched). Reverts remove the entry
+  containing the target (`_rewind/to` drops that entry and after;
+  `restoreFiles: false` - OpenCode owns the tree). Other providers'
+  turns catch up in one prompt instead of re-seeding. Unmappable
+  boundaries (including inside a packed seed entry with no edge) fall
+  back to a seeded restart with a visible notice.
 - **Prestart spare (Phase 3).** One warmed `vibe-acp` child is held per
   activation for the directory sessions actually spawn in; a same-cwd
   session adopts it and a replacement warms behind. It rides the same

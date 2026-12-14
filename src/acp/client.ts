@@ -30,6 +30,7 @@ import {
   AppError,
   AuthRequiredError,
   ConnectionClosedError,
+  ElicitationRefusedConnectionEndedError,
   PromptIdleTimeoutError,
   ProtocolError,
 } from "../core/errors.js";
@@ -119,6 +120,18 @@ export interface AcpClientOptions {
   readonly requestTimeoutMs?: number;
   readonly maxMessageBytes?: number;
   readonly platform?: Platform;
+}
+
+/**
+ * The finite JSON-RPC error code on a thrown value, or undefined when
+ * the failure carries none (transport death, our own string-coded
+ * AppErrors, timeouts). Only a runtime's own refusal has a numeric
+ * code - the SDK copies it onto the Error it rejects with.
+ */
+function jsonRpcCode(error: unknown): number | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const code = (error as { readonly code?: unknown }).code;
+  return typeof code === "number" && Number.isFinite(code) ? code : undefined;
 }
 
 interface Deferred {
@@ -290,29 +303,84 @@ export class AcpClient {
       });
 
       this.statusValue = "initializing";
-      const initializeOnce = (): Promise<InitializeResponse> =>
-        this.request<InitializeResponse>(
-          acp.methods.agent.initialize,
-          {
-            protocolVersion: acp.PROTOCOL_VERSION,
-            clientCapabilities: advertised,
-            clientInfo: this.options.clientInfo,
-          },
-          { timeoutMs: this.requestTimeoutMs },
-        );
+      // Initialize runs on the raw SDK request (timeout race only, no
+      // disconnect race): a refusal that also ends the connection must
+      // reach the catch below as the refusal itself, not as a generic
+      // connection-closed - otherwise N7 cannot tell refusal from death.
+      const initializeOnce = async (): Promise<InitializeResponse> => {
+        const context = this.context;
+        if (context === null) throw new ConnectionClosedError("ACP client app was not built");
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              new AppError({
+                code: "internal",
+                message: `ACP request initialize timed out after ${this.requestTimeoutMs}ms`,
+              }),
+            );
+          }, this.requestTimeoutMs);
+          timer.unref?.();
+        });
+        try {
+          const call = context.request<InitializeResponse, unknown>(
+            acp.methods.agent.initialize,
+            {
+              protocolVersion: acp.PROTOCOL_VERSION,
+              clientCapabilities: advertised,
+              clientInfo: this.options.clientInfo,
+            },
+          );
+          call.catch(() => undefined);
+          return await Promise.race([call, timeout]);
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+      };
       let init: InitializeResponse;
       try {
         init = await initializeOnce();
       } catch (error) {
         // Elicitation is UNSTABLE in ACP: a runtime may refuse the
-        // handshake over it. Retry once without the capability on the
-        // same connection; the session then lives without ask_user_question
-        // instead of failing the turn over a UI capability.
+        // handshake over it (N7). Only a confirmed capability refusal -
+        // a finite JSON-RPC error code, the runtime's own answer - is
+        // retried without the capability, once, and only on a connection
+        // still alive. A refusal that ended the connection surfaces as
+        // ElicitationRefusedConnectionEndedError so the owner can replace
+        // the child after confirmed teardown; transport failures (no
+        // numeric code) are never retried here.
+        const code = jsonRpcCode(error);
+        if (code === undefined) {
+          // Transport death mid-handshake: the SDK's own closed error
+          // carries no JSON-RPC code. Normalize it to our typed error
+          // when the connection is indeed gone; otherwise rethrow.
+          if (await this.connectionEnded()) {
+            throw new ConnectionClosedError(
+              "agent connection closed during initialize",
+              { cause: error },
+            );
+          }
+          throw error;
+        }
         if (this.elicitationDropped || advertised.elicitation === undefined) throw error;
         this.elicitationDropped = true;
+        if (await this.connectionEnded()) {
+          this.logger?.warn(
+            "elicitation capability refused and ended the connection; signalling child replacement",
+            { reason: String(error), code },
+          );
+          throw new ElicitationRefusedConnectionEndedError(
+            "agent refused the elicitation capability and ended the connection " +
+              "(JSON-RPC code " +
+              String(code) +
+              "); the child must be replaced after confirmed teardown",
+            { cause: error },
+          );
+        }
         advertised = advertisedFor();
         this.logger?.warn("elicitation capability refused; retrying initialize without it", {
           reason: String(error),
+          code,
         });
         init = await initializeOnce();
       }
@@ -668,6 +736,30 @@ export class AcpClient {
       exit: null,
       failure: new ConnectionClosedError(`ACP client closed: ${options.reason}`),
     });
+  }
+
+  /**
+   * Whether the connection has ended, allowing a short grace window
+   * for a close already under way to register (N7; the rejection we
+   * are handling and the close it caused are delivered in either
+   * order, and a refusal frame plus its close can straddle a few ms
+   * of stream flushing). The wait runs only on the initialize-failure
+   * path, never on success.
+   */
+  private async connectionEnded(): Promise<boolean> {
+    const connection = this.connection;
+    if (connection === null) return true;
+    const status = (): AcpClientStatus => this.readStatus();
+    if (status() === "closed" || status() === "failed") return true;
+    let ended = false;
+    void connection.closed.then(() => {
+      ended = true;
+    });
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 25);
+      timer.unref?.();
+    });
+    return ended || status() === "closed" || status() === "failed";
   }
 
   private handleDisconnect(info: ExitInfo | null, error: ConnectionClosedError | null): void {
