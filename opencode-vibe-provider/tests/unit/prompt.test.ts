@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ELICITATION_FALLBACK_GUIDANCE,
   MAX_TASK_CHARS_HARD_CAP,
   promptToTask,
   taskCharsForContext,
@@ -45,6 +46,10 @@ describe("promptToTask", () => {
     expect(task).toContain('[tool result read_file: {"type":"text","value":"file contents"}]');
     expect(task).toContain("User: Now summarize it.");
     expect(task).not.toContain("secret chain of thought");
+    // F13: the seed instructs the chat fallback for cancelled elicitations.
+    expect(task).toContain(ELICITATION_FALLBACK_GUIDANCE);
+    expect(ELICITATION_FALLBACK_GUIDANCE).toContain("do not say you are waiting");
+    expect(ELICITATION_FALLBACK_GUIDANCE).toContain("ordinary chat text");
   });
 
   it("degrades file parts to attachment labels", () => {

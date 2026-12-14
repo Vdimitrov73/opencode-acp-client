@@ -31,6 +31,8 @@ const SHARED_KEYS = [
   "idleTimeoutMinutes",
   "concurrency",
   "promptIdleTimeoutMs",
+  "elicitationUnseenGraceMs",
+  "elicitationTransport",
 ] as const;
 const FILE_ONLY_KEYS = [
   "containment",
@@ -48,6 +50,8 @@ export interface FileSettings {
   readonly idleTimeoutMinutes?: number | false;
   readonly concurrency?: number;
   readonly promptIdleTimeoutMs?: number;
+  readonly elicitationUnseenGraceMs?: number;
+  readonly elicitationTransport?: "loopback" | "plugin";
   readonly containment?: string;
   readonly allowPayg?: boolean;
   readonly thinking?: string | null;
@@ -63,6 +67,10 @@ export interface ResolvedOptions {
   readonly concurrency: number;
   /** Prompt inactivity window forwarded to the facade (default: facade's 300 s). */
   readonly promptIdleTimeoutMs?: number;
+  /** Unseen-form grace before elicitation cancels (default: bridge's 120 s). */
+  readonly elicitationUnseenGraceMs?: number;
+  /** Elicitation transport: loopback HTTP (default, live-visible) or plugin fallback. */
+  readonly elicitationTransport?: "loopback" | "plugin";
   readonly containment?: string;
   readonly allowPayg?: boolean;
   readonly thinking?: string | null;
@@ -153,6 +161,26 @@ function decodeSettings(
       out["promptIdleTimeoutMs"] = promptIdle;
     } else {
       warnings.push(`${source}: "promptIdleTimeoutMs" must be a positive integer and is ignored`);
+    }
+  }
+  const grace = record["elicitationUnseenGraceMs"];
+  if (grace !== undefined) {
+    if (typeof grace === "number" && Number.isInteger(grace) && grace >= 1) {
+      out["elicitationUnseenGraceMs"] = grace;
+    } else {
+      warnings.push(
+        `${source}: "elicitationUnseenGraceMs" must be a positive integer and is ignored`,
+      );
+    }
+  }
+  const transport = record["elicitationTransport"];
+  if (transport !== undefined) {
+    if (transport === "loopback" || transport === "plugin") {
+      out["elicitationTransport"] = transport;
+    } else {
+      warnings.push(
+        `${source}: "elicitationTransport" must be "loopback" or "plugin" and is ignored`,
+      );
     }
   }
   const containment = record["containment"];
@@ -278,6 +306,19 @@ export function resolveOptions(
       concurrency: pick(file.concurrency, plugin.concurrency) ?? 2,
       ...pick(file.promptIdleTimeoutMs, plugin.promptIdleTimeoutMs) !== undefined
         ? { promptIdleTimeoutMs: pick(file.promptIdleTimeoutMs, plugin.promptIdleTimeoutMs) }
+        : {},
+      ...pick(file.elicitationUnseenGraceMs, plugin.elicitationUnseenGraceMs) !== undefined
+        ? {
+            elicitationUnseenGraceMs: pick(
+              file.elicitationUnseenGraceMs,
+              plugin.elicitationUnseenGraceMs,
+            ),
+          }
+        : {},
+      ...pick(file.elicitationTransport, plugin.elicitationTransport) !== undefined
+        ? {
+            elicitationTransport: pick(file.elicitationTransport, plugin.elicitationTransport),
+          }
         : {},
       ...(file.containment === undefined ? {} : { containment: file.containment }),
       ...(file.allowPayg === undefined ? {} : { allowPayg: file.allowPayg }),

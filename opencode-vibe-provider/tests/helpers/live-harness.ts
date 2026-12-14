@@ -114,8 +114,10 @@ export function workspaceEnv(
     OPENCODE_CONFIG_DIR: workspace.config,
     OPENCODE_DB: workspace.database,
     XDG_DATA_HOME: workspace.data,
-    XDG_CACHE_HOME: workspace.cache,
+    // Service registration (service.json) lives under XDG state: isolate
+    // it per workspace or --service serves overwrite the real registry.
     XDG_STATE_HOME: workspace.state,
+    XDG_CACHE_HOME: workspace.cache,
     OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: "true",
     OPENCODE_SERVER_PASSWORD: SERVER_PASSWORD,
     // The CLI prefers OPENCODE_PASSWORD; pin it too so an ambient value in the
@@ -286,13 +288,20 @@ export async function startServe(
   workspace: Workspace,
   port: number,
   env: Readonly<Record<string, string>> = {},
-  options: { readonly password?: boolean } = {},
+  options: { readonly password?: boolean; readonly service?: boolean } = {},
 ): Promise<ServeHandle> {
   const logPath = join(workspace.root, `serve-${port}.log`);
   const fullEnv = workspaceEnv(workspace, env);
   const child = spawn(
     OPENCODE_BIN,
-    ["serve", "--port", String(port), "--hostname", "127.0.0.1"],
+    [
+      "serve",
+      "--port",
+      String(port),
+      "--hostname",
+      "127.0.0.1",
+      ...(options.service === true ? ["--service"] : []),
+    ],
     {
       cwd: workspace.project,
       env:

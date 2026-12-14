@@ -41,6 +41,7 @@ import { AttachmentStore, attachmentDirOf } from "./attachments.js";
 import { accountReaders } from "./billing.js";
 import { HostBridge } from "./bridge.js";
 import { resolveBridgeBinary } from "./bridge-binary.js";
+import { connectLoopbackForms } from "./form-service.js";
 import { handleElicitation, type FormSurface } from "./forms.js";
 import { opencodeConfigOf } from "./instructions.js";
 import { fileURLToPath } from "node:url";
@@ -159,15 +160,61 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
           liveManagers.delete(agent.processManager);
         };
       };
-      // Elicitation surface (R14): the host's own session.form domain.
-      // Using the plugin ctx means the surface is this host process by
-      // construction; when the domain is absent the capability is simply
-      // never advertised and everything else is unaffected.
-      const formSurface = formSurfaceOf(ctx);
-      const elicitation = formSurface
-        ? (request: unknown, ectx: { sessionID: string; signal: AbortSignal }) =>
-            handleElicitation(formSurface, request, ectx)
-        : undefined;
+      // Elicitation surface (R14, F13 loopback-first): prefer the local
+      // service's HTTP form API (PID-verified loopback; its form.created
+      // events carry the location tag attached clients require to render
+      // live). The plugin ctx.session.form domain is the fallback: forms
+      // there render only on client open/hydration, so the unseen grace
+      // applies to them (forms.ts). When neither surface connects, the
+      // capability is simply never advertised and everything else is
+      // unaffected (the host-tools bridge may still carry `question`).
+      const connectForms = async (): Promise<FormSurface | undefined> => {
+        if (options.elicitationTransport !== "plugin") {
+          const connection = await connectLoopbackForms({ hostPID: process.pid });
+          if (connection.surface !== undefined) return connection.surface;
+          if (options.elicitationTransport === "loopback") {
+            notifier.warn(
+              `elicitation: loopback form service unavailable (${connection.disabled ?? "unknown reason"}); questions will not be asked`,
+            );
+            return undefined;
+          }
+          notifier.warn(
+            `elicitation: loopback form service unavailable (${connection.disabled ?? "unknown reason"}); falling back to the plugin form surface`,
+          );
+        }
+        return formSurfaceOf(ctx);
+      };
+      const formHolder: { current?: FormSurface } = {
+        current: await connectForms(),
+      };
+      let reconnecting: Promise<void> | undefined;
+      const ensureFormSurface = async (): Promise<FormSurface | undefined> => {
+        const current = formHolder.current;
+        if (current !== undefined && current.usable?.() !== false) return current;
+        reconnecting ??= connectForms()
+          .then((surface) => {
+            formHolder.current = surface;
+          })
+          .finally(() => {
+            reconnecting = undefined;
+          });
+        await reconnecting;
+        return formHolder.current;
+      };
+      const elicitation =
+        formHolder.current === undefined
+          ? undefined
+          : async (request: unknown, ectx: { sessionID: string; signal: AbortSignal }) => {
+              const surface = await ensureFormSurface();
+              if (surface === undefined) return { action: "decline" as const };
+              return handleElicitation(
+                surface,
+                request,
+                ectx,
+                undefined,
+                options.elicitationUnseenGraceMs,
+              );
+            };
 
       // Host-tools bridge (R15): enabled only by an explicit hostTools
       // allowlist in vibe-agent.json (Phase 3 default OFF, D4). The

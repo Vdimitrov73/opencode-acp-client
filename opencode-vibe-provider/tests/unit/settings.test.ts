@@ -98,6 +98,35 @@ describe("resolveOptions", () => {
     expect(readSettingsFile(path).settings.promptIdleTimeoutMs).toBeUndefined();
   });
 
+  it("passes elicitationUnseenGraceMs through (file wins) and ignores invalid values", () => {
+    expect(
+      resolveOptions({ elicitationUnseenGraceMs: 8_000 }, {}).options.elicitationUnseenGraceMs,
+    ).toBe(8_000);
+    expect(
+      resolveOptions({ elicitationUnseenGraceMs: 8_000 }, { elicitationUnseenGraceMs: 30_000 })
+        .options.elicitationUnseenGraceMs,
+    ).toBe(30_000);
+    expect(resolveOptions({}, {}).options.elicitationUnseenGraceMs).toBeUndefined();
+    const invalid = resolveOptions({ elicitationUnseenGraceMs: -1 }, {});
+    expect(invalid.options.elicitationUnseenGraceMs).toBeUndefined();
+    expect(invalid.warnings.join(" ")).toContain("elicitationUnseenGraceMs");
+  });
+
+  it("passes elicitationTransport through (file wins) and ignores invalid values", () => {
+    expect(resolveOptions({ elicitationTransport: "plugin" }, {}).options.elicitationTransport).toBe(
+      "plugin",
+    );
+    expect(
+      resolveOptions(
+        { elicitationTransport: "plugin" },
+        { elicitationTransport: "loopback" },
+      ).options.elicitationTransport,
+    ).toBe("loopback");
+    const invalid = resolveOptions({ elicitationTransport: "pigeon" }, {});
+    expect(invalid.options.elicitationTransport).toBeUndefined();
+    expect(invalid.warnings.join(" ")).toContain("elicitationTransport");
+  });
+
   it("ignores a binary that is not an existing absolute file, with a warning", () => {
     const { options, warnings } = resolveOptions({ binary: "relative/vibe-acp" }, {});
     expect(options.binary).toBeUndefined();

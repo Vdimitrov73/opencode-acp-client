@@ -59,6 +59,7 @@ Options (all optional):
 | `idleTimeoutMinutes` | Minutes before an idle persistent session's Vibe child is retired (resume reopens it); `false`/`0` never retires; default 15 (deliberately longer than PVLPM's 5-minute `idleTimeout` default; recorded 2026-12-13 - the value only trades cold-start latency against idle `vibe-acp` processes). |
 | `concurrency` | Parallel model calls (one subprocess each); default 2, invalid values fall back to 2. |
 | `promptIdleTimeoutMs` | Silence window for a streaming prompt before it is cancelled (default 300000, the facade default; invalid values are ignored with a warning). Turns with ongoing updates are not bounded by total duration. |
+| `elicitationUnseenGraceMs` | Seconds-converted ms a Vibe question form may stay unanswered before the bridge cancels it and lets Vibe continue in chat (default 120000; see F13 limitation below). |
 
 ## Discovery
 
@@ -248,7 +249,20 @@ either streams the install/upgrade command as the reply and spawns nothing.
   `ctx.session.form`, Vibe's `ask_user_question` renders in OpenCode's own
   question dock (30-minute bound, password-format fields refused, URL
   elicitation refused). Hosts without the form domain simply never
-  advertise the capability; everything else is unaffected.
+  advertise the capability; everything else is unaffected. **Form
+  transport (F13):** the preferred surface is the local service's HTTP
+  form API over PID-verified loopback (`src/form-service.ts`, adapted
+  from PVLPM/opencode-vibe-agent): its `form.created` events carry the
+  location tag attached clients require, so forms render live in the
+  embedded TUI / desktop-managed service (verified on OpenCode 2.5.1).
+  When no registered service matches this process (e.g. a plain
+  `opencode serve` without `--service`), the bridge falls back to the
+  plugin `ctx.session.form` surface, whose events are untagged: forms
+  then render only on client open/hydration, and the bridge cancels a
+  form that stays unanswered for 120 s (`elicitationUnseenGraceMs`),
+  resolving as cancelled so Vibe restates the question in chat.
+  `elicitationTransport: "loopback" | "plugin"` selects the surface
+  explicitly (default: loopback with plugin fallback).
 
 ## Trust boundary
 

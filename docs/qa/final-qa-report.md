@@ -743,6 +743,198 @@ configurable. A running OpenCode serve must restart to load the fix.
 120 s wall clock. Note: the local `v0.1.0` tag (c3f1f37) predates this
 correction; retag at the fix commit (or release as v0.1.1) before pushing.
 
+## F13 - Plugin-created elicitation forms never reach live GUI/TUI clients (2026-12-12, mitigated)
+
+**Observed failure.** In a live WSL session the assistant turn parked on
+`ui.ask_user_question` (`status=running`, no output) while the chat text
+said it needed an answer; no question form appeared in the active
+client. The elicitation bridge would have waited up to 30 minutes.
+
+**Investigation (throwaway real serve, probe plugin, real TUI under pty;
+no model prompts sent).** The native `session.form` API works end to end
+through the plugin: create/list/get/reply/cancel, correct session
+association, answered-state resolution, and `form.replied` delivery to
+plugin subscribers all verified on OpenCode 2.5.1. The failure is in
+event tagging: HTTP-created forms publish `form.created` with
+`location:{directory}` in the envelope, while plugin-created forms
+(promise and effect flavors; an extra `location` create input is
+ignored) publish with **no location**, so location-scoped GUI/TUI
+subscribers miss them live. The same form renders in the TUI when it
+already exists at attach time (list hydration), and an HTTP-created form
+renders live. Form payloads are identical across paths; `Form.Detail`
+exposes no viewed signal (pending/answered/cancelled only). Native
+question-tool prompts are created server-side with location context and
+are unaffected.
+
+**Correction.** The native plugin form interface is retained (forms are
+created, hydrated on client open, and answered normally). `handleElicitation`
+now applies a 120 s unseen grace (`DEFAULT_UNSEEN_GRACE_MS`): a form still
+pending after the grace is cancelled host-side and the elicitation
+resolves as `cancel`, so Vibe restates the question in ordinary chat
+instead of the session hanging. Answers within the grace (including after
+reopen/hydration) resolve as before; abort and overall-timeout behavior
+unchanged; no orphaned forms (host-side cancel) or pending requests.
+
+**Coverage.** Unit: grace cancel and in-grace accept
+(`tests/unit/elicitation.test.ts`). Real-server:
+`tests/integration/form-visibility.test.ts` pins the API lifecycle, the
+upstream live-push gap (plugin-created form broadcast unscoped but not
+rendered live by the attached TUI), hydration rendering, and HTTP live
+rendering. End-to-end: `tests/integration/elicitation-e2e.test.ts`
+drives a fake ACP agent's mid-prompt `elicitation/create` through the
+real provider on a real serve - answering the created form via the form
+API resumes the turn with the answer, and grace expiry cancels the form
+(state `cancelled`, no orphan) with the turn continuing in chat.
+Interactive verification (pty TUI driven by keystrokes): the hydrated
+form's dock renders options + `enter submit` hints, a single Enter
+answers it, and the form resolves `answered` with the selected value.
+Native question tool comparison: the installed serve exposes no
+model-free trigger for the native question tool (no question routes in
+its OpenAPI surface, no CLI/SDK invoke path; it is model-invoked only),
+so comparison uses HTTP-created forms (server-internal creation path
+with location context, renders live in the TUI) as the proxy, isolating
+the failure to plugin-path event tagging. Gates: provider 182 tests
+(incl. real-server loading; load-sensitive boot flakes under
+full-suite sequencing are retried once at boot), root 245 unit + 46
+integration, build/typecheck/lint clean, mandate audit clean.
+
+**Remaining limitation.** Until OpenCode tags plugin-published
+`form.created` events with location, Vibe questions created mid-turn may
+not pop up in an already-open client; they render on session
+open/refresh within the grace window (interactive TUI answer by
+keystroke verified), after which the chat fallback applies. Desktop GUI
+live-push was not independently driven (no GUI automation available to
+the agent; desktop processes were present on the Windows host) - the
+same location-scoped subscription model applies, so verify once on the
+desktop client after restarting. A running serve must restart to load
+the mitigation.
+
+**Bridged-question fallback (tested).** When no elicitation surface
+connects (loopback-only on an unregistered plain serve) and the
+operator enables it file-only (`hostTools: ["question"]`), Vibe can
+call OpenCode's native `question` tool through the R15 bridge instead:
+the tool executes server-side, its dock renders **live** in the
+attached TUI (location-tagged by the server step path), Enter answers
+it, and the result returns over the bridge to resume the turn
+(proven end-to-end on a real serve with the fake agent's
+`bridge-question` scenario). The bridged path is not the default
+(bridge remains off unless explicitly enabled, per-tool allowlist,
+no permission bypass) and carries the bridged-call continuation bound
+rather than the 30-minute elicitation bound, so loopback elicitation
+stays preferred wherever a registered service exists.
+
+**Topology confirmation (upstream #49269, 2026-12-13).** Live
+inspection of the reporting machine matches the issue exactly: Desktop
+logs show `wsl sidecar ready { url: 'http://127.0.0.1:3855' }` (sidecar
+pid 190157, parent `/init`, plain `serve` on previously-used DB path);
+the shared background service was stopped with a stale registration
+(pid 176719 dead, `opencode service status` = stopped). In a Desktop
+WSL session the provider therefore loads in the sidecar, where loopback
+discovery cannot match (no live registration, or a foreign PID after
+`service start`) and correctly falls back to the untagged plugin
+surface - so Desktop, subscribed to the sidecar, gets no live
+`form.created` and the grace cancels the form. Isolated replication
+(two servers, one DB, real serve binaries):
+`form-visibility.test.ts` "two-server topology (#49269)" proves the
+session crosses via the shared database while `form.created` and the
+form itself never reach the other process (forms are process-local;
+the sidecar cannot even list the form). **Workaround (manual, user
+side):** start the shared service in WSL (`opencode service start`,
+or open the WSL TUI which manages it), then in Desktop add it as a
+*custom server* at the `service status` URL (49374; password from
+`service.json`, entered only in the Desktop UI) instead of the managed
+WSL integration. Provider then loads in the shared process, PID
+matches registration, loopback forms are tagged and render live -
+the embedded-TUI proof is the same topology. Desktop-side live
+rendering under this configuration remains a user-verifiable step;
+until then it is recorded as unverified, not claimed.
+
+### Revised release assessment (post-F13)
+
+**GO** stands with the mitigation. Elicitation remains advertised and
+functional; the residual gap is upstream live-push tagging, documented
+for users in `docs/troubleshooting.md`.
+
+**Loopback follow-up (2026-12-13, PVLPM comparison).** Re-examined
+against PVLPM/opencode-vibe-agent, whose bridge creates forms over the
+local service HTTP API (`Service.discover()` + `Service.headers()` +
+PID-verified `server.info()`), not the plugin ctx API. Versions
+verified independently: WSL serve binary 2.5.1; Windows Desktop
+bundled CLI (`resources/opencode-cli.version`) also 2.5.1 - so the
+location-tagging fixes are present in both, but only on the HTTP
+creation path. Adopted the loopback surface as primary
+(`src/form-service.ts`, `@opencode/client` 2.5.1): on registered-service
+topologies (embedded TUI backend, desktop-managed service,
+`serve --service`) plugin-created forms now carry the location tag and
+render **live** - proven end-to-end in the embedded TUI (fake-agent
+elicitation mid-turn -> dock appears -> Enter answers -> turn resumes
+with the answer). On a plain `opencode serve` (no registration; the
+manual 33087-style serve) discovery finds no matching service and the
+bridge falls back to the plugin surface with the 120 s unseen grace,
+exactly as before. `elicitationTransport` selects the surface
+explicitly. Desktop GUI live rendering under loopback remains
+user-verifiable (same serve/subscription model as the proven embedded
+TUI; not agent-driven).
+
+**Status of the preferred behaviour, precisely:** steps 1, 3, 4 and 5
+(form created under the correct session; select/custom answer; answer
+returns through ACP elicitation; Vibe resumes) are proven end-to-end,
+including an interactive pty-TUI answer by keystroke and a
+switch-away-and-back reconnect test (pending form does not render on
+the other session, re-renders on return, Enter answers it). Step 2 -
+the form *appearing live* in an already-open client - is **blocked
+upstream** on OpenCode 2.5.1: plugin-created `form.created` events lack
+the location tag location-scoped subscribers require (proven in the
+real TUI; HTTP-created forms prove the rendering path itself works).
+**Manual observations (user, OpenCode 2.5.1):** Windows OpenCode
+Desktop connected to the WSL serve showed no live question dock, and
+the WSL TUI likewise showed none - the live-display limitation affects
+both tested clients. Reopening/hydration rendering was verified only
+in the TUI; Desktop reopening was not separately verified and is not
+claimed here. Until OpenCode tags plugin-published form events,
+hydration rendering plus the 120 s grace-cancel chat fallback is the
+shipped behaviour; the pinned live-push gap test will fail when
+upstream fixes the tagging.
+
+**Cancellation behaviour (follow-up investigation).** In a manual
+Desktop test the model called `ui.ask_user_question` once; the tool
+returned `{"answers": [], "cancelled": true}` (consistent with the
+120 s unseen grace expiring on the invisible form; that turn ran
+2 m 11 s), yet the assistant then claimed it was waiting for an
+answer. Root cause: ACP decline/cancel responses carry no content
+channel (accept-only), and Vibe maps elicitation cancel to a denied
+tool result (`agent.py` cancel-denies mapping), so nothing in the
+result instructs the model to restate the question or forbids a
+"waiting" claim. Correction: the provider seed header now carries
+explicit fallback guidance (`ELICITATION_FALLBACK_GUIDANCE` in
+`src/prompt.ts`): on cancelled/declined with no answers, never claim
+to be waiting - restate the question as ordinary chat text. Semantics
+by path, unchanged: answered -> accept with values; user-dismissed or
+abort/overall-timeout -> cancel; unseen-grace expiry -> form cancelled
+host-side + cancel; form creation unavailable/gone -> decline. This is
+prompt-level guidance - model compliance cannot be guaranteed by the
+provider, and no orphaned forms or ACP requests remain on any path
+(unit + e2e covered).
+
+**Final status (2026-12-13, F13 consolidated commit).** Implemented
+and committed as one dedicated F13 change: PID-verified loopback
+primary (`src/form-service.ts`), plugin-surface fallback with the
+120 s unseen grace, chat-fallback seed guidance, and the tested
+bridged `question` fallback (bridge off by default). Re-verified
+2026-12-13: provider unit 192/192; real-server form-visibility 8/8,
+elicitation-e2e 4/4 (incl. loopback form live in the embedded TUI
+answered by Enter, grace expiry resuming in chat, no orphaned form),
+loading 1/1, provider fake-agent integration 12/12; root unit
+256/256 and integration 49/49; build/typecheck/lint clean,
+`audit:mandate` clean, packed smoke PASS. **Preserved limitation:
+Windows Desktop connected through the WSL-managed sidecar server
+does not receive live form delivery** (two-server topology pin,
+upstream #49269); the plugin fallback + grace-cancel chat path
+carries those sessions by design and is not claimed fixed. The
+shared-service + Desktop custom-server configuration remains the
+documented remedy, with Desktop-side live rendering recorded as
+unverified until observed by the user.
+
 ## Phase C verification - N4/N6/N7/N9/N10 (2026-12-13, resolved/deferred items noted)
 
 Recorded from `docs/research/pvlpm-comparison.md` Phase C. Each item

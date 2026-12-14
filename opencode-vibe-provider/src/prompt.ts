@@ -43,13 +43,27 @@ export function taskCharsForContext(contextTokens: number | undefined): number |
   return Math.min(Math.floor(contextTokens * CHARS_PER_TOKEN), MAX_TASK_CHARS_HARD_CAP);
 }
 
+/**
+ * Fallback instruction seeded with every provider task (F13): an ACP
+ * elicitation cancel/decline carries no content channel back to the
+ * model, so without this the model can misreport a cancelled question
+ * as still pending. The guidance makes the chat restatement explicit.
+ */
+export const ELICITATION_FALLBACK_GUIDANCE =
+  "If a question you asked with ui.ask_user_question comes back cancelled " +
+  "or declined with no answers, do not say you are waiting for an answer: " +
+  "the question was not answered, so restate it (with its options) as " +
+  "ordinary chat text in your reply and continue from the user's next message.";
+
 const HEADER =
   "You are Mistral Vibe running inside OpenCode: the user reads your replies " +
   "here and answers your approval asks here, and titles, compaction and slash " +
   "commands are OpenCode's, not your terminal's. Continue the conversation " +
   "below; the last user message is the current request. Filesystem, shell and " +
   "other tools you use run through your own Vibe tool loop under OpenCode's " +
-  "approval prompts.\n\n";
+  "approval prompts. " +
+  ELICITATION_FALLBACK_GUIDANCE +
+  "\n\n";
 
 /** One user message as delivered: rendered text plus its accepted images. */
 export interface ExtractedUserMessage {

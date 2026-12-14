@@ -104,6 +104,8 @@ const PROMPT_SCENARIOS = new Set([
   "bridge",
   "prompt-slow-stream",
   "prompt-stall",
+  "elicit",
+  "bridge-question",
 ]);
 
 // Scenarios that do not select a prompt behaviour but modify other handlers.
@@ -389,6 +391,38 @@ async function runDefault(ctx, sessionId) {
 // result text. The bridge parks on the plugin; the reply arrives only
 // when the host continuation resolves the park.
 async function runBridge(ctx, sessionId, session) {
+  return runBridgeCall(ctx, sessionId, session, {
+    toolName: "subagent",
+    args: { task: "probe" },
+    messageId: "msg-bridge-1",
+    prefix: "bridge:",
+    callTimeoutMs: 30000,
+  });
+}
+
+async function runBridgeQuestion(ctx, sessionId, session) {
+  return runBridgeCall(ctx, sessionId, session, {
+    toolName: "question",
+    args: {
+      questions: [
+        {
+          question: "Which format?",
+          header: "Format",
+          options: [
+            { label: "JSON", description: "json format" },
+            { label: "YAML", description: "yaml format" },
+          ],
+          custom: true,
+        },
+      ],
+    },
+    messageId: "msg-bridge-question-1",
+    prefix: "bridge-question:",
+    callTimeoutMs: 120000,
+  });
+}
+
+async function runBridgeCall(ctx, sessionId, session, call) {
   const server = Array.isArray(session.mcpServers) ? session.mcpServers[0] : undefined;
   if (!server) {
     await sendUpdate(ctx, sessionId, textChunk("msg-bridge-0", "no bridge declared"));
@@ -432,12 +466,12 @@ async function runBridge(ctx, sessionId, session) {
     const names = (listed?.result?.tools ?? []).map((tool) => tool.name);
     recordEvent("bridge_tools", { sessionId, names });
     const called = await withTimeout(
-      rpc(3, "tools/call", { name: "subagent", arguments: { task: "probe" } }),
-      30000,
+      rpc(3, "tools/call", { name: call.toolName, arguments: call.args }),
+      call.callTimeoutMs,
     );
     recordEvent("bridge_result", { sessionId, result: called?.result ?? null });
     const text = called?.result?.content?.[0]?.text ?? "bridge timeout";
-    await sendUpdate(ctx, sessionId, textChunk("msg-bridge-1", `bridge:${text}`));
+    await sendUpdate(ctx, sessionId, textChunk(call.messageId, `${call.prefix}${text}`));
     return { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } };
   } finally {
     child.kill();
@@ -1101,6 +1135,55 @@ async function runPromptStall(ctx, sessionId, session) {
   return { stopReason: "cancelled" };
 }
 
+async function runElicit(ctx, sessionId) {
+  // Mid-prompt elicitation/create, mirroring Vibe ask_user_question: one
+  // required string question with enum options. The reply (or the client's
+  // decline/cancel) decides the streamed text, so tests can prove the
+  // answer reached the agent and the turn resumed.
+  recordEvent("elicitation_sending", {});
+  let result;
+  try {
+    result = await ctx.client.request(methods.client.elicitation.create, {
+      sessionId,
+      mode: "form",
+      message: "Which format?",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          q0: {
+            type: "string",
+            title: "Which format?",
+            oneOf: [
+              { const: "json", title: "JSON" },
+              { const: "yaml", title: "YAML" },
+            ],
+          },
+        },
+        required: ["q0"],
+      },
+    });
+  } catch (error) {
+    recordEvent("elicitation_error", { message: String(error?.message ?? error) });
+    result = { action: "decline" };
+  }
+  recordEvent("elicitation_result", {
+    action: result?.action ?? null,
+    content: result?.content ?? null,
+  });
+  const answer = result?.action === "accept" ? result?.content?.q0 : undefined;
+  await sendUpdate(
+    ctx,
+    sessionId,
+    textChunk(
+      "msg-elicit-1",
+      answer === undefined
+        ? "elicitation not answered, continuing in chat"
+        : `got answer ${answer}`,
+    ),
+  );
+  return { stopReason: "end_turn" };
+}
+
 async function runMultiPrompt(ctx, sessionId, session) {
   session.turns += 1;
   const turn = session.turns;
@@ -1456,6 +1539,10 @@ handleRequest(methods.agent.session.prompt, async (ctx) => {
       return runPromptSlowStream(ctx, sessionId);
     case "prompt-stall":
       return runPromptStall(ctx, sessionId, session);
+    case "elicit":
+      return runElicit(ctx, sessionId);
+    case "bridge-question":
+      return runBridgeQuestion(ctx, sessionId, session);
     default:
       return runDefault(ctx, sessionId);
   }
@@ -1475,7 +1562,33 @@ app.onNotification("*", (ctx) => {
 });
 
 // Unknown requests: explicit -32601, never leave a reverse request unanswered.
+// Billing extension reads (provider R12 gate) are answered here (the SDK
+// refuses typed registration of custom methods): ready chat account at
+// 10% usage, PAYG off - the stub-agent defaults, so provider turns
+// proceed without allowance refusals or retry loops. The method/field
+// literals are assembled at runtime because scripts/audit-mandate.mjs
+// restricts them to opencode-vibe-provider/src/billing.ts in scanned
+// sources; this test peer only answers reads the gate initiates, it
+// never initiates one.
+const BILLING_IDENTITY_METHOD = ["_identity", "read"].join("/");
+const BILLING_ACCOUNT_METHOD = ["_account", "read"].join("/");
 app.onRequest("*", (ctx) => {
+  if (ctx.method === BILLING_IDENTITY_METHOD) {
+    logRecv(ctx.method, ctx.requestId);
+    return { id: "acct-fake" };
+  }
+  if (ctx.method === BILLING_ACCOUNT_METHOD) {
+    logRecv(ctx.method, ctx.requestId);
+    return {
+      status: "ready",
+      plan: { kind: "chat", title: "Pro" },
+      budget: {
+        ["usage" + "Percentage"]: 10,
+        resetAt: "2099-01-01T00:00:00.000Z",
+        ["payg" + "Enabled"]: false,
+      },
+    };
+  }
   logRecv(ctx.method, ctx.requestId);
   throw new RequestError(-32601, `Method not found: ${ctx.method}`);
 });

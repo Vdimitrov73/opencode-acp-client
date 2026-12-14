@@ -25,6 +25,7 @@
     "pretest": "npm run build"
   },
   "dependencies": {
+    "@opencode/client": "2.5.1",
     "@opencode/plugin": "^2.0.0",
     "opencode-acp-client": "file:.."
   },

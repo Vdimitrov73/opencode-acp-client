@@ -134,6 +134,30 @@ and usage updates reset the window, so long streaming turns are unbounded.
   after that still cancels the turn (by design - a stalled agent must not
   hang the session).
 
+## Vibe asks a question but no question UI appears
+
+Symptom: the turn shows a running `ui.ask_user_question` tool call, the
+chat text says the agent needs your answer, but no question form/dock
+appears in the GUI/TUI. This is the F13 upstream gap (OpenCode 2.5.1):
+forms created through the plugin API are broadcast without the location
+tag location-scoped clients subscribe to, so they don't pop up live
+(they render when you reopen/refresh the session; answers submitted
+then still resolve the elicitation if inside the grace window).
+
+- The bridge cancels an unanswered form after 120 s (`elicitationUnseenGraceMs`
+  plugin option / `vibe-agent.json` key) and resolves the elicitation as
+  cancelled; Vibe then continues and restates the question in ordinary
+  chat. Answer there instead of waiting for a form.
+- Workaround: reopening the session inside the grace window renders the
+  pending form (list hydration) and answering there resolves it normally.
+- Live rendering needs a *registered* service (`opencode serve --service`,
+  the embedded TUI backend, or the desktop-managed service): the bridge
+  discovers it loopback+PID-verified and its forms pop up live. A plain
+  `opencode serve` never registers, so the bridge falls back to the
+  plugin surface above. Force either path with `elicitationTransport`.
+- Native OpenCode `question` tool prompts are unaffected (created with
+  location context server-side).
+
 ## Permission prompt stuck
 
 In the provider plugin, prompts surface in OpenCode's permission UI; the

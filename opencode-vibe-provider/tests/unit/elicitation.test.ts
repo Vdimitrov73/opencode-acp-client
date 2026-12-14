@@ -179,4 +179,73 @@ describe("handleElicitation", () => {
     ).toEqual({ action: "decline" });
     expect(refused.created).toEqual([]);
   });
+
+  it("cancels an unanswered form after the unseen grace instead of waiting out the full bound (F13)", async () => {
+    const surface = fakeSurface(["pending"]);
+    const outcome = await handleElicitation(
+      surface,
+      formRequest({ q0: { type: "string", description: "?" } }),
+      ctx,
+      60_000,
+      700,
+    );
+    expect(outcome).toEqual({ action: "cancel" });
+    expect(surface.created).toHaveLength(1);
+    expect(surface.cancelled).toBe(1);
+  });
+
+  it("declines when form creation is unavailable, and cancels on user-cancelled form state", async () => {
+    const unavailable: FormSurface = {
+      create: async () => {
+        throw new Error("form domain unavailable");
+      },
+      get: async () => undefined,
+      cancel: async () => undefined,
+    };
+    expect(
+      await handleElicitation(
+        unavailable,
+        formRequest({ q0: { type: "string", description: "?" } }),
+        ctx,
+        5_000,
+      ),
+    ).toEqual({ action: "decline" });
+
+    const dismissed = fakeSurface(["cancelled"]);
+    expect(
+      await handleElicitation(
+        dismissed,
+        formRequest({ q0: { type: "string", description: "?" } }),
+        ctx,
+        5_000,
+      ),
+    ).toEqual({ action: "cancel" });
+  });
+
+  it("never grace-cancels a live-visible surface: a slow answer still accepts", async () => {
+    const surface = fakeSurface(["pending", "pending", "pending", { q0: "json" }]);
+    surface.liveVisible = true;
+    const outcome = await handleElicitation(
+      surface,
+      formRequest({ q0: { type: "string", description: "Format?", enum: ["json", "yaml"] } }),
+      ctx,
+      60_000,
+      50,
+    );
+    expect(outcome).toEqual({ action: "accept", content: { q0: "json" } });
+    expect(surface.cancelled).toBe(0);
+  });
+
+  it("still accepts an answer that arrives inside the unseen grace window", async () => {
+    const surface = fakeSurface(["pending", "pending", { q0: "json" }]);
+    const outcome = await handleElicitation(
+      surface,
+      formRequest({ q0: { type: "string", description: "Format?", enum: ["json", "yaml"] } }),
+      ctx,
+      60_000,
+      5_000,
+    );
+    expect(outcome).toEqual({ action: "accept", content: { q0: "json" } });
+    expect(surface.cancelled).toBe(0);
+  });
 });
