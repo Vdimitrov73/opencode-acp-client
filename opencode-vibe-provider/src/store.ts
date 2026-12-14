@@ -3,16 +3,20 @@
  *
  * Rows are ids, counts, hashes, references and metadata only - never
  * message text. Persistence is a single bounded JSON file in OpenCode's
- * config directory, written atomically (tmp + rename); a torn or
- * oversized file reads as empty rather than failing activation, which
- * costs one re-seed - the pre-R11 behaviour. The host `ctx.storage`
+ * config directory, written atomically (unique tmp + rename) under an
+ * exclusive lockfile covering the whole read/merge/write/rename
+ * sequence (N3), so concurrent processes cannot lose each other's
+ * rows; a torn or oversized file reads as empty rather than failing
+ * activation, which costs one re-seed - the pre-R11 behaviour. The
+ * host `ctx.storage`
  * Effect API exists, but its promise-context shape is unverified from
  * this plugin's ctx; the config-dir file matches the catalogue-cache
  * precedent and is testable without a live host. Recorded as a bounded
  * deviation in docs/implementation-roadmap.md (R11 notes).
  */
 
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ImageRef } from "./attachments.js";
 import type { Spend } from "./cost.js";
@@ -22,6 +26,113 @@ import type { WorkspaceTrust } from "opencode-acp-client/vibe";
 export const SESSION_STORE_VERSION = 1;
 export const MAX_SESSION_ROWS = 50;
 const MAX_STORE_BYTES = 1024 * 1024;
+
+/** Cross-process lock tuning for {@link FileSessionStore} (N3). */
+export interface FileSessionStoreOptions {
+  /** Max ms to wait for a live lock holder before the save fails closed. */
+  readonly lockWaitMs?: number;
+  /** Steal a lockfile older than this regardless of holder liveness. */
+  readonly lockStaleMs?: number;
+}
+
+const LOCK_WAIT_MS_DEFAULT = 5_000;
+const LOCK_STALE_MS_DEFAULT = 10_000;
+const LOCK_POLL_MS = 10;
+/** An unparseable lockfile (holder mid-create) is only stolen past this age. */
+const LOCK_UNPARSEABLE_GRACE_MS = 1_000;
+
+function pidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: alive but owned by another user. ESRCH: dead.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** Blocking poll sleep (saves are synchronous; Node permits Atomics.wait). */
+function sleepSync(ms: number): void {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    // No blocking sleep available: the caller's deadline bounds the spin.
+  }
+}
+
+function releaseStoreLock(lockPath: string, token: string): void {
+  try {
+    const holder = readFileSync(lockPath, "utf8").split("\n")[1];
+    if (holder === token) unlinkSync(lockPath);
+  } catch {
+    // Best effort: stale-lock recovery handles leftovers.
+  }
+}
+
+/**
+ * Removes the lockfile when its holder is provably gone: dead pid, or
+ * older than the stale bound, or unparseable past the create grace
+ * window. Returns true when the caller should retry acquiring
+ * immediately (lock gone or just unlinked).
+ */
+function stealIfStale(lockPath: string, staleMs: number): boolean {
+  let mtimeMs: number;
+  try {
+    mtimeMs = statSync(lockPath).mtimeMs;
+  } catch {
+    return true;
+  }
+  let pidText: string | undefined;
+  try {
+    pidText = readFileSync(lockPath, "utf8").split("\n")[0];
+  } catch {
+    return true;
+  }
+  const pid = pidText === undefined ? Number.NaN : Number.parseInt(pidText, 10);
+  const ageMs = Date.now() - mtimeMs;
+  const stale =
+    !Number.isInteger(pid) || pid <= 0
+      ? ageMs > LOCK_UNPARSEABLE_GRACE_MS
+      : ageMs > staleMs || (pid !== process.pid && !pidAlive(pid));
+  if (!stale) return false;
+  try {
+    unlinkSync(lockPath);
+  } catch {
+    // Another stealer won the race; the create retry arbitrates.
+  }
+  return true;
+}
+
+/**
+ * Acquires `<storePath>.lock` by exclusive create and returns its
+ * release. A live holder is polled until `waitMs` elapses; a holder
+ * that died (crash/kill mid-save) is stolen immediately, and any
+ * holder older than `staleMs` is stolen regardless. Exhaustion
+ * throws: callers treat a failed persist as refuse/stale, which is
+ * the fail-closed outcome (a lost update would be worse).
+ */
+function acquireStoreLock(storePath: string, waitMs: number, staleMs: number): () => void {
+  const lockPath = `${storePath}.lock`;
+  const token = randomUUID();
+  const deadline = Date.now() + waitMs;
+  let first = true;
+  for (;;) {
+    if (!first && Date.now() >= deadline) {
+      throw new Error(
+        `session store lock: timed out after ${waitMs}ms waiting for ${lockPath}`,
+      );
+    }
+    first = false;
+    try {
+      writeFileSync(lockPath, `${process.pid}\n${token}\n`, { encoding: "utf8", flag: "wx" });
+      return () => releaseStoreLock(lockPath, token);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    if (!stealIfStale(lockPath, staleMs)) sleepSync(LOCK_POLL_MS);
+  }
+}
 
 export interface InflightRecord {
   /** Per-message prompt fingerprints after this delivery (full new lineage). */
@@ -124,9 +235,12 @@ function isRow(value: unknown): value is SessionRow {
   );
 }
 
-/** One JSON file, atomic replace, bounded rows/bytes. */
+/** One JSON file, atomic replace under a cross-process lock, bounded rows/bytes. */
 export class FileSessionStore implements SessionStore {
-  constructor(private readonly path: string) {}
+  constructor(
+    private readonly path: string,
+    private readonly lockOptions: FileSessionStoreOptions = {},
+  ) {}
 
   load(): SessionRow[] {
     let text: string;
@@ -147,12 +261,34 @@ export class FileSessionStore implements SessionStore {
   }
 
   save(rows: readonly SessionRow[], deletedSessionIDs: readonly string[] = []): void {
-    // Re-read before writing so another process's rows survive (F3);
-    // tombstones (this process's deletions) still win over disk copies.
-    const merged = mergeRows(this.load(), rows, new Set(deletedSessionIDs));
-    const tmp = join(this.path + ".tmp");
-    writeFileSync(tmp, JSON.stringify(merged), "utf8");
-    renameSync(tmp, this.path);
+    // The whole read/merge/write/rename sequence runs under the lock
+    // (N3): a unique tmp name alone cannot stop a peer process from
+    // merge-reading our half-written tmp or overwriting rows it never
+    // saw. Re-read before writing so another process's rows survive
+    // (F3); tombstones (this process's deletions) still win over disk
+    // copies.
+    const release = acquireStoreLock(
+      this.path,
+      this.lockOptions.lockWaitMs ?? LOCK_WAIT_MS_DEFAULT,
+      this.lockOptions.lockStaleMs ?? LOCK_STALE_MS_DEFAULT,
+    );
+    try {
+      const merged = mergeRows(this.load(), rows, new Set(deletedSessionIDs));
+      const tmp = `${this.path}.${process.pid}.${randomUUID()}.tmp`;
+      try {
+        writeFileSync(tmp, JSON.stringify(merged), "utf8");
+        renameSync(tmp, this.path);
+      } catch (error) {
+        try {
+          unlinkSync(tmp);
+        } catch {
+          // Best-effort tmp cleanup; the save has already failed.
+        }
+        throw error;
+      }
+    } finally {
+      release();
+    }
   }
 }
 

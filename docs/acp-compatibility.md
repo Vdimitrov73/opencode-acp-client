@@ -1,6 +1,12 @@
 # ACP v1 compatibility matrix: opencode-acp-client <-> vibe-acp
 
 Final version (T20), matching the implemented client. Initial matrix: T06.
+
+> Correction (2026-12-13, N17): the `session/fork` and
+> `session/set_config_option` rows in 1.1 and the section 8.3 gap list
+> below are updated - both methods are implemented now. The rest of
+> this matrix is the T20 record (vibe 3.1.4 sources); other line
+> references are historical and were not refreshed.
 Sources:
 - `docs/research/vibe-harness.md` (T01) - vibe-acp behavior, cited as
   `vibe/<file>:<line>` (repo github.com/mistralai/mistral-vibe @ 3.1.4,
@@ -34,10 +40,10 @@ omitted so the agent cannot send it.
 | session/load (loadSession gate, replay, unknown id) | /protocol/v1/session-setup.md#loading-sessions | `methods.agent.session.load` | implemented only when `loadSession` is advertised; replays updates into the store; -32002 and -32602 become `SessionError` (`manager.ts:306-350, 494-511`) | Pages full stored history and replays it as `session/update` before responding (agent.py:573-599, 663-669). Unknown id -> -32602 "Session not found" (637-640) |
 | session/list | /protocol/v1/session-list.md | `methods.agent.session.list` | implemented only when `sessionCapabilities.list`; `nextCursor` followed opaquely (`manager.ts:281-305`) | `cursor` ignored (`del cursor`, agent.py:1055); no server-side pagination (1052-1071) |
 | session/resume (unstable) | /protocol/v1/session-setup.md#resuming-sessions | `methods.agent.session.resume` | not implemented (feature is recorded in the ledger but unused) | Re-creates a non-live session (agent.py:1158-1180); unstable |
-| session/fork (unstable) | /protocol/v1/session-setup.md | unstable surface | not implemented (fork is not in the stable SDK type) | Fork at a message id (agent.py:1125-1139); advertised in sessionCapabilities.fork |
+| session/fork (unstable) | /protocol/v1/session-setup.md | unstable surface (literal method name, absent from stable SDK types) | implemented when `sessionCapabilities.fork` is advertised: message id required, sent both top-level and in `_meta.messageId` (N2, 2026-12-13); forked handle becomes active (`src/session/manager.ts:518`) | Fork at a message id (agent.py:1125-1139); advertised in sessionCapabilities.fork |
 | session/close | /protocol/v1/session-setup.md#closing-active-sessions | `methods.agent.session.close` | implemented only when `sessionCapabilities.close`; -32002 or -32602 (vibe's SessionNotFoundError) treated as idempotent success (`manager.ts:352-372`) | Closes/removes the live session; unknown id -> SessionNotFoundError -32602 (agent.py:1006-1012) |
 | session/set_session_mode | /protocol/v1/session-modes.md | `methods.agent.session.setMode` | not implemented | Switches approval policy (agent.py:1074-1082) |
-| session/set_config_option | /protocol/v1/session-config-options.md | `methods.agent.session.setConfigOption` | not implemented; config updates received from the agent are rendered | Supported ids mode/agent/model/thinking/max_turns/max_tokens; other ids -> -32602 (agent.py:1085-1122) |
+| session/set_config_option | /protocol/v1/session-config-options.md | `methods.agent.session.setConfigOption` | implemented generically (`SessionManager.setConfigOption`, `src/session/manager.ts:227`; facade `setModel`/`setConfigOption`): advertised-choice validation plus snapshot confirmation, except `thought_level`, which is confirmed by write ack (F11); config updates received from the agent are rendered | Supported ids mode/agent/model/thinking/max_turns/max_tokens; other ids -> -32602 (agent.py:1085-1122) |
 | ext session/delete (`_/session/delete`) | /protocol/v1/session-delete.md | `methods.agent.session.delete` where advertised | not implemented | Ext method on the wire (agent.py:401-413, 1234) |
 
 ### 1.2 session/update variants (agent -> client notification)
@@ -247,8 +253,9 @@ instruction and the override hint. See the same transcript.
 
 - No live interactive prompt against the real harness has been run (requires
   explicit authorization and is billable).
-- `session/resume`, `session/fork`, `session/delete`, `set_session_mode` and
-  `set_config_option` are not implemented.
+- `session/resume`, `session/delete` and `set_session_mode` are not
+  implemented. (`session/fork` and `session/set_config_option` are
+  implemented; see the corrected 1.1 rows, updated 2026-12-13.)
 - Only protocol v1 is supported.
 
 ## 9. Consumers of this client

@@ -137,6 +137,32 @@ describe("provider plugin setup", () => {
     expect(compactionEvent.result?.summary).toContain("Objective:\nBuild the thing");
     expect(compactionEvent.result?.summary).toContain("- Ship it");
 
+    // N1: the retry veto is scoped to this provider and vetoes only
+    // Vibe-turn retries; another provider's decision is untouched.
+    const retryHook = hooks.find((hook) => hook.name === "retry");
+    expect(retryHook?.options).toEqual({ providerID: PROVIDER_ID });
+    const vibeRetryEvent = {
+      sessionID: "ses-retry",
+      agent: "build",
+      model: { providerID: PROVIDER_ID, id: "mistral-large-4" },
+      error: { name: "Error", message: "boom" },
+      attempt: 2,
+      decision: { retry: true, delay: 250 } as { retry: boolean; delay?: number },
+    };
+    (retryHook?.callback as (e: unknown) => void)(vibeRetryEvent);
+    expect(vibeRetryEvent.decision).toEqual({ retry: false });
+
+    const otherRetryEvent = {
+      sessionID: "ses-retry",
+      agent: "build",
+      model: { providerID: "anthropic", id: "claude-sonnet" },
+      error: { name: "Error", message: "boom" },
+      attempt: 1,
+      decision: { retry: true, delay: 250 } as { retry: boolean; delay?: number },
+    };
+    (retryHook?.callback as (e: unknown) => void)(otherRetryEvent);
+    expect(otherRetryEvent.decision).toEqual({ retry: true, delay: 250 });
+
     await cleanup();
     expect(disposed).toHaveBeenCalled();
     expect(process.listenerCount("exit")).toBe(listenersBefore);

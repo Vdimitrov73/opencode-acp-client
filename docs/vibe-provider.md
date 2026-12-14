@@ -12,8 +12,10 @@ the interaction needed; no delegation prompt is involved.
 The mechanism follows the public reference package
 `opencode-vibe-agent` (PVLPM): discovery from a throwaway vibe-acp session,
 models published through the provider editor, and an AI SDK `LanguageModelV3`
-backed by the ACP runtime. This implementation is deliberately narrower: no
-host-tools bridge; title requests are answered by a provider-scoped hook
+backed by the ACP runtime. This implementation differs in defaults and
+surfaces: the host-tools bridge exists but is off by default behind a
+file-only allowlist (Phase 3, D4; see Limitations below), and title
+requests are answered by a provider-scoped hook
 (cached Vibe title or first user line, no model call) since Phase 0. Each
 OpenCode session gets one
 persistent `vibe-acp` through the shared facade (`opencode-acp-client/vibe`)
@@ -54,7 +56,7 @@ Options (all optional):
 | `binary` | Absolute path to the `vibe-acp` executable (must exist; otherwise ignored and the facade discovery chain is used). |
 | `args` | Extra argv for `vibe-acp` (list of strings). |
 | `minVersion` | Runtime floor for the outdated placeholder (default `3.2.0`); `null` disables the check. |
-| `idleTimeoutMinutes` | Minutes before an idle persistent session's Vibe child is retired (resume reopens it); `false`/`0` never retires; default 15. |
+| `idleTimeoutMinutes` | Minutes before an idle persistent session's Vibe child is retired (resume reopens it); `false`/`0` never retires; default 15 (deliberately longer than PVLPM's 5-minute `idleTimeout` default; recorded 2026-12-13 - the value only trades cold-start latency against idle `vibe-acp` processes). |
 | `concurrency` | Parallel model calls (one subprocess each); default 2, invalid values fall back to 2. |
 | `promptIdleTimeoutMs` | Silence window for a streaming prompt before it is cancelled (default 300000, the facade default; invalid values are ignored with a warning). Turns with ongoing updates are not bounded by total duration. |
 

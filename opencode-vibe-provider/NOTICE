@@ -5,7 +5,8 @@ This package's compaction summary (src/compaction.ts), instruction dedup
 (src/usage.ts), turn streaming (src/stream.ts), generation router
 (src/router.ts), cost tracking (src/cost.ts), diagnostics (src/notify.ts),
 billing gate (src/billing.ts), elicitation mapping/forms (src/elicitation.ts,
-src/forms.ts) and the host-tool bridge (src/bridge.ts, src/bridge.mjs) are adapted from
+src/forms.ts, src/form-service.ts), the host-tool bridge (src/bridge.ts,
+src/bridge.mjs) and the host retry veto (in src/index.ts) are adapted from
 PVLPM/opencode-vibe-agent (https://github.com/PVLPM/opencode-vibe-agent),
 used under the MIT License:
 

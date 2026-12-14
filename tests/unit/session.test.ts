@@ -60,6 +60,8 @@ interface InProcessAgent {
   readonly newSessionParams: acp.NewSessionRequest[];
   readonly listParams: acp.ListSessionsRequest[];
   readonly setConfigOptionParams: acp.SetSessionConfigOptionRequest[];
+  /** Raw params of `session/fork` requests, captured by the wildcard handler. */
+  readonly forkParams: Array<Record<string, unknown>>;
   close(): void;
 }
 
@@ -102,6 +104,7 @@ function createAgent(config: AgentConfig = {}): InProcessAgent {
   const newSessionParams: acp.NewSessionRequest[] = [];
   const listParams: acp.ListSessionsRequest[] = [];
   const setConfigOptionParams: acp.SetSessionConfigOptionRequest[] = [];
+  const forkParams: Array<Record<string, unknown>> = [];
   let counter = 0;
 
   const handle: ProcessHandle = {
@@ -196,6 +199,12 @@ function createAgent(config: AgentConfig = {}): InProcessAgent {
     config.onCancel?.(ctx.params.sessionId);
   });
   app.onRequest("*", (ctx) => {
+    // session/fork is UNSTABLE ACP (absent from this SDK's method map),
+    // so the wildcard captures its raw params for wire assertions (N2).
+    if (ctx.method === "session/fork") {
+      forkParams.push(ctx.params as Record<string, unknown>);
+      return { sessionId: "sess-forked-1" };
+    }
     throw acp.RequestError.methodNotFound(ctx.method);
   });
   app.onNotification("*", () => undefined);
@@ -211,6 +220,7 @@ function createAgent(config: AgentConfig = {}): InProcessAgent {
     newSessionParams,
     listParams,
     setConfigOptionParams,
+    forkParams,
     close: () => {
       connection.close();
     },
@@ -865,6 +875,40 @@ describe("SessionManager capability gating", () => {
     ]);
     expect(harness.manager.sessions).toEqual(page.sessions);
     expect(harness.agent.listParams.at(-1)?.cwd).toBe(realpathSync(harness.project));
+  });
+});
+
+describe("SessionManager fork (N2 wire shape)", () => {
+  it("sends messageId both top-level and in _meta, and adopts the fork", async () => {
+    const harness = await startHarness({
+      // `fork` is unstable ACP: absent from this SDK's typings, read by
+      // the client through a structural cast (src/acp/client.ts).
+      capabilities: {
+        loadSession: true,
+        sessionCapabilities: { list: {}, close: {}, fork: {} },
+      } as unknown as acp.AgentCapabilities,
+    });
+    const handle = await harness.manager.newSession(harness.project);
+
+    const forked = await harness.manager.fork(handle.sessionId, "journal-3");
+
+    expect(forked.sessionId).toBe("sess-forked-1");
+    expect(harness.agent.forkParams).toHaveLength(1);
+    const params = harness.agent.forkParams[0] ?? {};
+    expect(params["sessionId"]).toBe(handle.sessionId);
+    expect(params["messageId"]).toBe("journal-3");
+    expect(params["_meta"]).toEqual({ messageId: "journal-3" });
+    expect(params["cwd"]).toBe(realpathSync(harness.project));
+  });
+
+  it("refuses fork before any wire traffic when the agent advertises none", async () => {
+    const harness = await startHarness();
+    const handle = await harness.manager.newSession(harness.project);
+
+    await expect(harness.manager.fork(handle.sessionId, "journal-3")).rejects.toBeInstanceOf(
+      CapabilityError,
+    );
+    expect(harness.agent.forkParams).toHaveLength(0);
   });
 });
 

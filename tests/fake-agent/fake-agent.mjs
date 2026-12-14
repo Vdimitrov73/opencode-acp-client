@@ -1248,7 +1248,14 @@ app.onRequest("session/fork", (params) => params, async (ctx) => {
     turns: 0,
     cancelled: false,
   });
-  recordEvent("session_fork", { sessionId, messageId, newSessionId: forkedId });
+  // N2 wire assertion: the boundary must arrive in _meta as well as
+  // top-level (Vibe's router drops unknown top-level fields).
+  recordEvent("session_fork", {
+    sessionId,
+    messageId,
+    metaMessageId: ctx.params?._meta?.messageId ?? null,
+    newSessionId: forkedId,
+  });
   persistState();
   if (hasScenario("model")) {
     return { sessionId: forkedId, configOptions: configOptionsFor(sessions.get(forkedId)) };

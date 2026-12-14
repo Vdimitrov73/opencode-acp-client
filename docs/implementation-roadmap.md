@@ -973,3 +973,59 @@ tests. Gates at correction time: root unit 245 + integration 46, provider
 `audit:mandate` clean (107 files). Delegate suites: the delegate package
 was removed at R19, so the provider/facade suites above are the applicable
 consumer coverage. A running OpenCode serve must restart to load the fix.
+## 15. N1/N2/N3/N17 implementation (2026-12-13, from docs/research/pvlpm-comparison.md)
+
+Four immediate items from the post-R19 PVLPM comparison, implemented
+without disturbing the F13 working tree (pre-change patch backed up to
+/tmp/opencode/pre-n123-wt.patch; all edits additive in shared files):
+
+- **N1 Host retry veto - Implemented + Verified.** `index.ts` registers
+  `ctx.session.hook("retry", ...)` scoped `{providerID: PROVIDER_ID}`
+  (shape verified in installed `@opencode/plugin` 2.5.1 promise types:
+  `SessionRetry`, mutable `decision`, `ModelHooks` provider scoping);
+  the handler re-checks `event.model.providerID` before setting
+  `decision = {retry: false}` and is disposed with the other session
+  hooks. Other providers' decisions are untouched (unit: vetoed for
+  `vibe-agent`, unchanged for `anthropic` - `plugin.test.ts`).
+- **N2 Fork `_meta.messageId` - Implemented + Verified.**
+  `SessionManager.fork` sends the boundary both top-level and in
+  `_meta` (Vibe's router drops unknown top-level fields per PVLPM).
+  Root unit wire test captures raw fork params (both fields present;
+  capability refusal sends nothing); fake agent records
+  `metaMessageId` and the provider fork e2e asserts it equals the
+  top-level id. Rewind unchanged.
+- **N3 FileSessionStore cross-process lock - Implemented + Verified.**
+  `save()` now runs the whole read/merge/write/rename sequence under
+  an exclusive lockfile (`wx` create, random token, token-checked
+  release): live holders are polled (default 5 s, then the save fails
+  closed - every caller already treats persist failure as
+  refuse/stale); holders with a dead pid, or older than the 10 s stale
+  bound, are stolen; unparseable lockfiles get a 1 s create grace.
+  Tmp files are pid+UUID named. Tombstones, 50-row/1 MiB bounds and
+  the v1 file format are unchanged; no new dependencies
+  (`node:crypto` `randomUUID` only). New `tests/unit/store.test.ts`:
+  in-process lock semantics (stale steal, live-holder timeout writes
+  nothing, unparseable grace, no tmp/lock leftovers) plus genuine
+  two-process tests against the built store (20+20 fat rows all
+  preserved) and killed-holder recovery (SIGKILL mid-loop, next writer
+  steals the dead lock). Discrimination check: with the pre-N3 store
+  temporarily restored, the two-process test fails (30/40 rows);
+  restored, 6/6 pass.
+- **N17 Documentation - Implemented.** `docs/acp-compatibility.md`:
+  fork and set_config_option rows corrected with a dated correction
+  note (T20 record otherwise preserved), section 8.3 gap list fixed.
+  `AGENTS.md` known-gaps corrected. `docs/vibe-provider.md`: stale
+  "no host-tools bridge" sentence replaced; the 15-minute idle default
+  recorded as a deliberate choice vs PVLPM's 5. Provider `NOTICE` now
+  lists `src/form-service.ts` and the retry veto. Historical QA and
+  architecture records untouched.
+
+Gates (2026-12-13): root build/typecheck/lint clean, `audit:mandate`
+clean (108 files), root unit 247/247 (245 + 2 fork tests). Provider
+build/typecheck clean, provider suite 189/189 (29 files; includes the
+6 new store tests). Root integration: `prompt-idle-timeout.test.ts`
+flaked twice under full parallel load (initialize >900 ms bound) and
+passes alone 2/2 - pre-existing timing sensitivity, unrelated to these
+changes (fork path untouched by that suite); re-run failing files
+alone per AGENTS.md before treating as a bug. No defaults changed, no
+security controls weakened, no commit made.

@@ -145,9 +145,11 @@ with an absolute junction - see `docs/troubleshooting.md`.
 ## Known gaps (do not pretend they are done)
 
 - No live multi-turn session against the real harness has run.
-- `session/resume`, `session/fork`, `session/delete` and `set_session_mode`
-  are not implemented; `set_config_option` is implemented only for the
-  plugin's per-call `model` selection (facade `setModel`).
+- `session/resume`, `session/delete` and `set_session_mode` are not
+  implemented. `session/fork` (capability-gated, `SessionManager.fork`)
+  and generic `session/set_config_option` (`SessionManager.setConfigOption`,
+  facade `setModel`/`setConfigOption`; the plugin uses model, thinking
+  and agent-reset selection) are implemented.
 - Protocol v1 only.
 - The former delegate plugin (`delegate_to_mistral_vibe`) and Ink TUI were
   removed (2026-12-12); their historical QA records stay under `docs/qa/`.

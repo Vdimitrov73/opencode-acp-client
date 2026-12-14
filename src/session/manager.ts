@@ -546,6 +546,12 @@ export class SessionManager {
       response = await this.client.request<ForkResponse>("session/fork", {
         sessionId,
         messageId,
+        // N2: also carry the boundary in `_meta`. Vibe's router drops
+        // unknown top-level fields (PVLPM/opencode-vibe-agent wire
+        // experience), so agents that read only `_meta` would
+        // otherwise fork at the wrong boundary; agents that read the
+        // top-level field are unaffected.
+        _meta: { messageId },
         cwd,
         mcpServers: [...(options.mcpServers ?? [])],
       });

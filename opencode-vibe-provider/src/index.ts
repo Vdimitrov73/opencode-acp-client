@@ -11,7 +11,9 @@
  * `ctx.session.hook` ("model.request" stamps the session directory the call
  * must run in; "compaction" answers host compaction deterministically with
  * no model call, src/compaction.ts; "title" answers title requests from
- * the cached Vibe title or the first user line, src/title.ts).
+ * the cached Vibe title or the first user line, src/title.ts; "retry"
+ * vetoes host retries of Vibe turns so a turn is never replayed into a
+ * persistent session).
  * The cleanup disposes the registrations and then the guard.
  *
  * Global process handlers: exactly one (`installReapOnlyGuard`), removed in
@@ -433,6 +435,23 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         { providerID: PROVIDER_ID },
       );
 
+      // Retry veto (N1): the host never replays a Vibe turn. A retried
+      // request would re-deliver a prompt into a persistent session
+      // whose delivery lineage and inflight state have already moved
+      // on, risking a duplicate send. Scoped to this provider at
+      // registration and re-checked against the event model, so other
+      // providers' retry decisions are untouched. (Adapted from
+      // PVLPM/opencode-vibe-agent's retry veto.)
+      const retryRegistration = await ctx.session.hook(
+        "retry",
+        (event) => {
+          if (String(event.model.providerID) === PROVIDER_ID) {
+            event.decision = { retry: false };
+          }
+        },
+        { providerID: PROVIDER_ID },
+      );
+
       // Host events: deletions, wakes/steer (R15), lineage branches (R16),
       // and bridged permission asks. One subscription, defensive parsing:
       // payload shapes are the host's, narrowed per field.
@@ -545,6 +564,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         await contextRegistration.dispose();
         await bridge?.stop().catch(() => undefined);
         await titleRegistration.dispose();
+        await retryRegistration.dispose();
         await compactionRegistration.dispose();
         await sessionRegistration.dispose();
         await sdkRegistration.dispose();

@@ -368,6 +368,8 @@ describe("vibe provider against the fake agent", () => {
     const events = readJsonl(eventsPath);
     const fork = events.find((event) => event["event"] === "session_fork");
     expect(fork?.["messageId"]).toBe("journal-0");
+    // N2: the same boundary must also arrive in `_meta.messageId`.
+    expect(fork?.["metaMessageId"]).toBe("journal-0");
     const prompts = events
       .filter((event) => event["event"] === "session_prompt")
       .map((event) => event["text"]);
