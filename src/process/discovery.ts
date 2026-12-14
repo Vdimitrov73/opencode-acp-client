@@ -94,10 +94,14 @@ export async function discoverExecutable(
   }
 
   // 3. Known install locations (official installer / uv tool layout).
+  // The default name falls back to the vibe locations; a caller asking
+  // for another bare name (e.g. the provider's bridge `node`, N5) may
+  // supply its own locations, and only those are searched.
   const usesDefaultName = requested.toLowerCase() === DEFAULT_EXECUTABLE;
-  if (usesDefaultName) {
-    const locations = deps.knownLocations ?? defaultKnownLocations(platform, env);
-    const knownNames = executableNames(DEFAULT_EXECUTABLE, platform);
+  const locations =
+    deps.knownLocations ?? (usesDefaultName ? defaultKnownLocations(platform, env) : []);
+  if (locations.length > 0) {
+    const knownNames = executableNames(requested, platform);
     for (const directory of locations) {
       for (const name of knownNames) {
         const candidate = paths.resolve(directory, name);
@@ -111,7 +115,7 @@ export async function discoverExecutable(
   return {
     found: false,
     executablePath: null,
-    source: usesDefaultName ? "known-location" : "path",
+    source: usesDefaultName || locations.length > 0 ? "known-location" : "path",
     probes,
     platform,
   };

@@ -40,6 +40,7 @@ import {
 import { AttachmentStore, attachmentDirOf } from "./attachments.js";
 import { accountReaders } from "./billing.js";
 import { HostBridge } from "./bridge.js";
+import { resolveBridgeBinary } from "./bridge-binary.js";
 import { handleElicitation, type FormSurface } from "./forms.js";
 import { opencodeConfigOf } from "./instructions.js";
 import { fileURLToPath } from "node:url";
@@ -169,13 +170,22 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         : undefined;
 
       // Host-tools bridge (R15): enabled only by an explicit hostTools
-      // allowlist in vibe-agent.json (Phase 3 default OFF, D4). A bind
-      // failure disables the bridge with a notice, never the provider.
-      const bridgeEnabled = Array.isArray(options.hostTools) && options.hostTools.length > 0;
-      const bridge = bridgeEnabled
-        ? new HostBridge(
+      // allowlist in vibe-agent.json (Phase 3 default OFF, D4). The
+      // interpreter Vibe spawns bridge.mjs under is resolved absolutely
+      // (N5: VIBE_AGENT_BRIDGE_BINARY override, then PATH, then the
+      // standard Node locations - never process.execPath, which under a
+      // packaged host is not Node). When no Node resolves, the bridge
+      // stays disabled with a notice and the provider keeps serving; a
+      // bind failure likewise disables the bridge, never the provider.
+      const bridgeRequested =
+        Array.isArray(options.hostTools) && options.hostTools.length > 0;
+      let bridge: HostBridge | undefined;
+      if (bridgeRequested) {
+        const resolution = await resolveBridgeBinary();
+        if (resolution.ok) {
+          bridge = new HostBridge(
             {
-              binary: process.env["VIBE_AGENT_BRIDGE_BINARY"] ?? "node",
+              binary: resolution.binary,
               script: fileURLToPath(new URL("./bridge.mjs", import.meta.url)),
               onDisabled: (message) => notifier.warn(message),
             },
@@ -188,8 +198,11 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
                 sessionsHolder.current?.handleBridgeCancel(sessionID, rpcId),
               onClose: (sessionID) => sessionsHolder.current?.handleBridgeClose(sessionID),
             },
-          )
-        : undefined;
+          );
+        } else {
+          notifier.warn(resolution.detail);
+        }
+      }
 
       // Persistent per-OpenCode-session Vibe sessions (Tier 2); the language
       // model falls back to ephemeral calls when no session id is present.

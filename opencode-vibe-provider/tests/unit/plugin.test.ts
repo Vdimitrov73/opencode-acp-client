@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createProviderPlugin } from "../../src/index.js";
@@ -188,5 +188,44 @@ describe("provider plugin setup", () => {
     expect(added[0]?.models[0]?.["name"]).toBe("Vibe Agent unavailable");
 
     await cleanup();
+  });
+
+  it("keeps serving when hostTools is on but the bridge node override is invalid (N5)", async () => {
+    const sessionDir = mkdtempSync(join("/tmp/opencode", "provider-plugin-"));
+    dirs.push(sessionDir);
+    writeFileSync(
+      join(sessionDir, "vibe-agent.json"),
+      JSON.stringify({ hostTools: ["question"] }),
+      "utf8",
+    );
+    const previous = process.env["VIBE_AGENT_BRIDGE_BINARY"];
+    process.env["VIBE_AGENT_BRIDGE_BINARY"] = "/missing/node-xyz";
+    try {
+      const { ctx, added } = makeContext(sessionDir);
+      const plugin = createProviderPlugin({
+        settingsPath: join(sessionDir, "vibe-agent.json"),
+        catalogCachePath: join(sessionDir, "catalog.json"),
+        sessionStorePath: join(sessionDir, "sessions.json"),
+        attachmentDir: join(sessionDir, "attachments"),
+        discover: async () => ({
+          kind: "ok",
+          image: true,
+          models: [{ id: "fake-model-a", thinking: ["low"] }],
+        }),
+      });
+      const listenersBefore = process.listenerCount("exit");
+      const cleanup = await plugin.setup(ctx as never);
+      if (cleanup === undefined) throw new Error("setup must return a cleanup");
+
+      // Bridge unresolved -> disabled with a notice; provider unaffected.
+      expect(added).toHaveLength(1);
+      expect(added[0]?.models[0]?.["name"]).toBe("fake-model-a");
+
+      await cleanup();
+      expect(process.listenerCount("exit")).toBe(listenersBefore);
+    } finally {
+      if (previous === undefined) delete process.env["VIBE_AGENT_BRIDGE_BINARY"];
+      else process.env["VIBE_AGENT_BRIDGE_BINARY"] = previous;
+    }
   });
 });

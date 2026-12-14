@@ -1029,3 +1029,70 @@ passes alone 2/2 - pre-existing timing sensitivity, unrelated to these
 changes (fork path untouched by that suite); re-run failing files
 alone per AGENTS.md before treating as a bug. No defaults changed, no
 security controls weakened, no commit made.
+## 16. Phase B: N11 (Windows CI / tree verification / packed smoke) + N5 (bridge Node discovery) (2026-12-13)
+
+From docs/research/pvlpm-comparison.md Phase B. F13 + N1/N2/N3/N17
+working-tree changes preserved (pre-change backup
+/tmp/opencode/pre-phaseB-wt.patch; edits additive in shared files).
+
+- **N5 bridge Node discovery - Implemented + Verified.** New
+  `opencode-vibe-provider/src/bridge-binary.ts`: resolves the interpreter
+  Vibe spawns `bridge.mjs` under via the core discovery chain -
+  `VIBE_AGENT_BRIDGE_BINARY` override first (validated; an invalid
+  override fails closed to "bridge disabled", never silently falls
+  through to another install), then `node` on PATH, then standard
+  per-platform Node locations (win32 `ProgramFiles\nodejs` etc.,
+  darwin `/opt/homebrew/bin`, linux `/usr/local/bin`). Never the bare
+  string `"node"`, never `process.execPath`. Core support:
+  `discoverExecutable` now honors caller-supplied known locations for
+  non-default bare names, and the facade re-exports
+  `discoverExecutable`/`resolveExecutable` + discovery types.
+  `index.ts` resolves only when `hostTools` is requested; on failure it
+  warns with the resolver's diagnostic and leaves the bridge undefined
+  (provider keeps serving; sessions advertise no bridge tools).
+  Tests: `bridge-binary.test.ts` (7: PATH hit, restricted-PATH known
+  location, win32 `.exe`, valid/bare/invalid overrides, missing
+  everywhere incl. execPath-not-consulted), core discovery custom-name
+  tests (2) in `process.test.ts`, plugin-level invalid-override test
+  (provider publishes models, bridge disabled, exit listeners restored).
+- **N11 process-tree verification - Implemented (Linux-verified;
+  Windows expectations encoded for CI).** New fixture
+  `tests/fake-agent/tree-fixture.mjs` (root -> child -> grandchild,
+  pid files, hang) with two `process.test.ts` cases that run on ALL
+  platforms (not gated by HAS_SUBPROCESS_TESTS): intact tree is fully
+  killed by shutdown on Linux (verified locally); orphaned grandchild
+  (intermediate parent exits) is reached by the POSIX process-group
+  kill (verified locally) and is a **documented miss on win32**
+  (`taskkill /T` walks the live parent chain; the reparented
+  grandchild survives) - asserted as the expected outcome with direct
+  test cleanup, not marked passing. The win32 side is verified by the
+  new CI job's first run, not by a local Windows host (none here).
+- **N11 Windows CI - Implemented (pending first-runner evidence).**
+  `.github/workflows/ci.yml` gains `verify-windows` (windows-latest,
+  Node 20): root build + `tests/unit/process.test.ts`, provider
+  build/typecheck + full `tests/unit`. The comprehensive Linux suite
+  (all integration + loading) stays on Ubuntu. YAML validated locally;
+  the exact job commands were run locally on Linux (green, below).
+- **N11 packed-artifact smoke - Implemented + Verified locally.**
+  `scripts/smoke-packed.mjs` (Node builtins, async `spawn` only -
+  lint/audit clean): packs both packages, installs each tarball in a
+  clean temp tree, asserts contents + runtime deps
+  (`@agentclientprotocol/sdk`, `zod`, `diff`; `@opencode/plugin`),
+  runs the installed CLI `--check` against the fake agent
+  (`result: ok`), asserts provider `dist/bridge.mjs`, and imports the
+  installed provider entry. The provider's `file:..` workspace dep is
+  rewritten in the staged copy to the staged root package (the shape a
+  published pair would have). Wired into the Ubuntu CI job.
+
+Gates (2026-12-13): root build/typecheck/lint clean, audit clean
+(111 files); root unit 251/251 (247 + 2 discovery + 2 tree); provider
+unit 174/174; provider fake-agent integration 10/10 (bridge-wiring
+change regression check); root cli/vibe/acp integration 18/18;
+packed smoke PASS (local + script is CI-wired). Full provider suite
+not re-run this phase (last full run 189/189 at sec. 15; Phase B
+touches bridge construction only, covered by unit + fake-agent
+integration above). Remaining limitations: win32 orphan containment
+(see above; Job Objects remain the only known fix and stay rejected
+per comparison sec. 7 - Bun FFI vs Node portability); Windows CI
+first-runner results pending; macOS paths remain unit-simulated.
+No commit made.

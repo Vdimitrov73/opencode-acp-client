@@ -149,7 +149,14 @@ either streams the install/upgrade command as the reply and spawns nothing.
   fix named, since nobody can answer it inside Vibe's MCP bound).
   Background subagent results arrive as wakes (committed ids persisted,
   replays refused); a message typed mid-turn steers (cancels) the live
-  turn. Lists are fixed when a Vibe session opens. Default-off stands
+  turn. Lists are fixed when a Vibe session opens. The interpreter Vibe
+  spawns `bridge.mjs` under is resolved absolutely at activation (N5,
+  2026-12-13): `VIBE_AGENT_BRIDGE_BINARY` override if it resolves to an
+  executable, else `node` on PATH, else the standard per-platform Node
+  install locations - never `process.execPath` (under a packaged host
+  that is not Node) and never the bare string `"node"`. When no Node
+  resolves, the bridge stays disabled with a notice naming the reason
+  and the provider keeps serving. Default-off stands
   until the four live-verification points in the roadmap (D4) pass in a
   manual session; fake-agent coverage is in the unit suites.
 - **Lineage branches are native when mappable (Phase 3).** Journal

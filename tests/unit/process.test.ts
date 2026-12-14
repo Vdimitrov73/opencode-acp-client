@@ -8,8 +8,9 @@
  */
 
 import { spawn as spawnChild } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { AppError, ConfigError, NotInstalledError, StartupTimeoutError } from "../../src/core/errors.js";
 import type { DiscoveryProbe, Platform } from "../../src/core/process.js";
@@ -255,6 +256,45 @@ describe("executable discovery", () => {
     expect(result.found).toBe(true);
     expect(result.executablePath).toBe(expected);
     expect(result.source).toBe("known-location");
+  });
+
+  it("searches caller-supplied known locations for a non-default bare name (N5)", async () => {
+    const expected = "/opt/custom-bin/node";
+    const probe = async (candidate: string): Promise<DiscoveryProbe> => {
+      const executable = candidate === expected;
+      return { path: candidate, exists: executable, executable };
+    };
+
+    const result = await discoverExecutable("node", {
+      platform: "linux",
+      env: { PATH: "/nothing-here" },
+      cwd: "/work",
+      knownLocations: ["/opt/custom-bin"],
+      probe,
+    });
+
+    expect(result.found).toBe(true);
+    expect(result.executablePath).toBe(expected);
+    expect(result.source).toBe("known-location");
+  });
+
+  it("does not search the default vibe locations for a non-default name", async () => {
+    const seen: string[] = [];
+    const probe = async (candidate: string): Promise<DiscoveryProbe> => {
+      seen.push(candidate);
+      return { path: candidate, exists: false, executable: false };
+    };
+
+    const result = await discoverExecutable("node", {
+      platform: "linux",
+      env: { PATH: "/x", HOME: "/home/tester" },
+      cwd: "/work",
+      probe,
+    });
+
+    expect(result.found).toBe(false);
+    expect(result.source).toBe("path");
+    expect(seen.some((candidate) => candidate.includes("vibe"))).toBe(false);
   });
 
   it("throws NotInstalledError with official install instructions", async () => {
@@ -700,6 +740,121 @@ describe("shutdown ladder", () => {
       }
     },
   );
+});
+
+describe("process-tree containment (N11)", () => {
+  const FIXTURE = join(
+    dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "fake-agent",
+    "tree-fixture.mjs",
+  );
+
+  async function readPidWhenReady(dir: string, name: string): Promise<number> {
+    let pid = 0;
+    await waitFor(
+      () => {
+        try {
+          pid = Number.parseInt(readFileSync(join(dir, name), "utf8"), 10);
+          return Number.isInteger(pid) && pid > 1;
+        } catch {
+          return false;
+        }
+      },
+      `${name} in ${dir}`,
+      10_000,
+    );
+    return pid;
+  }
+
+  async function waitDead(pid: number, timeoutMs = 5_000): Promise<boolean> {
+    try {
+      await waitFor(() => !_isProcessAlive(pid), `pid ${pid} to die`, timeoutMs);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function cleanupPid(pid: number): void {
+    // Test cleanup only - direct kill so a failed expectation never leaks
+    // a hanging fixture process into the CI runner.
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+  }
+
+  // Unlike the older shutdown tests these run on win32 too: N11 exists to
+  // verify the taskkill tree path on the platform it was written for.
+  it("kills the whole intact tree on shutdown (child + grandchild)", async () => {
+    const cwd = mkTmp("tree-intact");
+    const manager = createManager();
+    const handle = await manager.spawnAgent({
+      executable: NODE,
+      args: [FIXTURE, "tree", cwd],
+      cwd,
+      startupTimeoutMs: 5_000,
+    });
+    const childPid = await readPidWhenReady(cwd, "child.pid");
+    const grandchildPid = await readPidWhenReady(cwd, "grandchild.pid");
+    expect(_isProcessAlive(childPid)).toBe(true);
+    expect(_isProcessAlive(grandchildPid)).toBe(true);
+    try {
+      await handle.shutdown("test-tree", {
+        stdinEndWaitMs: 150,
+        termWaitMs: 500,
+        killWaitMs: 1_000,
+        postExitDrainMs: 100,
+      });
+      expect(await waitDead(childPid)).toBe(true);
+      expect(await waitDead(grandchildPid)).toBe(true);
+    } finally {
+      cleanupPid(childPid);
+      cleanupPid(grandchildPid);
+    }
+  });
+
+  it("orphaned grandchild (intermediate parent exits): reached on POSIX, documented miss on win32", async () => {
+    const cwd = mkTmp("tree-orphan");
+    const manager = createManager();
+    const handle = await manager.spawnAgent({
+      executable: NODE,
+      args: [FIXTURE, "orphan", cwd],
+      cwd,
+      startupTimeoutMs: 5_000,
+    });
+    const childPid = await readPidWhenReady(cwd, "child.pid");
+    const grandchildPid = await readPidWhenReady(cwd, "grandchild.pid");
+    // The intermediate parent exits on its own; the grandchild is reparented.
+    expect(await waitDead(childPid, 10_000)).toBe(true);
+    expect(_isProcessAlive(grandchildPid)).toBe(true);
+    try {
+      await handle.shutdown("test-orphan", {
+        stdinEndWaitMs: 150,
+        termWaitMs: 500,
+        killWaitMs: 1_000,
+        postExitDrainMs: 100,
+      });
+      const grandchildDead = await waitDead(grandchildPid, 3_000);
+      if (testPlatform() === "win32") {
+        // KNOWN LIMITATION (verified expectation, not a pass): taskkill /T
+        // walks the live parent chain, and the reparented grandchild is
+        // outside it, so it survives the root's shutdown. Recorded in
+        // docs/research/pvlpm-comparison.md (N11) and roadmap sec. 16; do
+        // not flip this without a containment change (e.g. Job Objects).
+        expect(grandchildDead).toBe(false);
+      } else {
+        // POSIX: the grandchild shares the root's process group, so the
+        // group signal reaches it despite the dead intermediate parent.
+        expect(grandchildDead).toBe(true);
+      }
+    } finally {
+      cleanupPid(grandchildPid);
+    }
+    expect(await waitDead(grandchildPid)).toBe(true);
+  });
 });
 
 describe("client-crash guards", () => {
