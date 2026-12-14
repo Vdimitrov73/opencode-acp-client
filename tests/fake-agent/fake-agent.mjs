@@ -1059,11 +1059,12 @@ async function runConnLoss(ctx, sessionId) {
 }
 
 async function runPromptSlowStream(ctx, sessionId) {
-  // Twelve chunks 120 ms apart (~1.4 s total) with a thought chunk mixed in:
-  // long enough to outlive a short fixed request timeout, short enough for
-  // tests. The idle-timeout regression suite scales the client's timeouts
-  // down instead of waiting real minutes.
-  for (let index = 0; index < 12; index += 1) {
+  // Twenty-four chunks 250 ms apart (~6 s total) with a thought chunk mixed
+  // in: long enough to outlive the fixed request timeout used by the
+  // idle-timeout regression suite (4 s), with margins on both sides large
+  // enough that scheduling jitter under parallel test load cannot cross
+  // either bound (handshake << 4 s; stream >> 4 s; gaps << idle window).
+  for (let index = 0; index < 24; index += 1) {
     if (index === 5) {
       await sendUpdate(ctx, sessionId, {
         sessionUpdate: "agent_thought_chunk",
@@ -1072,9 +1073,9 @@ async function runPromptSlowStream(ctx, sessionId) {
       });
     }
     await sendUpdate(ctx, sessionId, textChunk("msg-slow-1", `slow chunk ${index} `));
-    await delay(120);
+    await delay(250);
   }
-  recordEvent("slow_stream_done", { chunks: 12 });
+  recordEvent("slow_stream_done", { chunks: 24 });
   return { stopReason: "end_turn" };
 }
 

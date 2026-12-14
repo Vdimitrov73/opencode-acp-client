@@ -6,8 +6,8 @@
  * timeout, while a genuinely stalled prompt fails after the configured
  * inactivity window, is cancelled agent-side, and leaves the session
  * usable. Timeouts are scaled down (hundreds of ms) instead of waiting real
- * minutes; the fake agent scenarios are `prompt-slow-stream` (12 chunks at
- * 120 ms intervals) and `prompt-stall` (silence until cancelled, then late
+ * minutes; the fake agent scenarios are `prompt-slow-stream` (24 chunks at
+ * 250 ms intervals) and `prompt-stall` (silence until cancelled, then late
  * chunks plus a late response).
  */
 
@@ -149,12 +149,16 @@ afterEach(async () => {
 });
 
 describe("prompt inactivity timeout (fake agent)", () => {
-  it("completes a >1.4 s streaming prompt under a 900 ms fixed request timeout", async () => {
+  it("completes a >6 s streaming prompt under a 4 s fixed request timeout", async () => {
     const harness = await startHarness("prompt-slow-stream", {
-      // 900 ms leaves the initialize handshake (a control request, still
-      // fixed-timed) ample room while remaining far below the ~1.44 s
-      // streamed prompt: only activity-reset idle timing completes it.
-      requestTimeoutMs: 900,
+      // Both bounds carry multi-second margins so parallel-load scheduling
+      // jitter (which repeatedly exceeded the previous 900 ms handshake
+      // bound) cannot cross either one: the initialize handshake and
+      // session/new (control requests, still fixed-timed) finish far below
+      // 4 s, while the ~6 s streamed prompt outlives the fixed timeout -
+      // only activity-reset idle timing (5 s window, 250 ms gaps) can
+      // complete it. Production timeout defaults are untouched.
+      requestTimeoutMs: 4_000,
       promptIdleTimeoutMs: 5_000,
     });
     await harness.session.newSession(harness.project);
@@ -162,10 +166,10 @@ describe("prompt inactivity timeout (fake agent)", () => {
     const result = await harness.session.prompt("stream slowly");
 
     expect(result.stopReason).toBe("end_turn");
-    // 12 chunks * 120 ms outlives the fixed 900 ms race; only
+    // 24 chunks * 250 ms outlives the fixed 4 s timeout; only
     // activity-reset idle timing can complete this turn.
-    expect(result.durationMs).toBeGreaterThan(1_200);
-    expect(textSegments(harness.store.state).join(" ")).toContain("slow chunk 11");
+    expect(result.durationMs).toBeGreaterThan(4_000);
+    expect(textSegments(harness.store.state).join(" ")).toContain("slow chunk 23");
     expect(harness.events().some((event) => event.event === "slow_stream_done")).toBe(true);
   });
 
