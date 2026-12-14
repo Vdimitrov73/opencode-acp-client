@@ -1216,3 +1216,27 @@ N13, N14, N15, N16, N18: deferred (see section 10 phases); none
 blocked. The N2 live-runtime fork check and the win32 tree
 expectations remain assumptions until observed (manual live session /
 first Windows CI run respectively).
+
+## Consolidation record (2026-12-13, Phases A-C final pass)
+
+- **D4:** the four live points passed 2026-12-12 for
+  explicit-list bridge mode (`docs/qa/phase3-d4-live-verification.md`);
+  this report's earlier "still pending" statements (bottom line,
+  row 19, N15, sec. 7.4, sec. 8, sec. 10) were wrong and are
+  corrected above. Default-off is the recorded owner decision
+  (roadmap sec. 10 D4); N15's remaining gate is that decision plus
+  fake-agent auto-mode proof. F13 elicitation delivery is separate.
+- **Flake fix:** `prompt-idle-timeout` integration test scaled to
+  a 4 s fixed timeout vs a ~6 s / 24-chunk stream (test-only;
+  production timeouts unchanged). Green alone, 3x concurrent, and
+  in the full root integration suite.
+- **Re-verification:** N1-N11/N17 checked against source;
+  separability of F13 vs Phases A-C proven in a scratch clone
+  (code hunks apply phase-by-phase onto HEAD; only docs appends
+  and one import context need manual grafts). F13 left uncommitted.
+- **Gates:** root build/typecheck/lint clean, audit clean (111
+  files), root unit 256/256, root integration 49/49; provider
+  build/typecheck clean, provider unit 192/192, provider
+  integration 25/25 incl. real-server loading; packed smoke PASS.
+  No commit created by the consolidation pass (authorization
+  requested with a per-phase breakdown).

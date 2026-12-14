@@ -1194,3 +1194,74 @@ typecheck clean, provider unit 192/192, provider integration 25/25
 (4 files incl. real-server loading, elicitation e2e and
 form-visibility conditional suites). No defaults changed, no new
 dependencies, no commit made.
+
+## 18. Final consolidation of Phases A-C (2026-12-13)
+
+Re-verification pass over secs. 15-17 before committing. No new
+features; no defaults changed; no commit made by this pass.
+
+- **D4 discrepancy resolved - same checks, outdated prose.**
+  The four D4 live points defined at R15 (context-hook wakes;
+  inbox-id == message-id; permission.asked payload/source.id;
+  continuation shape) were executed 2026-12-12 in an isolated
+  interactive instance and all PASS on runtime evidence
+  (`docs/qa/phase3-d4-live-verification.md` checks 1-4 map 1:1:
+  park/continuation, wake exactly-once, inbox/message-id by direct
+  same-run ID comparison `msg_267b1e61400103X6LaPXz25gpi`,
+  permission-ask rejection ~24 ms). Roadmap sec. 10 D4 and the QA
+  report already recorded this correctly. The PVLPM comparison
+  report and `docs/vibe-provider.md` instead restated the
+  pre-verification gate ("default-off until the points pass",
+  "after D4 live verification") - demonstrably outdated, now
+  corrected in those two places and in the comparison's N15/sec. 7
+  text. Historical prerequisite statements in secs. 4/9 above are
+  left as written and superseded by this note. What remains gated
+  is only N15's owner default-on/"auto" decision: D4 verified
+  explicit-list mode live, not auto advertisement. F13 (sec. 14,
+  elicitation form delivery) is a separate surface with separate
+  evidence and is unaffected by this reconciliation.
+- **prompt-idle-timeout flake fixed (test-only).** Root cause: the
+  test bounded the fixed-timed initialize/session-new handshake at
+  900 ms, which parallel-load scheduling repeatedly exceeded.
+  Fix scales both sides with multi-second margins instead of
+  touching production timeouts: fixed request timeout 4 s,
+  fake `prompt-slow-stream` now 24 chunks x 250 ms (~6 s), idle
+  window unchanged at 5 s (gaps 250 ms). Asserts duration > 4 s.
+  Evidence: file passes alone (2/2), 3 concurrent instances (2/2
+  each), and inside the full parallel root integration suite.
+- **N1-N11/N17 re-verified against source** (retry hook
+  registration + dispose; fork `_meta` at manager.ts; store
+  lockfile/steal/unique tmp; boundary places/pendingForks/edge
+  cuts; steer set cap 16 + withdrawal wiring; finite-code gate +
+  typed error + facade confirmed-teardown replacement; bridge
+  resolver never consulting execPath (comments only) and never
+  emitting bare "node"; profile-switch pin drop; win32 orphan
+  expectation asserted as documented miss; packed smoke).
+  Remaining limitations unchanged and honest: win32 tree/CI
+  first-runner evidence pending; N2 fork `_meta` and host
+  fork-event flow unverified on live vibe-acp (manual session
+  only); N10 park/recovery suppression shares the tested guard
+  but is not separately choreographed; packed smoke rewrites the
+  provider `file:..` dep in its staged copy.
+- **Commit separability proven in a scratch clone** (not this
+  repo): applying phase-only patches (derived from the pre-phase
+  backups in /tmp/opencode) onto HEAD in order A, B, C succeeds
+  for all code files; the only manual grafts are docs appends
+  (roadmap/QA sections, fake-agent README rows), two
+  `vibe-provider.md` paragraphs, and one import line in
+  `provider/src/index.ts` whose context is the F13 form-service
+  import. F13 (15 entries: 11 tracked files untouched since the
+  pre-A backup plus form-service and its 3 test files) is
+  separable and stays uncommitted under its own future breakdown.
+  Proposed commits: one per phase (A/B/C message heads as in the
+  consolidation report), then the comparison report as its own
+  docs commit, then the two consolidation commits (test
+  stabilization; D4 record reconciliation). Awaiting owner
+  authorization - none created by this pass.
+
+Gates (2026-12-13, consolidation run): root build/typecheck/lint
+clean, `audit:mandate` clean (111 files); root unit 256/256, root
+integration 49/49 (prompt-idle-timeout green inside the parallel
+suite); provider build (incl. `dist/bridge.mjs`) + typecheck clean,
+provider unit 192/192, provider integration 25/25 (4 files incl.
+real-server loading); `scripts/smoke-packed.mjs` PASS.

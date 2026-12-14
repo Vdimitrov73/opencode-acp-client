@@ -791,3 +791,27 @@ loading, build/typecheck/lint clean, `audit:mandate` clean (111
 files). Remaining Phase C-adjacent limitations: win32 orphan
 containment (expected-failure assertion in CI), live-runtime fork
 verification (manual session only, by mandate).
+
+## Consolidation verification - D4 reconciliation + flake fix (2026-12-13)
+
+- **D4:** re-checked against `docs/qa/phase3-d4-live-verification.md`
+  and roadmap sec. 10. The four 2026-12-12 isolated-instance checks
+  map 1:1 onto the original R15/D4 points (continuation shape;
+  context-hook wake; inbox-id == carrying message id by direct
+  same-run comparison; permission.asked source). Earlier
+  post-R19 prose in the PVLPM comparison report and
+  `docs/vibe-provider.md` that restated D4 as pending was outdated
+  and has been corrected; the underlying evidence was never in
+  doubt and this report's R15 "Verified live (D4)" status stands.
+  Default-off is an owner decision, not a verification gap. F13
+  (elicitation delivery, sec. 14 above) remains a separate record.
+- **prompt-idle-timeout flake:** test-only rescale (4 s fixed
+  timeout vs ~6 s stream; production timeouts untouched). Passed
+  alone, under 3x concurrency, and in the full parallel root
+  integration suite (49/49).
+- **Final gates:** root build/typecheck/lint clean, audit clean
+  (111 files), root unit 256/256, root integration 49/49; provider
+  build/typecheck clean, provider unit 192/192, provider
+  integration 25/25 incl. real-server loading; packed smoke PASS.
+  F13-vs-phase commit separability proven in a scratch clone;
+  no commits created pending authorization.
