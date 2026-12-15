@@ -233,10 +233,29 @@ describe("FileSessionStore in real child processes (N3)", () => {
     const path = join(dir, "sessions.json");
     const script = writeChildScript(dir);
 
+//    const holder: ChildProcess = spawn(process.execPath, [script, path, "holder", "100000"], {
+//      stdio: "ignore",
+//    });
+//    await waitForSavedRows(path, (count) => count >= 3, 15_000);
+
     const holder: ChildProcess = spawn(process.execPath, [script, path, "holder", "100000"], {
-      stdio: "ignore",
+      stdio: ["ignore", "ignore", "pipe"],
     });
-    await waitForSavedRows(path, (count) => count >= 3, 15_000);
+    let holderStderr = "";
+    holder.stderr?.setEncoding("utf8");
+    holder.stderr?.on("data", (chunk: string) => {
+      holderStderr += chunk;
+    });
+    try {
+      await waitForSavedRows(path, (count) => count >= 3, 15_000);
+    } catch (error) {
+      holder.kill("SIGKILL");
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `${reason}; holder exitCode=${String(holder.exitCode)}; holder stderr: ${holderStderr || "(none)"}`,
+      );
+    }
+//    
     holder.kill("SIGKILL");
     await new Promise<void>((resolve) => holder.once("exit", () => resolve()));
 
