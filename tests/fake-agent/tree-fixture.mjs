@@ -48,7 +48,13 @@ function delay(ms) {
 
 function spawnRole(role) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [self, role, dir], { stdio: "ignore" });
+    const child = spawn(process.execPath, [self, role, dir], {
+      stdio: "ignore",
+      // win32: libuv kills non-detached children when their Node parent
+      // exits, so the orphan case must detach the grandchild to outlive it.
+      // POSIX stays attached to keep the root's process group.
+      detached: process.platform === "win32" && mode === "orphan-child",
+    });
     child.once("spawn", () => resolve(child.pid));
     child.once("error", (error) => {
       writeError(`${role}-spawn-error.txt`, error);

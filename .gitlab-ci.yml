@@ -57,7 +57,7 @@ verify:
     - 'grep -qx "package/dist/vibe/index.js" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz)'
     - 'grep -qx "package/bin/opencode-acp-client.js" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz)'
     - 'grep -qx "package/LICENSE" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz)'
-    - '! tar -tzf /tmp/packs/opencode-acp-client-*.tgz | grep -qE "^package/(tests|src|docs|opencode-vibe-provider)/"'
+    - 'if grep -qE "^package/(tests|src|docs|opencode-vibe-provider)/" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz); then echo "leak in root tarball"; exit 1; fi'
     # Provider: install, build (includes host-tools bridge script),
     # typecheck, and the full test suite (unit + fake-agent integration
     # + real-server loading when an opencode binary is available).
@@ -70,7 +70,7 @@ verify:
     - 'grep -qx "package/dist/index.js" <(tar -tzf /tmp/packs/opencode-vibe-provider-*.tgz)'
     - 'grep -qx "package/dist/bridge.mjs" <(tar -tzf /tmp/packs/opencode-vibe-provider-*.tgz)'
     - 'grep -qx "package/NOTICE" <(tar -tzf /tmp/packs/opencode-vibe-provider-*.tgz)'
-    - '! tar -tzf /tmp/packs/opencode-vibe-provider-*.tgz | grep -qE "^package/(tests|src)/"'
+    - 'if grep -qE "^package/(tests|src)/" <(tar -tzf /tmp/packs/opencode-vibe-provider-*.tgz); then echo "leak in provider tarball"; exit 1; fi'
     - cd ..
     # N11: prove the packed tarballs install and run in a clean tree
     # (installed CLI --check vs the fake agent; provider entry imports

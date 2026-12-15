@@ -137,7 +137,7 @@ async function main() {
     writeFileSync(stagedPkgPath, `${JSON.stringify(stagedPkg, null, 2)}\n`, "utf8");
 
     const providerInstall = await freshInstallDir(work, "provider-install");
-    await run("npm", ["install", "--prefix", providerInstall, "--omit=dev", stagedProvider]);
+    await run("npm", ["install", "--prefix", providerInstall, "--omit=dev", "--install-links", stagedProvider]);
     const installedProvider = join(
       providerInstall,
       "node_modules",
