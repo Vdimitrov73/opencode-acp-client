@@ -9,6 +9,7 @@
  */
 
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import * as acp from "@agentclientprotocol/sdk";
@@ -19,7 +20,7 @@ import {
 } from "../../src/permissions/index.js";
 import { ProcessManager, type ManagedProcessHandle } from "../../src/process/index.js";
 
-const TMP_ROOT = "/tmp/opencode";
+const TMP_ROOT = tmpdir();
 const FAKE_AGENT = join(process.cwd(), "tests", "fake-agent", "fake-agent.mjs");
 
 interface FakeEvent {

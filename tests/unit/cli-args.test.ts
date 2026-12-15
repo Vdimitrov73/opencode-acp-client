@@ -7,12 +7,13 @@
  */
 
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { UsageError } from "../../src/core/errors.js";
 import { ENV_EXE, parseArgs, parseArgv, usageText } from "../../src/cli/args.js";
 
-const ROOT = mkdtempSync(join("/tmp/opencode", "cli-args-"));
+const ROOT = mkdtempSync(join(tmpdir(), "cli-args-"));
 const CWD = realpathSync(ROOT);
 const PROJECT = join(CWD, "project");
 const REAL_TARGET = join(CWD, "real-target");

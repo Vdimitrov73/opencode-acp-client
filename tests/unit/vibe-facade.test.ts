@@ -9,6 +9,7 @@
  */
 
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { NotInstalledError } from "../../src/core/errors.js";
@@ -16,7 +17,7 @@ import { NULL_LOGGER } from "../../src/logging/index.js";
 import { _isProcessAlive } from "../../src/process/index.js";
 import { createVibeAgent, type VibeAgent } from "../../src/vibe/index.js";
 
-const TMP_ROOT = "/tmp/opencode";
+const TMP_ROOT = tmpdir();
 const FAKE_AGENT = join(process.cwd(), "tests", "fake-agent", "fake-agent.mjs");
 
 const projects: string[] = [];

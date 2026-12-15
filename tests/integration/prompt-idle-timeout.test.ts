@@ -12,6 +12,7 @@
  */
 
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { PromptIdleTimeoutError } from "../../src/core/errors.js";
@@ -21,7 +22,7 @@ import { AcpClient } from "../../src/acp/index.js";
 import { createStateStore, type StateStore } from "../../src/state/index.js";
 import { SessionManager } from "../../src/session/index.js";
 
-const TMP_ROOT = "/tmp/opencode";
+const TMP_ROOT = tmpdir();
 const FAKE_AGENT = join(process.cwd(), "tests", "fake-agent", "fake-agent.mjs");
 
 interface FakeEvent {

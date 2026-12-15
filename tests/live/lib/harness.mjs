@@ -17,6 +17,7 @@
 //   -> session close -> ACP close -> process shutdown -> killAllSync).
 
 import { spawn } from "node:child_process";
+import { tmpdir } from "node:os";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readdirSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -38,7 +39,7 @@ import { SessionManager } from "../../../src/session/index.ts";
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, "..", "..", "..");
 export const EVIDENCE_DIR = join(REPO_ROOT, "docs", "review");
-export const TMP_ROOT = "/tmp/opencode";
+export const TMP_ROOT = tmpdir();
 export const LIVE_VERSION = readVersion();
 const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;

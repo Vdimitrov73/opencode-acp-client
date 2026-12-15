@@ -402,28 +402,58 @@ describe("Vibe elicitation end-to-end on a real serve (fake agent)", () => {
       const sessionID = await createSession(serve.url);
 
       const ptyPath = join(workspace.root, "tui-bridge.typescript");
-      const child: ChildProcess = spawn(
-        "script",
-        ["-qec", `${OPENCODE_BIN} --server ${serve.url} --session ${sessionID}`, ptyPath],
-        {
-          cwd: workspace.project,
-          env: workspaceEnv(workspace, {
-            TERM: "xterm-256color",
-            COLUMNS: "120",
-            LINES: "40",
-            OTUI_DUMP_CAPTURES: "true",
-          }),
-          stdio: ["pipe", "pipe", "pipe"],
-        },
-      );
-      child.stdout?.on("data", () => undefined);
-      child.stderr?.on("data", () => undefined);
-      try {
-        await waitFor(
-          () => ptyText(ptyPath).includes("elicitation-e2e"),
-          60_000,
-          "TUI rendering the session before the prompt",
+      const spawnTui = (): ChildProcess => {
+        const spawned: ChildProcess = spawn(
+          "script",
+          ["-qec", `${OPENCODE_BIN} --server ${serve.url} --session ${sessionID}`, ptyPath],
+          {
+            cwd: workspace.project,
+            env: workspaceEnv(workspace, {
+              TERM: "xterm-256color",
+              COLUMNS: "120",
+              LINES: "40",
+              OTUI_DUMP_CAPTURES: "true",
+            }),
+            stdio: ["pipe", "pipe", "pipe"],
+          },
         );
+        spawned.stdout?.on("data", () => undefined);
+        spawned.stderr?.on("data", () => undefined);
+        return spawned;
+      };
+      const stopTui = async (tui: ChildProcess): Promise<void> => {
+        tui.kill("SIGTERM");
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        if (tui.exitCode === null && tui.signalCode === null) tui.kill("SIGKILL");
+      };
+      let child = spawnTui();
+      try {
+        try {
+          await waitFor(
+            () => ptyText(ptyPath).includes("elicitation-e2e"),
+            60_000,
+            "TUI rendering the session before the prompt",
+          );
+        } catch (firstError) {
+          // One TUI restart against the warm serve, mirroring bootE2E's
+          // serve restart above: a cold bun TUI attach that stalls under
+          // accumulated full-suite load does not recover on its own, but
+          // a fresh attach to the already-warm serve renders promptly.
+          // The prompt is still sent only after a render is observed, so
+          // no assertion is weakened - the wait is simply retried with a
+          // fresh client instead of failing on a wedged first attach.
+          await stopTui(child);
+          child = spawnTui();
+          try {
+            await waitFor(
+              () => ptyText(ptyPath).includes("elicitation-e2e"),
+              60_000,
+              "TUI rendering the session before the prompt after one restart",
+            );
+          } catch {
+            throw firstError;
+          }
+        }
         await promptSession(serve.url, sessionID);
         await waitFor(
           () => {
@@ -438,9 +468,7 @@ describe("Vibe elicitation end-to-end on a real serve (fake agent)", () => {
         const raw = readFileSync(probeLog, "utf8");
         expect(/json/i.test(raw)).toBe(true);
       } finally {
-        child.kill("SIGTERM");
-        await new Promise((resolve) => setTimeout(resolve, 2_000));
-        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        await stopTui(child);
       }
     },
     300_000,

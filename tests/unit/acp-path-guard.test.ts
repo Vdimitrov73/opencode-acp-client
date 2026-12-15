@@ -8,6 +8,7 @@
  */
 
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { RequestError } from "@agentclientprotocol/sdk";
@@ -22,7 +23,7 @@ import {
   type RootSet,
 } from "../../src/acp/index.js";
 
-const TMP_ROOT = "/tmp/opencode";
+const TMP_ROOT = tmpdir();
 const dirs: string[] = [];
 
 function makeTempDir(): string {
@@ -80,7 +81,7 @@ describe("path guard escapes", () => {
     const { rootSet } = await setup();
     // /etc/passwd is readable but not inside the jail.
     expect(await expectInvalidParams(assertReadable(rootSet, "/etc/passwd"))).toBe(-32602);
-    expect(await expectInvalidParams(assertWritable(rootSet, "/tmp/opencode/outside.txt"))).toBe(
+    expect(await expectInvalidParams(assertWritable(rootSet, join(TMP_ROOT, "outside.txt")))).toBe(
       -32602,
     );
   });

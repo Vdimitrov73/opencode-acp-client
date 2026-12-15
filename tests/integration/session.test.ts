@@ -8,6 +8,7 @@
  */
 
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { AuthRequiredError, CapabilityError } from "../../src/core/errors.js";
@@ -21,7 +22,7 @@ import {
   SessionManager,
 } from "../../src/session/index.js";
 
-const TMP_ROOT = "/tmp/opencode";
+const TMP_ROOT = tmpdir();
 const FAKE_AGENT = join(process.cwd(), "tests", "fake-agent", "fake-agent.mjs");
 
 interface FakeEvent {

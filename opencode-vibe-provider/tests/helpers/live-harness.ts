@@ -2,7 +2,7 @@
  * Shared harness for the w7 integration tests that boot a real OpenCode
  * v2 server and (for the loading suite) a real TUI under a pty.
  *
- * Everything is isolated: a throwaway workspace under /tmp/opencode, an
+ * Everything is isolated: a throwaway workspace under the OS temp directory, an
  * OPENCODE_CONFIG_DIR per workspace, OPENCODE_DB as a file path, and the three
  * XDG roots redirected. The user's global config is never read or written; the
  * loading test asserts its md5 is unchanged. No model prompt is ever sent: the
@@ -15,6 +15,7 @@
  */
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -40,7 +41,7 @@ export const OPENCODE_BIN =
 export const GLOBAL_CONFIG =
   process.env["OPENCODE_TEST_GLOBAL_CONFIG"] ??
   "/home/vlad/.config/opencode/opencode.json";
-export const TMP_ROOT = "/tmp/opencode";
+export const TMP_ROOT = tmpdir();
 /** Fixed test server password: Basic auth `opencode:<password>`. */
 export const SERVER_PASSWORD = "w7-test-pw";
 

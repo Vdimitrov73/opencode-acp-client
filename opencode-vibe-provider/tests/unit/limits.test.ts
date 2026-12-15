@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -18,7 +19,7 @@ afterEach(() => {
 });
 
 function tempHome(): string {
-  const dir = mkdtempSync(join("/tmp/opencode", "vibe-home-"));
+  const dir = mkdtempSync(join(tmpdir(), "vibe-home-"));
   dirs.push(dir);
   return dir;
 }

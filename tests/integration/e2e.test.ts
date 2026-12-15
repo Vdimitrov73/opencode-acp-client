@@ -11,7 +11,7 @@
  *
  * The fake agent's JSONL request/behaviour logs are the assertions' source of
  * truth; tests that can read the store directly assert the rendered view model.
- * Each test owns a fresh project directory under /tmp/opencode and asserts a
+ * Each test owns a fresh project directory under the OS temp directory and asserts a
  * clean teardown (no live managed process, no orphaned agent or terminal).
  *
  * Note on the user turn: ViewState has no local user echo segment (the TUI owns
@@ -21,6 +21,7 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { tmpdir } from "node:os";
 import {
   mkdirSync,
   mkdtempSync,
@@ -48,7 +49,7 @@ import type {
 import { NULL_LOGGER } from "../../src/logging/index.js";
 import { ProcessManager } from "../../src/process/index.js";
 
-const TMP_ROOT = "/tmp/opencode";
+const TMP_ROOT = tmpdir();
 const FAKE_AGENT = join(process.cwd(), "tests", "fake-agent", "fake-agent.mjs");
 const HELPERS_DIR = join(process.cwd(), "tests", "integration", "helpers");
 const TIMEOUT_MS = 10_000;

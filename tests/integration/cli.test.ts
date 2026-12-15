@@ -17,6 +17,7 @@
  */
 
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createVibeAgent } from "../../src/vibe/index.js";
@@ -24,7 +25,7 @@ import { defaultAppConfig } from "../../src/core/config.js";
 import { NULL_LOGGER } from "../../src/logging/index.js";
 import { runCheck } from "../../src/cli/check.js";
 
-const TMP_ROOT = "/tmp/opencode";
+const TMP_ROOT = tmpdir();
 const FAKE_AGENT = join(process.cwd(), "tests", "fake-agent", "fake-agent.mjs");
 const STABLE_TIMEOUT_MS = 10_000;
 

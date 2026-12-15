@@ -778,18 +778,42 @@ describe("process-tree containment (N11)", () => {
 
   async function readPidWhenReady(dir: string, name: string): Promise<number> {
     let pid = 0;
-    await waitFor(
-      () => {
+    try {
+      await waitFor(
+        () => {
+          try {
+            pid = Number.parseInt(readFileSync(join(dir, name), "utf8"), 10);
+            return Number.isInteger(pid) && pid > 1;
+          } catch {
+            return false;
+          }
+        },
+        `${name} in ${dir}`,
+        10_000,
+      );
+    } catch (cause) {
+      // Surface the fixture's own spawn/startup diagnostics instead of a
+      // bare pid-file timeout, so a runner failure names its cause.
+      const details: string[] = [];
+      for (const file of [
+        "grandchild-spawn-error.txt",
+        "child-spawn-error.txt",
+        "orphan-child-spawn-error.txt",
+      ]) {
         try {
-          pid = Number.parseInt(readFileSync(join(dir, name), "utf8"), 10);
-          return Number.isInteger(pid) && pid > 1;
+          const text = readFileSync(join(dir, file), "utf8").trim();
+          if (text.length > 0) details.push(`${file}: ${text}`);
         } catch {
-          return false;
+          // No error file from that role.
         }
-      },
-      `${name} in ${dir}`,
-      10_000,
-    );
+      }
+      const message = cause instanceof Error ? cause.message : String(cause);
+      throw new Error(
+        details.length > 0
+          ? `${message}; fixture diagnostics: ${details.join("; ")}`
+          : message,
+      );
+    }
     return pid;
   }
 

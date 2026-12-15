@@ -5,6 +5,7 @@
  * process manager, with no network and no model.
  */
 import { spawn } from "node:child_process";
+import { tmpdir } from "node:os";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +26,7 @@ const AGENT_ARGS = [FAKE_AGENT, "--scenario", "stream", "--scenario", "model"] a
 const dirs: string[] = [];
 
 function project(): string {
-  const dir = mkdtempSync(join("/tmp/opencode", "vibe-provider-int-"));
+  const dir = mkdtempSync(join(tmpdir(), "vibe-provider-int-"));
   dirs.push(dir);
   return dir;
 }

@@ -10,6 +10,7 @@
  */
 
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -30,7 +31,7 @@ import {
   SessionManager,
 } from "../../src/session/index.js";
 
-const TMP_ROOT = "/tmp/opencode";
+const TMP_ROOT = tmpdir();
 
 interface AgentConfig {
   readonly capabilities?: acp.AgentCapabilities;

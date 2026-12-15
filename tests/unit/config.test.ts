@@ -8,6 +8,7 @@
  */
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ConfigError, DEFAULT_APP_CONFIG, parseAppConfig } from "../../src/core/index.js";
@@ -22,7 +23,7 @@ import {
   type ConfigFs,
 } from "../../src/config/index.js";
 
-const TMP_ROOT = "/tmp/opencode";
+const TMP_ROOT = tmpdir();
 mkdirSync(TMP_ROOT, { recursive: true });
 
 const tempDirs: string[] = [];

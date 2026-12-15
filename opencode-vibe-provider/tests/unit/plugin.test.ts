@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createProviderPlugin } from "../../src/index.js";
@@ -56,7 +57,7 @@ function makeContext(sessionDir: string) {
 
 describe("provider plugin setup", () => {
   it("registers the provider, sdk factory and cwd-stamping session hook", async () => {
-    const sessionDir = mkdtempSync(join("/tmp/opencode", "provider-plugin-"));
+    const sessionDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
     dirs.push(sessionDir);
     const { ctx, added, disposed, hooks } = makeContext(sessionDir);
     const plugin = createProviderPlugin({
@@ -169,12 +170,14 @@ describe("provider plugin setup", () => {
   });
 
   it("publishes the placeholder model when discovery finds no runtime", async () => {
-    const { ctx, added } = makeContext("/tmp/opencode");
+    const sessionDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
+    dirs.push(sessionDir);
+    const { ctx, added } = makeContext(sessionDir);
     const plugin = createProviderPlugin({
-      settingsPath: join("/tmp/opencode", "vibe-agent-test-missing.json"),
-      catalogCachePath: join("/tmp/opencode", "vibe-agent-test-catalog.json"),
-      sessionStorePath: join("/tmp/opencode", "vibe-agent-test-sessions.json"),
-      attachmentDir: join("/tmp/opencode", "vibe-agent-test-attachments"),
+      settingsPath: join(sessionDir, "vibe-agent-test-missing.json"),
+      catalogCachePath: join(sessionDir, "vibe-agent-test-catalog.json"),
+      sessionStorePath: join(sessionDir, "vibe-agent-test-sessions.json"),
+      attachmentDir: join(sessionDir, "vibe-agent-test-attachments"),
       discover: async () => ({
         kind: "placeholder",
         modelId: "vibe-not-installed",
@@ -191,7 +194,7 @@ describe("provider plugin setup", () => {
   });
 
   it("keeps serving when hostTools is on but the bridge node override is invalid (N5)", async () => {
-    const sessionDir = mkdtempSync(join("/tmp/opencode", "provider-plugin-"));
+    const sessionDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
     dirs.push(sessionDir);
     writeFileSync(
       join(sessionDir, "vibe-agent.json"),

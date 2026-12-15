@@ -7,6 +7,7 @@
  */
 
 import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type {
@@ -20,7 +21,7 @@ import {
   type TerminalHost,
 } from "../../src/acp/index.js";
 
-const TMP_ROOT = "/tmp/opencode";
+const TMP_ROOT = tmpdir();
 const dirs: string[] = [];
 const hosts: TerminalHost[] = [];
 

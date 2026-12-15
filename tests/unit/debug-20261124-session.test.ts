@@ -16,6 +16,7 @@
  */
 
 import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
@@ -26,7 +27,7 @@ import { AcpClient } from "../../src/acp/index.js";
 import { createStateStore, type StateStore } from "../../src/state/index.js";
 import { SessionManager } from "../../src/session/index.js";
 
-const TMP_ROOT = "/tmp/opencode";
+const TMP_ROOT = tmpdir();
 
 interface InProcessAgent {
   readonly handle: ProcessHandle;

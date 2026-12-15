@@ -19,6 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConfigPaths } from "../../src/core/index.js";
 import {
@@ -36,7 +37,7 @@ import {
   REDACTION_CACHE_MAX_LENGTH,
 } from "../../src/logging/redact.js";
 
-const TMP_ROOT = "/tmp/opencode";
+const TMP_ROOT = tmpdir();
 mkdirSync(TMP_ROOT, { recursive: true });
 
 const tempDirs: string[] = [];
