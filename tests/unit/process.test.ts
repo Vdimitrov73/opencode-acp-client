@@ -8,7 +8,8 @@
  */
 
 import { spawn as spawnChild } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -30,7 +31,9 @@ import {
   type ManagedProcessHandle,
 } from "../../src/process/index.js";
 
-const TMP_ROOT = "/tmp/opencode";
+// Native temp root on every host (POSIX /tmp/opencode does not exist as
+// an absolute path on Windows runners).
+const TMP_ROOT = tmpdir();
 const NODE = process.execPath;
 const HAS_SUBPROCESS_TESTS = process.platform !== "win32";
 
@@ -69,7 +72,6 @@ function testPlatform(): Platform {
 }
 
 function mkTmp(prefix: string): string {
-  mkdirSync(TMP_ROOT, { recursive: true });
   const dir = mkdtempSync(join(TMP_ROOT, `${prefix}-`));
   tmpDirs.push(dir);
   return dir;
@@ -140,7 +142,7 @@ function createLogger(warnings: string[]): Logger {
     error: () => undefined,
     child: () => createLogger(warnings),
     flush: async () => undefined,
-    destination: "/tmp/opencode/process-test.log",
+    destination: join(TMP_ROOT, "process-test.log"),
   };
 }
 
@@ -150,13 +152,17 @@ function groupAlive(pid: number): boolean {
 
 describe("executable discovery", () => {
   it("finds vibe-acp in a PATH entry and returns an absolute path", async () => {
+    // Real-filesystem test: run on the host platform with native temp
+    // dirs. Synthetic POSIX semantics are covered by the injected-probe
+    // cases below, independently of the host.
+    const platform = testPlatform();
     const bin = mkTmp("path-bin");
     const empty = mkTmp("path-empty");
-    const executablePath = join(bin, "vibe-acp");
+    const executablePath = join(bin, platform === "win32" ? "vibe-acp.exe" : "vibe-acp");
     makeExecutable(executablePath);
 
     const result = await discoverExecutable(undefined, {
-      platform: "linux",
+      platform,
       env: { PATH: `${empty}${delimiter}${bin}` },
       cwd: empty,
       knownLocations: [],
@@ -165,17 +171,19 @@ describe("executable discovery", () => {
     expect(result.found).toBe(true);
     expect(result.executablePath).toBe(executablePath);
     expect(result.source).toBe("path");
-    expect(result.platform).toBe("linux");
+    expect(result.platform).toBe(platform);
     expect(result.probes.some((probe) => probe.executable)).toBe(true);
   });
 
   it("parses a configured absolute path first and a relative path against cwd", async () => {
+    const platform = testPlatform();
     const bin = mkTmp("config-bin");
-    const executablePath = join(bin, "custom-agent");
+    const exeName = platform === "win32" ? "custom-agent.exe" : "custom-agent";
+    const executablePath = join(bin, exeName);
     makeExecutable(executablePath);
 
     const absolute = await discoverExecutable(executablePath, {
-      platform: "linux",
+      platform,
       env: { PATH: "" },
       cwd: bin,
       knownLocations: [],
@@ -183,8 +191,8 @@ describe("executable discovery", () => {
     expect(absolute.source).toBe("config");
     expect(absolute.executablePath).toBe(executablePath);
 
-    const relative = await discoverExecutable("./custom-agent", {
-      platform: "linux",
+    const relative = await discoverExecutable(`./${exeName}`, {
+      platform,
       env: { PATH: "" },
       cwd: bin,
       knownLocations: [],
@@ -194,22 +202,31 @@ describe("executable discovery", () => {
   });
 
   it("reports a present-but-not-executable file instead of using it", async () => {
-    const bin = mkTmp("noexec-bin");
-    writeFileSync(join(bin, "vibe-acp"), "not executable\n");
-    chmodSync(join(bin, "vibe-acp"), 0o644);
+    // Synthetic POSIX case via injected probe: on Windows a real file
+    // has no X_OK distinction (Node maps X_OK to existence there), and
+    // chmod cannot simulate POSIX executable bits, so the
+    // present-but-not-executable contract is pinned here instead of
+    // against the host filesystem.
+    const candidate = "/ci/bin/vibe-acp";
+    const probe = async (entry: string): Promise<DiscoveryProbe> => ({
+      path: entry,
+      exists: entry === candidate,
+      executable: false,
+    });
 
     const result = await discoverExecutable(undefined, {
       platform: "linux",
-      env: { PATH: bin },
-      cwd: bin,
+      env: { PATH: "/ci/bin" },
+      cwd: "/ci/work",
       knownLocations: [],
+      probe,
     });
 
     expect(result.found).toBe(false);
-    const probe = result.probes.find((entry) => entry.path === join(bin, "vibe-acp"));
-    expect(probe).toBeDefined();
-    expect(probe?.exists).toBe(true);
-    expect(probe?.executable).toBe(false);
+    const found = result.probes.find((entry) => entry.path === candidate);
+    expect(found).toBeDefined();
+    expect(found?.exists).toBe(true);
+    expect(found?.executable).toBe(false);
   });
 
   it("searches win32 PATH entries for vibe-acp.exe using backslash paths", async () => {
@@ -303,7 +320,7 @@ describe("executable discovery", () => {
     let caught: unknown;
     try {
       await resolveExecutable(undefined, {
-        platform: "linux",
+        platform: testPlatform(),
         env: { PATH: empty },
         cwd: empty,
         knownLocations: [],
@@ -350,12 +367,21 @@ describe("child environment", () => {
       {},
       {
         platform: "win32",
-        env: { Path: "C:\\bin", SystemRoot: "C:\\Windows", SECRET_TOKEN: "x" },
+        env: {
+          Path: "C:\\bin",
+          SystemRoot: "C:\\Windows",
+          Home: "C:\\Users\\tester",
+          SECRET_TOKEN: "x",
+        },
       },
     );
 
     expect(env.PATH).toBe("C:\\bin");
     expect(env.SYSTEMROOT).toBe("C:\\Windows");
+    // HOME is part of the documented pass-through contract on Windows
+    // too (header: "HOME/PATH plus the platform shims"), matched
+    // case-insensitively like every other Windows key.
+    expect(env.HOME).toBe("C:\\Users\\tester");
     expect(env.SECRET_TOKEN).toBeUndefined();
   });
 });

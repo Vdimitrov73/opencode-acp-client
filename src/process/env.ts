@@ -30,6 +30,7 @@ const POSIX_KEYS = [
 ] as const;
 
 const WINDOWS_KEYS = [
+  "HOME",
   "PATH",
   "PATHEXT",
   "SYSTEMROOT",
