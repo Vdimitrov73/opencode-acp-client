@@ -12,7 +12,9 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   utimesSync,
@@ -58,11 +60,233 @@ function ids(rows: readonly SessionRow[]): string[] {
   return rows.map((entry) => entry.sessionID).sort();
 }
 
+function leftovers(dir: string): string[] {
+  return readdirSync(dir).filter((name) => name.endsWith(".tmp") || name.endsWith(".lock"));
+}
+
 function deadPid(): number {
   const child = spawnSync(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore" });
   if (typeof child.pid !== "number") throw new Error("could not obtain a dead pid");
   return child.pid;
 }
+
+describe("FileSessionStore Windows lock retry", () => {
+  it("recovers from transient EPERM/EACCES/EBUSY lock opens", () => {
+    const dir = tempDir();
+    const path = join(dir, "sessions.json");
+    const lockPath = `${path}.lock`;
+    const failures = [
+      Object.assign(new Error("simulated EPERM"), { code: "EPERM" }),
+      Object.assign(new Error("simulated EACCES"), { code: "EACCES" }),
+      Object.assign(new Error("simulated EBUSY"), { code: "EBUSY" }),
+    ];
+    let attempts = 0;
+    const store = new FileSessionStore(path, { lockWaitMs: 1_000 }, {
+      platform: "win32",
+      writeLock: (candidate, contents) => {
+        attempts += 1;
+        const failure = failures.shift();
+        if (failure !== undefined) throw failure;
+        writeFileSync(candidate, contents, { encoding: "utf8", flag: "wx" });
+      },
+    });
+
+    store.save([row("ses-a")]);
+
+    expect(attempts).toBe(4);
+    expect(ids(new FileSessionStore(path).load())).toEqual(["ses-a"]);
+    expect(existsSync(lockPath)).toBe(false);
+    expect(leftovers(dir)).toEqual([]);
+  });
+
+  it("fails closed after bounded Windows lock-open retries on permanent errors", () => {
+    const dir = tempDir();
+    const path = join(dir, "sessions.json");
+    new FileSessionStore(path).save([row("ses-keep")]);
+    const failure = Object.assign(new Error("simulated permanent EPERM"), { code: "EPERM" });
+    let attempts = 0;
+    const store = new FileSessionStore(path, { lockWaitMs: 200, lockStaleMs: 60_000 }, {
+      platform: "win32",
+      writeLock: () => {
+        attempts += 1;
+        throw failure;
+      },
+    });
+
+    const started = Date.now();
+    let caught: unknown;
+    try {
+      store.save([row("ses-new")]);
+    } catch (error) {
+      caught = error;
+    }
+    const elapsedMs = Date.now() - started;
+
+    expect(caught).toBe(failure);
+    expect(attempts).toBeGreaterThan(1);
+    expect(elapsedMs).toBeGreaterThanOrEqual(180);
+    expect(elapsedMs).toBeLessThan(2_000);
+    expect(ids(new FileSessionStore(path).load())).toEqual(["ses-keep"]);
+    expect(leftovers(dir)).toEqual([]);
+  });
+
+  it("does not retry lock opens on POSIX or non-transient Windows errors", () => {
+    for (const scenario of [
+      { platform: "linux" as const, code: "EPERM" },
+      { platform: "win32" as const, code: "ENOENT" },
+    ]) {
+      const dir = tempDir();
+      const path = join(dir, "sessions.json");
+      const failure = Object.assign(new Error(`simulated ${scenario.code}`), {
+        code: scenario.code,
+      });
+      let attempts = 0;
+      const store = new FileSessionStore(path, { lockWaitMs: 1_000 }, {
+        platform: scenario.platform,
+        writeLock: () => {
+          attempts += 1;
+          throw failure;
+        },
+      });
+
+      let caught: unknown;
+      try {
+        store.save([row("ses-fail")]);
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBe(failure);
+      expect(attempts).toBe(1);
+      expect(leftovers(dir)).toEqual([]);
+    }
+  });
+
+  it("never steals a live lock while retrying a transient Windows open error", () => {
+    const dir = tempDir();
+    const path = join(dir, "sessions.json");
+    const lockPath = `${path}.lock`;
+    const liveLock = `${process.pid}\nlive-token\n`;
+    writeFileSync(lockPath, liveLock, "utf8");
+    let attempts = 0;
+    const store = new FileSessionStore(path, { lockWaitMs: 150, lockStaleMs: 60_000 }, {
+      platform: "win32",
+      writeLock: (candidate, contents) => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw Object.assign(new Error("simulated EPERM"), { code: "EPERM" });
+        }
+        writeFileSync(candidate, contents, { encoding: "utf8", flag: "wx" });
+      },
+    });
+
+    let caught: unknown;
+    try {
+      store.save([row("ses-a")]);
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toMatch(/timed out/);
+    expect(attempts).toBeGreaterThan(1);
+    expect(existsSync(lockPath)).toBe(true);
+    expect(readFileSync(lockPath, "utf8")).toBe(liveLock);
+    expect(existsSync(path)).toBe(false);
+  });
+});
+
+describe("FileSessionStore Windows rename retry", () => {
+  it("recovers from transient EPERM/EACCES/EBUSY rename failures", () => {
+    const dir = tempDir();
+    const path = join(dir, "sessions.json");
+    new FileSessionStore(path).save([row("ses-keep")]);
+    const failures = [
+      Object.assign(new Error("simulated EPERM"), { code: "EPERM" }),
+      Object.assign(new Error("simulated EACCES"), { code: "EACCES" }),
+      Object.assign(new Error("simulated EBUSY"), { code: "EBUSY" }),
+    ];
+    let attempts = 0;
+    const store = new FileSessionStore(path, {}, {
+      platform: "win32",
+      rename: (from, to) => {
+        attempts += 1;
+        const failure = failures.shift();
+        if (failure !== undefined) throw failure;
+        renameSync(from, to);
+      },
+    });
+
+    store.save([row("ses-new")]);
+
+    expect(attempts).toBe(4);
+    expect(ids(new FileSessionStore(path).load())).toEqual(["ses-keep", "ses-new"]);
+    expect(leftovers(dir)).toEqual([]);
+  });
+
+  it("fails immediately on POSIX and on non-transient Windows errors", () => {
+    for (const scenario of [
+      { platform: "linux" as const, code: "EPERM" },
+      { platform: "win32" as const, code: "ENOENT" },
+    ]) {
+      const dir = tempDir();
+      const path = join(dir, "sessions.json");
+      const failure = Object.assign(new Error(`simulated ${scenario.code}`), {
+        code: scenario.code,
+      });
+      let attempts = 0;
+      const store = new FileSessionStore(path, {}, {
+        platform: scenario.platform,
+        rename: () => {
+          attempts += 1;
+          throw failure;
+        },
+      });
+
+      let caught: unknown;
+      try {
+        store.save([row("ses-fail")]);
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBe(failure);
+      expect(attempts).toBe(1);
+      expect(leftovers(dir)).toEqual([]);
+    }
+  });
+
+  it("bounds a permanent Windows rename failure and cleans up tmp and lock files", () => {
+    const dir = tempDir();
+    const path = join(dir, "sessions.json");
+    new FileSessionStore(path).save([row("ses-keep")]);
+    const failure = Object.assign(new Error("simulated permanent EPERM"), { code: "EPERM" });
+    let attempts = 0;
+    const store = new FileSessionStore(path, {}, {
+      platform: "win32",
+      rename: () => {
+        attempts += 1;
+        throw failure;
+      },
+    });
+
+    const started = Date.now();
+    let caught: unknown;
+    try {
+      store.save([row("ses-new")]);
+    } catch (error) {
+      caught = error;
+    }
+    const elapsedMs = Date.now() - started;
+
+    expect(caught).toBe(failure);
+    expect(attempts).toBeGreaterThan(1);
+    expect(elapsedMs).toBeGreaterThanOrEqual(2_000);
+    expect(elapsedMs).toBeLessThan(10_000);
+    expect(ids(new FileSessionStore(path).load())).toEqual(["ses-keep"]);
+    expect(leftovers(dir)).toEqual([]);
+  });
+});
 
 describe("FileSessionStore lock semantics (N3)", () => {
   it("round-trips rows, honors tombstones and leaves no tmp/lock files", () => {
@@ -233,11 +457,6 @@ describe("FileSessionStore in real child processes (N3)", () => {
     const path = join(dir, "sessions.json");
     const script = writeChildScript(dir);
 
-//    const holder: ChildProcess = spawn(process.execPath, [script, path, "holder", "100000"], {
-//      stdio: "ignore",
-//    });
-//    await waitForSavedRows(path, (count) => count >= 3, 15_000);
-
     const holder: ChildProcess = spawn(process.execPath, [script, path, "holder", "100000"], {
       stdio: ["ignore", "ignore", "pipe"],
     });
@@ -246,18 +465,27 @@ describe("FileSessionStore in real child processes (N3)", () => {
     holder.stderr?.on("data", (chunk: string) => {
       holderStderr += chunk;
     });
+    const holderExited = new Promise<void>((resolve) => {
+      holder.once("exit", () => resolve());
+      holder.once("error", () => resolve());
+    });
+    const stopHolder = async (): Promise<void> => {
+      if (holder.exitCode === null && holder.signalCode === null) {
+        holder.kill("SIGKILL");
+      }
+      await holderExited;
+    };
+
     try {
       await waitForSavedRows(path, (count) => count >= 3, 15_000);
     } catch (error) {
-      holder.kill("SIGKILL");
+      await stopHolder();
       const reason = error instanceof Error ? error.message : String(error);
       throw new Error(
-        `${reason}; holder exitCode=${String(holder.exitCode)}; holder stderr: ${holderStderr || "(none)"}`,
+        `${reason}; holder exitCode=${String(holder.exitCode)}; holder signal=${String(holder.signalCode)}; holder stderr: ${holderStderr || "(none)"}`,
       );
     }
-//    
-    holder.kill("SIGKILL");
-    await new Promise<void>((resolve) => holder.once("exit", () => resolve()));
+    await stopHolder();
 
     // The killed holder may have died mid-save, lockfile in place. The next
     // writer must recover promptly and keep what the holder persisted.

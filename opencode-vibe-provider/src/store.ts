@@ -35,9 +35,19 @@ export interface FileSessionStoreOptions {
   readonly lockStaleMs?: number;
 }
 
+/** Internal test seams; not exported through the provider's public entry point. */
+interface StoreTestHooks {
+  readonly rename?: (from: string, to: string) => void;
+  readonly platform?: NodeJS.Platform;
+  readonly writeLock?: (lockPath: string, contents: string) => void;
+}
+
 const LOCK_WAIT_MS_DEFAULT = 5_000;
 const LOCK_STALE_MS_DEFAULT = 10_000;
 const LOCK_POLL_MS = 10;
+const RENAME_RETRY_WINDOW_MS = 2_500;
+const RENAME_RETRY_INITIAL_MS = 25;
+const RENAME_RETRY_MAX_MS = 250;
 /** An unparseable lockfile (holder mid-create) is only stolen past this age. */
 const LOCK_UNPARSEABLE_GRACE_MS = 1_000;
 
@@ -58,6 +68,43 @@ function sleepSync(ms: number): void {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   } catch {
     // No blocking sleep available: the caller's deadline bounds the spin.
+  }
+}
+
+function isTransientWindowsFileError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === "EPERM" || code === "EACCES" || code === "EBUSY";
+}
+
+/**
+ * Replaces the store file atomically. On Windows a reader or scanner can
+ * briefly hold the destination open, making renameSync fail with
+ * EPERM/EACCES/EBUSY; retry those transient errors with increasing delays
+ * within a finite window. POSIX and all other errors fail immediately.
+ */
+function renameStoreFile(
+  from: string,
+  to: string,
+  platform: NodeJS.Platform,
+  rename: (from: string, to: string) => void,
+): void {
+  if (platform !== "win32") {
+    rename(from, to);
+    return;
+  }
+  const deadline = Date.now() + RENAME_RETRY_WINDOW_MS;
+  let waitMs = RENAME_RETRY_INITIAL_MS;
+  for (;;) {
+    try {
+      rename(from, to);
+      return;
+    } catch (error) {
+      if (!isTransientWindowsFileError(error) || Date.now() >= deadline) {
+        throw error;
+      }
+      sleepSync(Math.min(waitMs, deadline - Date.now()));
+      waitMs = Math.min(waitMs * 2, RENAME_RETRY_MAX_MS);
+    }
   }
 }
 
@@ -104,31 +151,54 @@ function stealIfStale(lockPath: string, staleMs: number): boolean {
   return true;
 }
 
+function writeLockFileExclusive(lockPath: string, contents: string): void {
+  writeFileSync(lockPath, contents, { encoding: "utf8", flag: "wx" });
+}
+
 /**
  * Acquires `<storePath>.lock` by exclusive create and returns its
  * release. A live holder is polled until `waitMs` elapses; a holder
  * that died (crash/kill mid-save) is stolen immediately, and any
- * holder older than `staleMs` is stolen regardless. Exhaustion
- * throws: callers treat a failed persist as refuse/stale, which is
- * the fail-closed outcome (a lost update would be worse).
+ * holder older than `staleMs` is stolen regardless. On Windows a
+ * delete-pending or scanner-held lockfile can make the exclusive open
+ * fail transiently with EPERM/EACCES/EBUSY; those errors are retried
+ * within the same deadline without stealing. Exhaustion throws: callers
+ * treat a failed persist as refuse/stale, which is the fail-closed
+ * outcome (a lost update would be worse).
  */
-function acquireStoreLock(storePath: string, waitMs: number, staleMs: number): () => void {
+function acquireStoreLock(
+  storePath: string,
+  waitMs: number,
+  staleMs: number,
+  platform: NodeJS.Platform = process.platform,
+  writeLock: (lockPath: string, contents: string) => void = writeLockFileExclusive,
+): () => void {
   const lockPath = `${storePath}.lock`;
   const token = randomUUID();
   const deadline = Date.now() + waitMs;
   let first = true;
+  let transientError: unknown;
   for (;;) {
     if (!first && Date.now() >= deadline) {
+      if (transientError !== undefined) throw transientError;
       throw new Error(
         `session store lock: timed out after ${waitMs}ms waiting for ${lockPath}`,
       );
     }
     first = false;
     try {
-      writeFileSync(lockPath, `${process.pid}\n${token}\n`, { encoding: "utf8", flag: "wx" });
+      writeLock(lockPath, `${process.pid}\n${token}\n`);
       return () => releaseStoreLock(lockPath, token);
     } catch (error) {
+      if (platform === "win32" && isTransientWindowsFileError(error)) {
+        transientError = error;
+        if (Date.now() < deadline) {
+          sleepSync(Math.min(LOCK_POLL_MS, deadline - Date.now()));
+        }
+        continue;
+      }
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      transientError = undefined;
     }
     if (!stealIfStale(lockPath, staleMs)) sleepSync(LOCK_POLL_MS);
   }
@@ -240,6 +310,7 @@ export class FileSessionStore implements SessionStore {
   constructor(
     private readonly path: string,
     private readonly lockOptions: FileSessionStoreOptions = {},
+    private readonly testHooks: StoreTestHooks = {},
   ) {}
 
   load(): SessionRow[] {
@@ -267,17 +338,25 @@ export class FileSessionStore implements SessionStore {
     // saw. Re-read before writing so another process's rows survive
     // (F3); tombstones (this process's deletions) still win over disk
     // copies.
+    const platform = this.testHooks.platform ?? process.platform;
     const release = acquireStoreLock(
       this.path,
       this.lockOptions.lockWaitMs ?? LOCK_WAIT_MS_DEFAULT,
       this.lockOptions.lockStaleMs ?? LOCK_STALE_MS_DEFAULT,
+      platform,
+      this.testHooks.writeLock ?? writeLockFileExclusive,
     );
     try {
       const merged = mergeRows(this.load(), rows, new Set(deletedSessionIDs));
       const tmp = `${this.path}.${process.pid}.${randomUUID()}.tmp`;
       try {
         writeFileSync(tmp, JSON.stringify(merged), "utf8");
-        renameSync(tmp, this.path);
+        renameStoreFile(
+          tmp,
+          this.path,
+          platform,
+          this.testHooks.rename ?? renameSync,
+        );
       } catch (error) {
         try {
           unlinkSync(tmp);
