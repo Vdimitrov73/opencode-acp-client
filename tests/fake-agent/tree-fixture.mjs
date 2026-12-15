@@ -19,7 +19,7 @@
 
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const self = fileURLToPath(import.meta.url);
@@ -54,6 +54,9 @@ function spawnRole(role) {
       // exits, so the orphan case must detach the grandchild to outlive it.
       // POSIX stays attached to keep the root's process group.
       detached: process.platform === "win32" && mode === "orphan-child",
+      // win32 locks a process's cwd, briefly even after its pid reads as
+      // dead: keep the orphan-case grandchild out of the temp dir.
+      cwd: mode === "orphan-child" ? dirname(self) : undefined,
     });
     child.once("spawn", () => resolve(child.pid));
     child.once("error", (error) => {
