@@ -11,9 +11,12 @@
 #   verify         Linux (node:20): full gates + pack checks + smokes
 #   verify-windows SaaS Windows runner: root build + process tests,
 #                  provider build/typecheck/unit (incl. N11 tree cases)
-# The full suite stays on Linux until the remaining /tmp/opencode test
-# harnesses are made native; packed-smoke spawns `npm` with shell:false,
-# which Windows runners cannot do for npm.cmd shims.
+# The full suite stays on Linux: active harnesses now use native tmpdir()
+# paths, but several root suites still depend on host features the Windows
+# runner does not provide (symlink privileges, 8.3-path/realpath equality,
+# direct .mjs spawning and POSIX terminal/ESM behavior). packed-smoke also
+# spawns `npm` with shell:false, which cannot execute npm.cmd shims on
+# Windows.
 
 workflow:
   rules:
@@ -35,22 +38,30 @@ verify:
         - package-lock.json
         - opencode-vibe-provider/package-lock.json
     paths:
-      - node_modules/
-      - opencode-vibe-provider/node_modules/
+      - .npm/
+      - opencode-vibe-provider/.npm/
     policy: pull-push
   script:
+    - 'echo "=== timing: runtime versions @ $(date -u +%FT%TZ) ==="'
     - node --version
     - npm --version
-    - npm ci
+    - 'echo "=== timing: root npm ci start @ $(date -u +%FT%TZ) ==="'
+    - npm ci --cache .npm --prefer-offline
+    - 'echo "=== timing: root npm ci end @ $(date -u +%FT%TZ) ==="'
+    - 'echo "=== timing: root build/checks start @ $(date -u +%FT%TZ) ==="'
     - npm run build
     - npm run typecheck
     - npm run lint
     - npm run audit:mandate
+    - 'echo "=== timing: root build/checks end @ $(date -u +%FT%TZ) ==="'
+    - 'echo "=== timing: root tests start @ $(date -u +%FT%TZ) ==="'
     - npm run unit
     - npm run integration
+    - 'echo "=== timing: root tests end @ $(date -u +%FT%TZ) ==="'
     # Direct CLI smoke against the fake agent (no prompt, no billing).
     - node dist/cli/main.js --check --vibe-acp tests/fake-agent/fake-agent.mjs
     # Pack the root tarball and verify its contents.
+    - 'echo "=== timing: root packaging start @ $(date -u +%FT%TZ) ==="'
     - mkdir -p /tmp/packs
     - npm pack --pack-destination /tmp/packs
     - 'grep -qx "package/dist/cli/main.js" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz)'
@@ -58,24 +69,35 @@ verify:
     - 'grep -qx "package/bin/opencode-acp-client.js" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz)'
     - 'grep -qx "package/LICENSE" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz)'
     - 'if grep -qE "^package/(tests|src|docs|opencode-vibe-provider)/" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz); then echo "leak in root tarball"; exit 1; fi'
+    - 'echo "=== timing: root packaging end @ $(date -u +%FT%TZ) ==="'
     # Provider: install, build (includes host-tools bridge script),
     # typecheck, and the full test suite (unit + fake-agent integration
     # + real-server loading when an opencode binary is available).
     - cd opencode-vibe-provider
-    - npm ci
+    - 'echo "=== timing: provider npm ci start @ $(date -u +%FT%TZ) ==="'
+    - npm ci --cache .npm --prefer-offline
+    - 'echo "=== timing: provider npm ci end @ $(date -u +%FT%TZ) ==="'
+    - 'echo "=== timing: provider build/typecheck start @ $(date -u +%FT%TZ) ==="'
     - npm run build
     - npm run typecheck
+    - 'echo "=== timing: provider build/typecheck end @ $(date -u +%FT%TZ) ==="'
+    - 'echo "=== timing: provider tests start @ $(date -u +%FT%TZ) ==="'
     - npm test
+    - 'echo "=== timing: provider tests end @ $(date -u +%FT%TZ) ==="'
+    - 'echo "=== timing: provider packaging start @ $(date -u +%FT%TZ) ==="'
     - npm pack --pack-destination /tmp/packs
     - 'grep -qx "package/dist/index.js" <(tar -tzf /tmp/packs/opencode-vibe-provider-*.tgz)'
     - 'grep -qx "package/dist/bridge.mjs" <(tar -tzf /tmp/packs/opencode-vibe-provider-*.tgz)'
     - 'grep -qx "package/NOTICE" <(tar -tzf /tmp/packs/opencode-vibe-provider-*.tgz)'
     - 'if grep -qE "^package/(tests|src)/" <(tar -tzf /tmp/packs/opencode-vibe-provider-*.tgz); then echo "leak in provider tarball"; exit 1; fi'
+    - 'echo "=== timing: provider packaging end @ $(date -u +%FT%TZ) ==="'
     - cd ..
     # N11: prove the packed tarballs install and run in a clean tree
     # (installed CLI --check vs the fake agent; provider entry imports
     # with runtime deps resolved and dist/bridge.mjs present).
+    - 'echo "=== timing: packed smoke start @ $(date -u +%FT%TZ) ==="'
     - node scripts/smoke-packed.mjs
+    - 'echo "=== timing: packed smoke end @ $(date -u +%FT%TZ) ==="'
 
 verify-windows:
   stage: verify
@@ -89,33 +111,52 @@ verify-windows:
         - package-lock.json
         - opencode-vibe-provider/package-lock.json
     paths:
-      - node_modules/
-      - opencode-vibe-provider/node_modules/
+      - .npm/
+      - opencode-vibe-provider/.npm/
       - .node20/
     policy: pull-push
   # SaaS Windows runners execute PowerShell. Ensure Node 20: use the
   # runner's own Node when it already is major 20, otherwise unpack the
   # portable Node 20.19.2 (the version this repo is verified with) into
-  # the (cached) project directory and prepend it to PATH.
+  # the (cached) project directory and prepend it to PATH. Reuse a valid
+  # cached portable installation instead of downloading/extracting again.
   before_script:
     - '$ErrorActionPreference = "Stop"'
+    - 'Write-Host "=== timing: windows node setup start $(Get-Date -Format o) ==="'
     - '$nodeMajor = 0'
     - 'if (Get-Command node -ErrorAction SilentlyContinue) { $nodeMajor = [int](((node --version) -replace "^v", "").Split(".")[0]) }'
-    - 'if ($nodeMajor -ne 20) { Invoke-WebRequest -Uri "https://nodejs.org/dist/v20.19.2/node-v20.19.2-win-x64.zip" -OutFile "node-v20.19.2-win-x64.zip"; Expand-Archive -Path "node-v20.19.2-win-x64.zip" -DestinationPath "$env:CI_PROJECT_DIR/.node20" -Force; $env:PATH = "$env:CI_PROJECT_DIR/.node20/node-v20.19.2-win-x64;$env:PATH" }'
-    - 'node --version'
-    - 'npm --version'
+    - '$portableRoot = Join-Path $env:CI_PROJECT_DIR ".node20"'
+    - '$portableNode = Join-Path $portableRoot "node-v20.19.2-win-x64\node.exe"'
+    - '$portableReady = (Test-Path $portableNode) -and ((& $portableNode --version) -eq "v20.19.2")'
+    - 'if ($nodeMajor -ne 20) { if (-not $portableReady) { $zip = Join-Path $env:TEMP "node-v20.19.2-win-x64.zip"; Invoke-WebRequest -Uri "https://nodejs.org/dist/v20.19.2/node-v20.19.2-win-x64.zip" -OutFile $zip; Expand-Archive -Path $zip -DestinationPath $portableRoot -Force; Remove-Item $zip -Force }; $env:PATH = "$(Split-Path $portableNode);$env:PATH" }'
+    - 'Write-Host "=== timing: windows node setup end $(Get-Date -Format o) ==="'
+    - 'Write-Host "=== timing: runtime versions ==="'
+    - node --version
+    - npm --version
   script:
     # Root build first: the provider links the facade via file:..
-    - npm ci
+    - 'Write-Host "=== timing: root npm ci start $(Get-Date -Format o) ==="'
+    - npm ci --cache .npm --prefer-offline
+    - 'Write-Host "=== timing: root npm ci end $(Get-Date -Format o) ==="'
+    - 'Write-Host "=== timing: root build start $(Get-Date -Format o) ==="'
     - npm run build
+    - 'Write-Host "=== timing: root build end $(Get-Date -Format o) ==="'
     # Root process tests incl. N11 tree containment (taskkill /T); the
     # orphaned-grandchild case encodes the documented win32 limitation
     # as an expectation, not a pass.
+    - 'Write-Host "=== timing: root process tests start $(Get-Date -Format o) ==="'
     - npx vitest run tests/unit/process.test.ts
+    - 'Write-Host "=== timing: root process tests end $(Get-Date -Format o) ==="'
     # Provider: install, build (includes host-tools bridge script),
     # typecheck, unit tests.
     - cd opencode-vibe-provider
-    - npm ci
+    - 'Write-Host "=== timing: provider npm ci start $(Get-Date -Format o) ==="'
+    - npm ci --cache .npm --prefer-offline
+    - 'Write-Host "=== timing: provider npm ci end $(Get-Date -Format o) ==="'
+    - 'Write-Host "=== timing: provider build/typecheck start $(Get-Date -Format o) ==="'
     - npm run build
     - npm run typecheck
+    - 'Write-Host "=== timing: provider build/typecheck end $(Get-Date -Format o) ==="'
+    - 'Write-Host "=== timing: provider unit tests start $(Get-Date -Format o) ==="'
     - npx vitest run tests/unit
+    - 'Write-Host "=== timing: provider unit tests end $(Get-Date -Format o) ==="'
