@@ -1,0 +1,486 @@
+plan_id: 20261216-v020-source-release
+status: pending
+tldr: |
+  Execute the approved v0.2.0 public source-release plan on branch release/v0.2.0
+  cut from main 2c370f6. Workstreams: W1 C3 Node floor >=22.19.0 (DEC-1),
+  W2 C2 provider .npmrc/lock/flag removal, W3 B1 SECURITY.md reachability note,
+  W4 F archive process docs per DEC-2, W5 H README restructure + D3,
+  W6 C4 version gate + 0.2.0 bump. Then gates G1-G5, branch CI on GitLab+GitHub,
+  and the annotated v0.2.0 tag as a final separate step. One logical commit per
+  workstream; no push to main until both CIs are green. Every wave ends with its
+  local verification; formal gates G1-G5 run in wave 7.
+created_at: 2026-12-16T00:00:00Z
+created_by: gem-planner
+revision: 2
+replan_count: 0
+planner_revision_used: true
+
+decisions:
+  - "DEC-1 settled: one Node floor >=22.19.0 for root and provider; CI runs a single Node 22.24.0 runtime per job (root tests on 22.24.0 only). Implemented in T02."
+  - "DEC-2 settled (owner-confirmed surface): archive via a non-release archive tag created BEFORE deletion, then deletion ON release/v0.2.0 (release-branch deletion); merge to main only after GitLab and GitHub CI are green. No docs/history/; retained references rewritten to provenance (archive tag + commit IDs), never cross-host URLs. Implemented in T06."
+  - "Revision 2: the active plan dir docs/plan/20261216-v020-source-release/ is EXCLUDED from the archive set, so T03 research and T09 gates.md never collide with the git-rm; the untracked audit doc and T03 research are committed BEFORE the archive tag, and the tag is verified with git ls-tree to contain them."
+  - "Revision 2: B1 verdict is three-state - confirmed unreachable / unproven / reachable; reachable triggers DEC-3 stop; an inconclusive trace is recorded as 'unproven', never overstated as 'not reachable' (T03/T05)."
+  - "Revision 2: GitHub CI leg runs via PR release/v0.2.0 -> main (pull_request) or workflow_dispatch; a branch push alone does not trigger .github/workflows/ci.yml (push.branches is [main] only)."
+  - "Revision 2: explicit 'no npm publish / no registry action' - both manifests are private and distribution is git source-checkout only; stated in release_checklist and in T11/T12 constraints."
+  - "DEC-3 is conditional: only if T03 proves a reachable vulnerable path (B1); otherwise T05 records the not-reachable conclusion with no dependency change."
+  - "One task == one workstream == one logical commit on release/v0.2.0; agents chosen by dominant file set (CI/npm tooling -> gem-devops, docs -> gem-documentation-writer, gate script -> gem-implementer, B1 research -> gem-researcher, B1 note -> gem-reviewer)."
+  - "W2 (T04) owns all --install-links=true removals including CI files; W1 (T02) owns all Node-runtime CI changes; both touch CI in different waves, never in parallel."
+  - "B1 reachability is UNVERIFIED at plan time (audit doc 'docs/Independent audit opencode-acp-client.md' B1 says 'I did not prove that'); T03 must prove or refute before T05 writes the note."
+  - "Archive set boundary is an assumption (see assumptions); T06 confirms the exact set with the link/reference check before deleting."
+  - "Branch creation (T01) is wave 1 alone so every later depends_on resolves to an earlier wave; orchestrator may pre-create the branch, in which case T01 only verifies."
+
+assumptions:
+  - "main is still 2c370f6 at execution time; if it moved, report before starting (per planning_context)."
+  - "Archive set (DEC-2 'finished process docs'), corrected during execution to match the supplied plan/audit: docs/plan/ EXCLUDING docs/plan/20261216-v020-source-release/ (active plan outputs), docs/review/, docs/debug/, docs/archive/, docs/implementation-roadmap.md, docs/research/pvlpm-comparison.md, docs/research/community-implementations.md, and 'docs/Independent audit opencode-acp-client.md' (committed in the preservation commit before the archive tag, then deleted). Retained: six core docs (architecture, development, acp-compatibility, troubleshooting, distribution, vibe-provider), docs/qa/, the active plan dir, root-level docs, and the other docs/research reference files (vibe-harness.md, acp-protocol.md, vibe-check-output.md, tui-stack.md). Do NOT archive all of docs/research/."
+  - "Node 22.24.0 is the single pinned runtime everywhere (CI image/setup-node, local gates); npm 10.8.2 via 'npx -y npm@10.8.2' is the only tool allowed to regenerate locks; locks are never hand-edited."
+  - "v0.1.1 tag/history exists and stays untouched; only manifests, locks and CHANGELOG move to 0.2.0."
+  - "Maintainer applies patches manually and requires explicit contextual BEFORE/AFTER diffs (never whole files) - every implementation task must present diffs that way."
+  - "Windows verification happens only through CI windows jobs or a separate Windows checkout on the maintainer machine, PowerShell commands only."
+
+risk_signals:
+  - breaking_change
+  - security_sensitive
+  - migration
+  - cross_domain_impact
+  - shared_state
+  - "B1 (16 provider advisories via @opencode/plugin -> tar/glob/minimatch) reachability UNVERIFIED at plan time; if reachable, DEC-3 stop condition triggers"
+  - "DEC-2 archive deletion is destructive-by-design; mitigated by archive tag created before deletion and approval gate"
+
+blockers:
+  - "DEC-2 approval required before T06 creates the archive tag and deletes docs; without it T06 halts at the approval checkpoint"
+  - "B1 reachable verdict (T03) blocks T05 note content; reachable => stop and escalate for DEC-3"
+
+release_checklist:
+  - "release/v0.2.0 cut from main 2c370f6; main unmoved until green"
+  - "One commit per workstream: C3, C2, B1-note, F-archive, H-README, C4-version (conventional prefixes)"
+  - "Root engines >=22.19.0; one Node 22.24.0 runtime per CI job; provider engines unchanged >=22.19.0"
+  - "Provider .npmrc install-links=true; plain npm ci yields real copied node_modules/opencode-acp-client; no --install-links=true in setup/READMEs/CI"
+  - "SECURITY.md B1 note with commands/versions; no dependency change; no npm audit fix --force"
+  - "Archive tag created before deletion ON release/v0.2.0 (release-branch deletion; merge to main only after both CIs green); tag demonstrably contains the audit doc and B1 research (git ls-tree <tag> -- 'docs/Independent audit opencode-acp-client.md' docs/plan/20261216-v020-source-release/research/); active plan dir docs/plan/20261216-v020-source-release/ excluded from the git-rm set; retained refs use provenance/commit IDs; reference check in W4/G4 clean; docs/qa and core docs retained"
+  - "B1 verdict recorded in SECURITY.md as three-state: confirmed unreachable / unproven / reachable; reachable triggers DEC-3 stop; no dependency change; no npm audit fix --force"
+  - "GitHub leg via PR release/v0.2.0 -> main (pull_request) or workflow_dispatch; branch push alone does not trigger GitHub CI"
+  - "No npm publish / no registry action anywhere; both manifests private; git source-checkout distribution only"
+  - "Tag pipeline (GitLab CI_COMMIT_TAG rule) runs the verify job including node scripts/check-release-versions.mjs"
+  - "README leads with provider, install once, no internal IDs/removal dates, honest platform table with macOS 'not run; platform-parameterised unit tests cover path logic'"
+  - "scripts/check-release-versions.mjs green; both manifests+locks at 0.2.0 via npm 10.8.2; v0.1.1 untouched; CHANGELOG updated"
+  - "G1-G5 green (G5 Windows via CI/maintainer machine only); GitLab + GitHub branch CI green; no push to main before that"
+  - "Annotated tag v0.2.0 as final separate step after green CI"
+
+deferred_backlog:
+  - "DEC-3 remediation if B1 turns out reachable (dependency change decision, out of scope unless triggered)"
+  - "Re-run npm audit --omit=dev when @opencode/plugin updates (B1 follow-up noted in SECURITY.md)"
+  - "Code signing / reproducible-build attestation / update channel (already listed as known limitations in SECURITY.md)"
+  - "Independent security audit (SECURITY.md known limitation)"
+
+stop_conditions:
+  - "Failing gate after one isolated rerun"
+  - "Lock diff changes unrelated resolutions or was not produced by npm 10.8.2"
+  - "Provider install remains a symlink after .npmrc + plain npm ci"
+  - "B1 reachable (DEC-3 escalation)"
+  - "Unresolved references to archived docs after W4"
+  - "Windows-only failure"
+  - "Unexpected tarball contents in G3"
+  - "CI behavior beyond runtime/flag removal"
+  - "Any edit outside task ownership"
+  - "main moved from 2c370f6"
+
+tasks:
+  - id: T01
+    title: Cut release/v0.2.0 branch from main 2c370f6
+    description: |
+      Verify main is still 2c370f6 (git rev-parse main); report and stop if moved.
+      Create and checkout release/v0.2.0 at 2c370f6. No file changes, no push.
+      Effort: trivial. Risk: low. Rollback: delete local branch.
+    wave: 1
+    depends_on: []
+    agent: gem-devops
+    status: completed
+    retries_used: 0
+    acceptance_criteria:
+      - "git rev-parse release/v0.2.0 == 2c370f606746024d1de799880cf998ecbfcd9ec8"
+      - "git rev-parse main == 2c370f606746024d1de799880cf998ecbfcd9ec8"
+      - "git status clean; branch not pushed"
+    handoff:
+      constraints:
+        - "Do not push anything in this task"
+        - "Do not modify any file"
+      relevant_context:
+        - "planning_context: main is 2c370f6 at planning time; report if moved"
+      high_risk_signals: [shared_state]
+      critic_signals: []
+
+  - id: T02
+    title: "W1 C3: raise root Node floor to >=22.19.0 (manifest, lock, audit script, CI, docs)"
+    description: |
+      DEC-1. One commit 'feat: raise root Node floor to >=22.19.0 (C3)' on release/v0.2.0.
+      BEFORE/AFTER (exact):
+      - package.json line 22: "node": ">=20" -> ">=22.19.0". setup script flag removal is NOT here (T04 owns it).
+      - package-lock.json: regenerate engines entry only via `npx -y npm@10.8.2 install --package-lock-only` at root; never hand-edit.
+      - scripts/audit-mandate.mjs line 112: root config minNodeMajor: 20 -> 22 (provider entry line 134 stays 22).
+      - tests/unit/audit-mandate.test.ts line 37: rootManifest fixture engines { node: ">=20" } -> { node: ">=22.19.0" }; the provider rejection test (lines 128-141) is unchanged.
+      - .gitlab-ci.yml: image node:20-bookworm-slim -> node:22.24.0-bookworm-slim; delete the whole Node 22 download/curl/apt-get block (lines ~81-121) and the .node22 cache path; verify job runs everything on the image's Node 22.24.0 (single runtime); cache prefix rename e.g. linux-node22. verify-windows: remove the .node20 portable Node 20.19.2 before_script block and .node20 cache path; keep only the portable Node 22.24.0 setup; PowerShell syntax preserved. --install-links removal in CI is T04, not here.
+      - .github/workflows/ci.yml: remove the first 'Set up Node.js 20' step; keep a single 'Set up Node.js 22.24.0' (node-version: 22.24.0) for the whole job including root steps and the packed smoke; remove the second setup-node step. Flag removal is T04.
+      - Docs floor mentions: docs/development.md lines 7-8, docs/distribution.md lines 86 and 162-169, docs/architecture.md line 281 runtime row, CONTRIBUTING.md line 11: single floor 'Node.js >= 22.19.0 (verified with Node 22.24.0, npm 10.8.2)'; delete Node 20 / 20.19.2 split explanations. Do NOT edit README.md here (T07 owns it) and do NOT edit docs/implementation-roadmap.md / docs/research / docs/review (archived in T06).
+      Local gate for this wave: on Node 22.24.0 run npm run audit:mandate and npx vitest run tests/unit/audit-mandate.test.ts -> green.
+      Effort: medium. Risk: medium (breaking_change for Node 20 users; CI simplification). Rollback: revert the single commit.
+    wave: 2
+    depends_on: [T01]
+    agent: gem-devops
+    status: completed
+    retries_used: 0
+    acceptance_criteria:
+      - "package.json engines.node == '>=22.19.0'; provider package.json engines unchanged '>=22.19.0'"
+      - "package-lock.json root packages[''].engines.node == '>=22.19.0' and the lock diff contains no unrelated resolution changes; lock regenerated by npm 10.8.2 only"
+      - "grep -rn 'node:20|20\\.19\\.2|Node 20' .gitlab-ci.yml .github/workflows/ci.yml package.json scripts/audit-mandate.mjs -> no hits (docs handled separately)"
+      - "each CI job uses exactly one Node runtime, 22.24.0 (setup-node node-version 22.24.0 once per job; gitlab image node:22.24.0-bookworm-slim, no download block)"
+      - "npm run audit:mandate exits 0; npx vitest run tests/unit/audit-mandate.test.ts exits 0 on Node 22.24.0"
+      - "docs/development.md, docs/distribution.md, docs/architecture.md:281, CONTRIBUTING.md state the single >=22.19.0 floor"
+      - "exactly one new commit on release/v0.2.0 with conventional prefix"
+    handoff:
+      constraints:
+        - "Locks only via npx -y npm@10.8.2 install --package-lock-only; stop if diff touches unrelated resolutions"
+        - "Do not touch README.md, docs/plan|review|research|debug|archive, implementation-roadmap, 'Independent audit' doc (T06 archives them)"
+        - "Do not remove --install-links=true anywhere (T04 owns that)"
+        - "Maintainer wants contextual BEFORE/AFTER diffs, not whole files"
+        - "No new dependencies; no behavior changes"
+      relevant_context:
+        - "Current state: root engines >=20 (package.json:22, lock:28, audit-mandate.mjs:112 minNodeMajor 20, test fixture line 37); CI splits Node 20 root + downloaded 22.24.0 provider (.gitlab-ci.yml:38,81-121,155-230; ci.yml:34-42,88-96,151-158,173-176)"
+      high_risk_signals: [breaking_change, migration, cross_domain_impact]
+      critic_signals: [breaking_change]
+
+  - id: T03
+    title: "W3 research: B1 advisory reachability trace (tar/glob/minimatch via @opencode/plugin)"
+    description: |
+      gem-researcher only; no production-code edits. Prove or refute reachability of the
+      16 provider production advisories (B1 in 'docs/Independent audit opencode-acp-client.md'
+      line 34: @opencode/plugin -> @opencode/util -> @npmcli/arborist/@npmcli/config -> tar (high),
+      glob, minimatch; root package reports 0).
+      Steps: (1) cd opencode-vibe-provider && npm audit --omit=dev (record npm/node versions,
+      @opencode/plugin version from package-lock.json, full advisory list with severities).
+      (2) Trace from opencode-vibe-provider/src/** every import of @opencode/plugin/@opencode/client
+      and determine whether any reachable call path invokes tar extraction, glob/minimatch matching
+      on untrusted input, or @npmcli/config parsing of attacker-controlled files. exploration_mode
+      trace: follow call sites, do not read whole dependency trees.
+      (3) Write findings to docs/plan/20261216-v020-source-release/research/b1-reachability.md
+      (this path is OUTSIDE the archive set - the active plan dir is excluded from the T06 git-rm):
+      advisory table, versions, commands run, a THREE-STATE verdict - 'confirmed unreachable',
+      'unproven', or 'reachable' - with the exact call-site evidence (file:line), and a DEC-3
+      recommendation. Never overstate: an inconclusive trace is 'unproven', not 'not reachable'.
+      Verdict UNVERIFIED at plan time - this task settles it. If reachable: mark DEC-3 triggered,
+      do NOT change dependencies. Commit the research file before T06 creates the archive tag.
+      Effort: medium. Risk: high if reachable (security_sensitive). Rollback: n/a (research only).
+    wave: 2
+    depends_on: [T01]
+    agent: gem-researcher
+    status: completed
+    retries_used: 0
+    exploration_mode: trace
+    acceptance_criteria:
+      - "docs/plan/20261216-v020-source-release/research/b1-reachability.md exists (committed before the T06 archive tag) with: npm audit --omit=dev output summary (count, severities, package versions), commands+versions used, and an explicit THREE-STATE verdict (confirmed unreachable / unproven / reachable) backed by file:line call-site evidence from opencode-vibe-provider/src"
+      - "verdict covers tar (high) plus glob/minimatch paths, not just the aggregate count"
+      - "verdict is 'unproven' if the trace is inconclusive; 'confirmed unreachable' only with complete call-site coverage"
+      - "no dependency or lockfile change; no source edit"
+      - "if reachable, the report says 'DEC-3 triggered' and lists the reachable path"
+    handoff:
+      constraints:
+        - "Research only; write only under docs/plan/20261216-v020-source-release/research/"
+        - "Never run npm audit fix / --force; never modify package.json or locks"
+        - "Never send a model prompt; fake agent / static analysis only"
+      relevant_context:
+        - "B1 source: 'docs/Independent audit opencode-acp-client.md' lines 34-39 (16 advisories, 15 moderate 1 high, 'I did not prove that')"
+        - "provider entry: opencode-vibe-provider/src/index.ts; deps @opencode/client 2.5.1, @opencode/plugin ^2.0.0"
+      high_risk_signals: [security_sensitive]
+      critic_signals: []
+
+  - id: T04
+    title: "W2 C2: provider .npmrc install-links=true, lock regen (npm 10.8.2), remove --install-links everywhere"
+    description: |
+      One commit 'fix: make plain provider npm ci copy file:.. via .npmrc (C2)'.
+      BEFORE/AFTER (exact):
+      - NEW opencode-vibe-provider/.npmrc containing exactly: install-links=true
+      - opencode-vibe-provider/package-lock.json: regenerate ONLY via `cd opencode-vibe-provider && npx -y npm@10.8.2 install --package-lock-only`; verify the diff is limited to npm 10.8.2 metadata (no unrelated resolutions); stop otherwise.
+      - Remove '--install-links=true' from: package.json line 33 setup script (`npm --prefix opencode-vibe-provider ci --install-links=true` -> `npm --prefix opencode-vibe-provider ci`); scripts/smoke-packed.mjs line 216 run("npm", ["ci", "--install-links=true"]) -> ["ci"] and the comment line 15; .gitlab-ci.yml lines 127 and 222 (`npm ci --install-links=true --cache ...` -> `npm ci --cache ...`); .github/workflows/ci.yml lines 100 and 185 (`npm ci --install-links=true` -> `npm ci`); README.md lines 90 and 222-231 (reword: plain `npm ci` now copies because of .npmrc; keep the WSL/Windows junction note pointing at docs/troubleshooting.md; full README restructure is T07, here only remove the flag and its explanation); opencode-vibe-provider/README.md lines 34, 37-41, 64 (same rewording); docs/vibe-provider.md lines 40, 44, 329; docs/troubleshooting.md lines 218 and 224 (reword WSL note: plain npm ci copies via .npmrc; keep junction guidance and the '--install-links=false forces symlink' warning); CONTRIBUTING.md line 23 area.
+      - Verification: `cd opencode-vibe-provider && npx -y npm@10.8.2 ci` then assert the copy is real: `[ -d node_modules/opencode-acp-client ] && [ ! -L node_modules/opencode-acp-client ]` and `test -f node_modules/opencode-acp-client/package.json`; stop if it is a symlink.
+      Local gate: root npm run build && provider npm run build still green after plain npm ci.
+      Effort: medium. Risk: medium (shared_state: maintainer's local loaded provider install must never be touched - run installs only in the release branch checkout/CI, never in the maintainer's loaded install, never rm -rf across it, never npm from WSL against the Windows checkout). Rollback: revert commit.
+    wave: 3
+    depends_on: [T02]
+    agent: gem-devops
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "opencode-vibe-provider/.npmrc exists with exactly 'install-links=true'"
+      - "provider package-lock.json regenerated by npm 10.8.2 only; diff shows no unrelated resolution changes"
+      - "grep -rn -- '--install-links' across package.json scripts, scripts/, README.md, opencode-vibe-provider/README.md, docs/, .gitlab-ci.yml, .github/workflows/ci.yml, CONTRIBUTING.md -> zero hits"
+      - "plain `npx -y npm@10.8.2 ci` in opencode-vibe-provider yields a real directory node_modules/opencode-acp-client (not a symlink), proven by [ -d ] && [ ! -L ]"
+      - "provider npm run build green after plain npm ci"
+      - "one commit, conventional prefix"
+    handoff:
+      constraints:
+        - "Locks only via npx -y npm@10.8.2; stop if lock diff is not npm-10.8.2-only"
+        - "Never touch the maintainer's local loaded provider install or junction; no rm -rf across it; no npm from WSL against a Windows checkout"
+        - "README.md: remove flag text only; full restructure is T07"
+        - "No new dependencies"
+      relevant_context:
+        - "Flag sites: package.json:33, scripts/smoke-packed.mjs:15,216, .gitlab-ci.yml:127,222, .github/workflows/ci.yml:100,185, README.md:90,222-231, provider README:34,37-41,64, docs/vibe-provider.md:40,44,329, docs/troubleshooting.md:218,224, CONTRIBUTING.md:23"
+      high_risk_signals: [shared_state, migration]
+      critic_signals: [cross_domain_impact]
+
+  - id: T05
+    title: "W3: write B1 reachability conclusion into SECURITY.md"
+    description: |
+      security-audit note, one commit 'docs: record B1 advisory reachability conclusion (SECURITY.md)'.
+      Input: T03 report docs/plan/20261216-v020-source-release/research/b1-reachability.md.
+      Add a dedicated section to SECURITY.md (e.g. '## Dependency advisories (B1)') containing:
+      - the exact commands and versions: `cd opencode-vibe-provider && npm audit --omit=dev` on Node 22.24.0 / npm 10.8.2, @opencode/plugin version from package-lock.json, advisory count and severities (16: 15 moderate, 1 high tar);
+      - the reachability verdict in THREE-STATE wording - 'confirmed unreachable', 'unproven', or 'reachable' - exactly matching T03's report, with file:line evidence; never write 'not reachable' when the trace is inconclusive;
+      - explicit statements: no dependency change was made; `npm audit fix --force` was NOT run and must not be; re-run the audit when @opencode/plugin updates;
+      - if T03 found a reachable path: STOP, do not write 'not reachable', escalate DEC-3 (this task then fails blocked).
+      Do not weaken any existing guarantee; only add the section. Do not touch docs/review references here (T06 rewrites those to provenance).
+      Effort: small. Risk: security_sensitive. Rollback: revert commit.
+    wave: 3
+    depends_on: [T03]
+    agent: gem-reviewer
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "SECURITY.md contains a B1 section with commands, versions, advisory count/severities, and a three-state verdict (confirmed unreachable / unproven / reachable) matching T03's report exactly"
+      - "section states no dependency change and no npm audit fix --force"
+      - "if T03 verdict is reachable, this task is marked blocked (DEC-3) instead of writing the note"
+      - "one commit, conventional prefix; no other file touched"
+    handoff:
+      constraints:
+        - "Edit SECURITY.md only; do not weaken existing text"
+        - "No dependency or lock changes; never npm audit fix --force"
+        - "Stop and escalate if the verdict is 'reachable' (DEC-3)"
+      relevant_context:
+        - "T03 output: docs/plan/20261216-v020-source-release/research/b1-reachability.md"
+        - "B1 origin: 'docs/Independent audit opencode-acp-client.md' lines 34-39"
+      high_risk_signals: [security_sensitive]
+      critic_signals: []
+
+  - id: T06
+    title: "W4 F: archive finished process docs per DEC-2 on release/v0.2.0 (tag before deletion, git ls-tree proof, provenance references)"
+    description: |
+      Release-branch deletion per DEC-2 (owner-confirmed): the docs are deleted ON release/v0.2.0;
+      the branch merges to main only after GitLab and GitHub CI are green.
+      Order is non-negotiable: (0) obtain DEC-2 approval - without it, stop at this checkpoint;
+      (1) preservation commit: `git add 'docs/Independent audit opencode-acp-client.md' docs/plan/20261216-v020-source-release/research/` and commit (the audit doc is currently UNTRACKED - git rm would fail on it and the tag would not preserve the B1 evidence); T03's research is already committed by T03;
+      (2) create the non-release archive tag at that preservation commit (the commit immediately before deletion), e.g. `git tag archive/process-docs-pre-v0.2.0 <preservation commit>`;
+      (3) PROVE the tag contents: `git ls-tree -r --name-only archive/process-docs-pre-v0.2.0 -- 'docs/Independent audit opencode-acp-client.md' docs/plan/20261216-v020-source-release/research/b1-reachability.md docs/review docs/research docs/plan` -> all present; abort if any is missing;
+      (4) `git rm -r` the archive set in the deletion commit: docs/plan/ EXCLUDING docs/plan/20261216-v020-source-release/ (active plan outputs stay; use `git rm -r docs/plan` then `git reset`/`git add` the active dir, or pathspec-exclude it - never delete the active plan dir), docs/review/, docs/research/, docs/debug/, docs/archive/, docs/implementation-roadmap.md, 'docs/Independent audit opencode-acp-client.md' (boundary assumption - confirm via reference check before deleting; retained: docs/architecture.md, docs/development.md, docs/acp-compatibility.md, docs/troubleshooting.md, docs/distribution.md, docs/vibe-provider.md, docs/qa/, root docs);
+      (3) rewrite every retained reference to archived paths as provenance, e.g. 'live evidence recorded at commit d18b70b (archive tag archive/process-docs-pre-v0.2.0)' - never cross-host URLs. Known sites: SECURITY.md lines 90-94 and 110-112 (docs/review/live-phase2.json, live-phase4.json, real-vibe-compatibility-audit.md); docs/architecture.md lines 4-7, 16, 65, 69, 94, 219, 552, 695, 921, 988-992 (docs/research/*, docs/archive/*, docs/review/live-phase3.json, docs/implementation-roadmap.md); docs/acp-compatibility.md lines 11-16, 241; tests/live/README.md lines 13, 64, 140, 168, 181; README.md lines 27 (docs/research/vibe-check-output.md) and 327 (docs/archive/) - README restructure is T07, here only fix the references; AGENTS.md line 170 (docs/debug/20261124-windows-tui.md). docs/qa references stay (docs/qa retained).
+      (4) reference/link check (part of W4 and re-run in G4): grep -rn 'docs/\(plan\|review\|research\|debug\|archive\)/\|implementation-roadmap\|Independent audit' across retained files (README, AGENTS.md, CONTRIBUTING.md, CHANGELOG.md, SECURITY.md, docs/*.md core, tests/, src/, scripts/) -> zero hits; all remaining relative md links resolve to existing files.
+      Never create docs/history/. Do not delete docs/qa or core docs.
+      Effort: medium. Risk: high (destructive; mitigated by tag-before-delete + approval). Rollback: reset to the pre-deletion commit (docs recoverable from archive tag forever).
+    wave: 4
+    depends_on: [T03, T04, T05]
+    agent: gem-documentation-writer
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "archive tag archive/process-docs-pre-v0.2.0 exists, points at the preservation commit immediately before the deletion commit, and git ls-tree -r --name-only <tag> proves 'docs/Independent audit opencode-acp-client.md' and docs/plan/20261216-v020-source-release/research/b1-reachability.md (plus docs/review, docs/research, docs/plan minus active dir) are in the tag"
+      - "archive set deleted from release/v0.2.0 (release-branch deletion); docs/plan/20261216-v020-source-release/ NOT deleted; no docs/history/ created; docs/qa/ and the six core docs retained"
+      - "grep for archived path prefixes in retained files returns zero hits; all relative links in retained md files resolve"
+      - "retained references use provenance (archive tag/commit IDs), no cross-host URLs"
+      - "workstream delivered as one logical change: preservation commit + deletion commit (conventional prefixes), tag between them; no other commits"
+    handoff:
+      constraints:
+        - "Approval gate: create tag and delete ONLY after explicit DEC-2 approval"
+        - "Tag before deletion, always; deletion happens ON release/v0.2.0 only (merge to main after green CI); deletion is git rm, never a filesystem rm of tracked files"
+        - "Commit the untracked audit doc + T03 research in the preservation commit BEFORE tagging; verify with git ls-tree <tag>"
+        - "Never git rm docs/plan/20261216-v020-source-release/ (active plan outputs)"
+        - "Provenance/commit-ID style only for rewritten references; no cross-host URLs"
+        - "Do not touch docs/qa or core docs content beyond reference rewrites"
+      relevant_context:
+        - "Archive candidates and reference sites listed in description; DEC-2 in planner_input"
+      high_risk_signals: [shared_state, cross_domain_impact]
+      critic_signals: [cross_domain_impact]
+
+  - id: T07
+    title: "W5 H+D3: restructure README (lead with provider, install once, no internal IDs/dates, honest platform table)"
+    description: |
+      One commit 'docs: restructure README around the vibe-agent provider (H, D3)'.
+      Requirements from acceptance:
+      - Lead with the OpenCode provider (vibe-agent) as the primary way to use Vibe; the diagnostic CLI is secondary.
+      - Install appears exactly once (single install block, e.g. `npm run setup` then provider registration snippet); remove duplicated install/individual-command blocks (current lines ~75-127 and ~219-231 collapse into one).
+      - Remove internal IDs (F2, R15, N11, D4, T01...) and removal dates ('removed on 2026-12-12') from prose; describe behavior, not history.
+      - Requirements: single floor 'Node.js >= 22.19.0 (verified with Node 22.24.0, npm 10.8.2)'; drop the Node 20 sentence (line 58-63); provider install is plain `npm ci` in opencode-vibe-provider (copy via .npmrc, T04) - keep the Windows/WSL junction caveat referencing docs/troubleshooting.md.
+      - Honest platform table (D3): Linux/WSL verified; Windows live-verified December 2026, native paths best-effort; macOS row exactly: 'not run; platform-parameterised unit tests cover path logic'. Do not claim any platform verified that was not actually run there.
+      - Status line: version 0.2.0 only after T08; until then keep wording version-neutral or update in T08 - prefer version-neutral here ('current release') to avoid a second README edit.
+      - Repository layout section: docs/ line no longer lists docs/archive (archived in T06); reference the archive tag for process history instead of a docs path.
+      - References fixed by T06 stay fixed; --check evidence reference (line 27) must not point at archived docs/research - use provenance wording.
+      Local gate: all relative links in README.md resolve to existing files (post-T06 tree).
+      Effort: medium. Risk: low-medium (docs only). Rollback: revert commit.
+    wave: 5
+    depends_on: [T02, T04, T06]
+    agent: gem-documentation-writer
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "README leads with the provider; install instructions appear in exactly one section"
+      - "grep for internal ID pattern (F2|R15|N11|D4|T0\\d|R\\d\\d) and '2026-12-12' in README.md -> zero hits"
+      - "platform table contains the macOS row 'not run; platform-parameterised unit tests cover path logic' and no unverified platform claims"
+      - "no '--install-links' string remains in README.md; single Node >=22.19.0 requirement"
+      - "all relative markdown links in README.md resolve; one commit, conventional prefix"
+    handoff:
+      constraints:
+        - "Do not state version 0.2.0 in README (T08 owns the bump); keep version-neutral"
+        - "Do not re-add references to archived docs; provenance wording only"
+        - "Never claim a platform verified unless actually run there"
+      relevant_context:
+        - "Current README pain points: lines 26-32 status, 56-63 requirements, 75-127 install duplication, 185-189 removal date, 219-231 provider install + flag, 310-313 limitations, 326-327 layout"
+      high_risk_signals: [cross_domain_impact]
+      critic_signals: []
+
+  - id: T08
+    title: "W6 C4: release version gate script + 0.2.0 bump of both manifests and both locks"
+    description: |
+      One commit 'chore: add release version gate and bump v0.2.0 (C4)'.
+      - NEW scripts/check-release-versions.mjs: reads package.json, opencode-vibe-provider/package.json, package-lock.json packages[''].version, opencode-vibe-provider/package-lock.json packages[''].version; exits 0 only if all four agree, else prints the mismatch and exits 1. No dependencies (node:fs only). Add root script "check:versions": "node scripts/check-release-versions.mjs" and a CI step `node scripts/check-release-versions.mjs` in .gitlab-ci.yml (verify job, after root npm ci) and .github/workflows/ci.yml (after root install).
+      - Bump: set "version": "0.2.0" in package.json and opencode-vibe-provider/package.json; regenerate both locks ONLY via `npx -y npm@10.8.2 install --package-lock-only` in each dir; verify each lock diff changes only the root version (and nothing unrelated).
+      - CHANGELOG.md: new '## [0.2.0] - 2026-12-16' section summarizing C3 (single Node >=22.19.0 floor), C2 (.npmrc copy, flag removal), B1 note, F (archive tag), H/D3 README, C4 (this gate); keep [0.1.1] and [0.1.0] entries untouched; v0.1.1 tag/history untouched.
+      Local gate: node scripts/check-release-versions.mjs exits 0; tamper test (temporarily set provider manifest to 0.2.1 in memory/copy -> exits 1) then restore; npm run audit:mandate still green (new script must not trip mandate scans).
+      Effort: medium. Risk: medium (shared_state: locks). Rollback: revert commit.
+    wave: 6
+    depends_on: [T07]
+    agent: gem-implementer
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "scripts/check-release-versions.mjs exits 0 at 0.2.0 and exits 1 on an induced mismatch"
+      - "root+provider package.json version == 0.2.0; both locks' packages[''].version == 0.2.0; locks regenerated by npm 10.8.2 only, no unrelated diff"
+      - "check-release-versions step present in .gitlab-ci.yml and .github/workflows/ci.yml; npm run check:versions exists"
+      - "CHANGELOG.md has [0.2.0]; [0.1.1]/[0.1.0] sections byte-identical; git tag/history for v0.1.1 untouched"
+      - "npm run audit:mandate green; one commit, conventional prefix"
+    handoff:
+      constraints:
+        - "Locks only via npx -y npm@10.8.2 install --package-lock-only; never hand-edit locks; stop on unrelated diffs"
+        - "Script is stdlib-only (node:fs/node:path); ASCII only"
+        - "Do not bump anything else; v0.1.1 stays"
+      relevant_context:
+        - "Current versions: root+provider 0.1.1; no scripts/check-release-versions.mjs exists yet"
+      high_risk_signals: [shared_state, migration]
+      critic_signals: [cross_domain_impact]
+
+  - id: T09
+    title: "Gates G1-G4 on Linux, Node 22.24.0 only (root full gates, provider non-link assert, pack+smoke, doc/reference checks)"
+    description: |
+      Independent verification of the finished release branch. Run on Linux with Node 22.24.0 only.
+      G1 root: npm ci; npm run build; npm run typecheck; npm run lint; npm run audit:mandate; npm run unit; npm run integration; node dist/cli/main.js --check --vibe-acp tests/fake-agent/fake-agent.mjs (result: ok).
+      G2 provider: cd opencode-vibe-provider && npm ci; assert [ -d node_modules/opencode-acp-client ] && [ ! -L ... ]; npm run build; npm run typecheck; npm test.
+      G3 packs: root npm pack + tar -tzf greps (dist/cli/main.js, dist/vibe/index.js, bin/opencode-acp-client.js, LICENSE, NOTICE present; no tests|src|docs|opencode-vibe-provider leak); provider npm pack + greps (dist/index.js, dist/bridge.mjs, LICENSE, NOTICE; no tests|src leak); node scripts/smoke-packed.mjs.
+      G4 docs/release: node scripts/check-release-versions.mjs; grep -rn -- '--install-links' (excl. .npmrc, node_modules, locks) -> zero; grep archived-path prefixes in retained files -> zero; test -d docs/qa; ls core docs present; git log --oneline main..release/v0.2.0 shows exactly the workstream commits.
+      On any failure: one isolated rerun of that gate only; second failure => stop and report (stop condition). Record all outputs (commands + versions + exit codes) in docs/plan/20261216-v020-source-release/gates.md (this path is outside the T06 archive set, so writing it in wave 7 recreates no archived prefix).
+      Effort: large (full suites). Risk: low. Rollback: n/a (verification).
+    wave: 7
+    depends_on: [T08]
+    agent: gem-reviewer
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "G1: all root commands exit 0, --check prints result: ok"
+      - "G2: provider npm ci exits 0, node_modules/opencode-acp-client is a real dir not a symlink, build/typecheck/test exit 0"
+      - "G3: both tarballs contain exactly the expected entries with no dev-path leak; smoke-packed.mjs exits 0"
+      - "G4: version gate exits 0; all greps clean; docs/qa and core docs present; branch log shows one commit per workstream"
+      - "docs/plan/20261216-v020-source-release/gates.md records commands, versions, exit codes"
+    handoff:
+      constraints:
+        - "One isolated rerun per failing gate, then stop"
+        - "Node 22.24.0 only; fake agent for --check; never a live model prompt"
+        - "Read-only verification except writing gates.md under the plan dir"
+      relevant_context:
+        - "Gate definitions from planning_context (G1-G4)"
+      high_risk_signals: [security_sensitive, shared_state]
+      critic_signals: []
+
+  - id: T10
+    title: "Gate G5: Windows verification (CI windows jobs or maintainer Windows checkout only)"
+    description: |
+      Windows leg of the gates. Acceptable execution: the verify-windows jobs of the GitLab and
+      GitHub pipelines on the pushed release branch (observed green), or a separate Windows
+      checkout on the maintainer machine with PowerShell commands (record commands + output).
+      Scope per CI: root npm ci + build + npx vitest run tests/unit/process.test.ts; provider
+      npm ci (plain, .npmrc copy) + build + typecheck + npx vitest run tests/unit, all on
+      Node 22.24.0. Windows-only failure => stop condition.
+      Effort: medium. Risk: medium. Rollback: n/a.
+    wave: 7
+    depends_on: [T08]
+    agent: gem-devops
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "verify-windows green on GitLab and GitHub for the release branch, OR maintainer-machine log shows the PowerShell commands and green exits on a separate Windows checkout"
+      - "provider npm ci on Windows produced a real copy (no LX_SYMLINK failure in logs)"
+      - "no Windows command was run from WSL; nothing touched the maintainer's local loaded provider install"
+    handoff:
+      constraints:
+        - "PowerShell commands only on Windows; never npm from WSL against the Windows checkout; never rm -rf across the maintainer's local loaded provider install/junction"
+        - "Do not mark Windows verified unless actually run there (CI green or maintainer log)"
+      relevant_context:
+        - "G5 definition from planning_context; windows jobs in .gitlab-ci.yml (verify-windows) and .github/workflows/ci.yml (verify-windows)"
+      high_risk_signals: [shared_state]
+      critic_signals: []
+
+  - id: T11
+    title: Push release/v0.2.0 and drive GitLab + GitHub branch CI to green
+    description: |
+      Push release/v0.2.0 (no force). Verify commit hygiene: git log --oneline main..release/v0.2.0
+      shows exactly the workstream commits (C3, C2, B1 note, F archive, H README, C4 version) plus
+      no stray commits. Trigger CI on BOTH hosts: GitLab via the MR (merge_request_event pipeline);
+      GitHub via a PR release/v0.2.0 -> main (pull_request pipeline) or workflow_dispatch on the
+      branch - a branch push alone does NOT trigger .github/workflows/ci.yml (push.branches is
+      [main] only). Wait for BOTH to be green. Do NOT push or merge to main until both are green.
+      CI behavior beyond runtime/flag removal => stop condition. No npm publish / no registry
+      action: both manifests are private, distribution is git source-checkout only.
+      Effort: small (waiting). Risk: medium (shared_state). Rollback: close MR, delete remote branch.
+    wave: 8
+    depends_on: [T09, T10]
+    agent: gem-devops
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "release/v0.2.0 pushed; GitLab MR pipeline green; GitHub PR (release/v0.2.0 -> main) or workflow_dispatch pipeline green"
+      - "git log main..release/v0.2.0 contains exactly the six workstream commits, conventional prefixes"
+      - "main still untouched (still 2c370f6 or its normal progression without this branch merged)"
+      - "no npm publish / no registry action was performed (private manifests; source-checkout distribution)"
+    handoff:
+      constraints:
+        - "No push/merge to main until GitLab AND GitHub CI are green"
+        - "GitHub leg via pull_request (PR release/v0.2.0 -> main) or workflow_dispatch; branch push alone does not trigger GitHub CI"
+        - "No force-push; no history rewrite after push"
+        - "No npm publish / no registry action; private manifests; git source-only distribution"
+      relevant_context:
+        - "GitLab rules: merge_request_event, tag v*, main, web (.gitlab-ci.yml workflow); GitHub: push main / pull_request / workflow_dispatch"
+      high_risk_signals: [shared_state, cross_domain_impact]
+      critic_signals: [cross_domain_impact]
+
+  - id: T12
+    title: "Final step: annotated v0.2.0 tag"
+    description: |
+      Only after T11 is fully green: create the annotated tag on the release branch tip:
+      git tag -a v0.2.0 -m "v0.2.0 source release: single Node >=22.19.0 floor, provider .npmrc copy, B1 note, archived process docs, README restructure, version gate"
+      Push the tag (git push origin v0.2.0); the GitLab tag pipeline (CI_COMMIT_TAG =~ ^v\d+\.\d+\.\d+$) must go green and runs the verify job including node scripts/check-release-versions.mjs.
+      This is the final, separate release step - never combined with a workstream commit.
+      No npm publish / no registry action: the tag is a git tag only.
+      Effort: trivial. Risk: low. Rollback: delete tag locally/remotely only before any downstream consumption.
+    wave: 9
+    depends_on: [T11]
+    agent: gem-devops
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - "git cat-file -t v0.2.0 == 'tag' (annotated, not lightweight)"
+      - "v0.2.0 points at the release/v0.2.0 tip commit"
+      - "tag pushed; GitLab tag pipeline for v0.2.0 green (verify job includes the version gate)"
+      - "v0.1.1 tag untouched"
+      - "no npm publish / no registry action performed"
+    handoff:
+      constraints:
+        - "Tag only after both branch CIs are green; annotated tag, final separate step"
+        - "Do not merge to main as part of this task (merge is a maintainer action after green CI)"
+        - "No npm publish / no registry action; git tag only, private manifests"
+      relevant_context:
+        - "Acceptance: v0.2.0 annotated tag is final separate step; no push to main until CI green"
+      high_risk_signals: [shared_state]
+      critic_signals: []
