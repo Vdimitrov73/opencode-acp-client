@@ -3,8 +3,10 @@
 # Fully offline at runtime: no credentials, no live model calls, no access
 # to private user configs. Every test runs against the deterministic fake
 # ACP agent (tests/fake-agent) or is skipped when its optional binary is
-# absent (the real-server loading suite skips when no `opencode` binary is
-# installed, as on a fresh runner).
+# absent. The real-server provider suites remain opt-in via OPENCODE_TEST_BIN:
+# a pinned OpenCode job was considered but not added because @opencode/cli is
+# a platform-specific 274 MB binary with pty requirements and is not part of
+# the repository dependency graph.
 name: CI
 
 on:
@@ -37,6 +39,11 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             opencode-vibe-provider/package-lock.json
+
+      - name: Report root runtime versions
+        run: |
+          node --version
+          npm --version
 
       - name: Install root dependencies
         run: npm ci
@@ -71,15 +78,26 @@ jobs:
           grep -qx "package/dist/vibe/index.js" /tmp/root-pack.txt
           grep -qx "package/bin/opencode-acp-client.js" /tmp/root-pack.txt
           grep -qx "package/LICENSE" /tmp/root-pack.txt
+          grep -qx "package/NOTICE" /tmp/root-pack.txt
           if grep -qE "^package/(tests|src|docs|opencode-vibe-provider)/" /tmp/root-pack.txt; then
             echo "ERROR: development paths leaked into the root tarball" >&2
             cat /tmp/root-pack.txt >&2
             exit 1
           fi
 
+      - name: Set up Node.js 22.24.0 for provider
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.24.0
+
+      - name: Report provider runtime versions
+        run: |
+          node --version
+          npm --version
+
       - name: Install provider dependencies
         working-directory: opencode-vibe-provider
-        run: npm ci
+        run: npm ci --install-links=true
 
       - name: Build provider (includes host-tools bridge script)
         working-directory: opencode-vibe-provider
@@ -101,6 +119,7 @@ jobs:
           tar -tzf "$tgz" > /tmp/provider-pack.txt
           grep -qx "package/dist/index.js" /tmp/provider-pack.txt
           grep -qx "package/dist/bridge.mjs" /tmp/provider-pack.txt
+          grep -qx "package/LICENSE" /tmp/provider-pack.txt
           grep -qx "package/NOTICE" /tmp/provider-pack.txt
           if grep -qE "^package/(tests|src)/" /tmp/provider-pack.txt; then
             echo "ERROR: development paths leaked into the provider tarball" >&2
@@ -108,10 +127,11 @@ jobs:
             exit 1
           fi
 
-      # N11: prove the packed tarballs install and run in a clean tree
-      # (installed CLI --check vs the fake agent; provider entry imports
-      # with runtime deps resolved and dist/bridge.mjs present).
-      - name: Packed-artifact smoke (installed tarballs)
+      # N11: internal packed-package smoke. Pack both packages, run the
+      # installed CLI --check against the fake agent, verify LICENSE/NOTICE,
+      # and prove the provider imports in the supported paired checkout layout
+      # with its file:.. dependency intact. This is not a registry install test.
+      - name: Internal packed-package smoke (paired checkout layout)
         run: node scripts/smoke-packed.mjs
 
   # N11: Windows leg. The full suite stays on Ubuntu (cost); this job
@@ -137,6 +157,11 @@ jobs:
             package-lock.json
             opencode-vibe-provider/package-lock.json
 
+      - name: Report root runtime versions
+        run: |
+          node --version
+          npm --version
+
       - name: Build root (facade the provider links against)
         run: |
           npm ci
@@ -145,9 +170,19 @@ jobs:
       - name: Root process unit tests (incl. N11 tree containment)
         run: npx vitest run tests/unit/process.test.ts
 
+      - name: Set up Node.js 22.24.0 for provider
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.24.0
+
+      - name: Report provider runtime versions
+        run: |
+          node --version
+          npm --version
+
       - name: Install provider dependencies
         working-directory: opencode-vibe-provider
-        run: npm ci
+        run: npm ci --install-links=true
 
       - name: Build provider (includes host-tools bridge script)
         working-directory: opencode-vibe-provider

@@ -4,13 +4,16 @@
 # Fully offline at runtime beyond registry installs: no credentials, no
 # live Vibe sessions, no external API or billable model calls. Every test
 # runs against the deterministic fake ACP agent (tests/fake-agent) or is
-# skipped when its optional binary is absent (the real-server suites skip
-# when no `opencode` binary is installed, as on a fresh runner).
+# skipped when its optional binary is absent. The real-server provider suites
+# remain opt-in via OPENCODE_TEST_BIN: a pinned OpenCode job was considered
+# but not added because @opencode/cli is a platform-specific 274 MB binary
+# with pty requirements and is not part of the repository dependency graph.
 #
 # Structure mirrors the GitHub workflow:
-#   verify         Linux (node:20): full gates + pack checks + smokes
-#   verify-windows SaaS Windows runner: root build + process tests,
-#                  provider build/typecheck/unit (incl. N11 tree cases)
+#   verify         Linux (root node:20; provider + packed smoke pinned
+#                  Node 22.24.0): full gates + pack checks + smokes
+#   verify-windows SaaS Windows runner: root Node 20.19.2 build + process tests,
+#                  provider Node 22.24.0 build/typecheck/unit (incl. N11 tree cases)
 # The full suite stays on Linux: active harnesses now use native tmpdir()
 # paths, but several root suites still depend on host features the Windows
 # runner does not provide (symlink privileges, 8.3-path/realpath equality,
@@ -20,6 +23,9 @@
 
 workflow:
   rules:
+    # One MR pipeline for merge requests; feature-branch pushes do not also
+    # create a branch pipeline while an MR is open.
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/'
     - if: '$CI_COMMIT_BRANCH == "main"'
     - if: '$CI_PIPELINE_SOURCE == "web"'
@@ -33,13 +39,14 @@ verify:
   timeout: 30m
   cache:
     key:
-      prefix: "linux-node20"
+      prefix: "linux-node20-node22"
       files:
         - package-lock.json
         - opencode-vibe-provider/package-lock.json
     paths:
       - .npm/
       - opencode-vibe-provider/.npm/
+      - .node22/
     policy: pull-push
   script:
     - 'echo "=== timing: runtime versions @ $(date -u +%FT%TZ) ==="'
@@ -68,14 +75,26 @@ verify:
     - 'grep -qx "package/dist/vibe/index.js" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz)'
     - 'grep -qx "package/bin/opencode-acp-client.js" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz)'
     - 'grep -qx "package/LICENSE" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz)'
+    - 'grep -qx "package/NOTICE" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz)'
     - 'if grep -qE "^package/(tests|src|docs|opencode-vibe-provider)/" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz); then echo "leak in root tarball"; exit 1; fi'
     - 'echo "=== timing: root packaging end @ $(date -u +%FT%TZ) ==="'
+    # Provider manifest requires Node >=22.19.0 and the packed smoke uses the
+    # provider tree: keep root gates on Node 20, switch to pinned Node 22.24.0.
+    - 'echo "=== timing: node22 setup start @ $(date -u +%FT%TZ) ==="'
+    - 'node22_root="$PWD/.node22"'
+    - 'node22_bin="$node22_root/node-v22.24.0-linux-x64/bin"'
+    - 'if [ ! -x "$node22_bin/node" ] || [ "$("$node22_bin/node" --version)" != "v22.24.0" ]; then mkdir -p "$node22_root"; curl -fsSL https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.gz | tar -xzf - -C "$node22_root"; fi'
+    - 'export PATH="$node22_bin:$PATH"'
+    - 'echo "=== timing: provider runtime versions ==="'
+    - node --version
+    - npm --version
+    - 'echo "=== timing: node22 setup end @ $(date -u +%FT%TZ) ==="'
     # Provider: install, build (includes host-tools bridge script),
     # typecheck, and the full test suite (unit + fake-agent integration
     # + real-server loading when an opencode binary is available).
     - cd opencode-vibe-provider
     - 'echo "=== timing: provider npm ci start @ $(date -u +%FT%TZ) ==="'
-    - npm ci --cache .npm --prefer-offline
+    - npm ci --install-links=true --cache .npm --prefer-offline
     - 'echo "=== timing: provider npm ci end @ $(date -u +%FT%TZ) ==="'
     - 'echo "=== timing: provider build/typecheck start @ $(date -u +%FT%TZ) ==="'
     - npm run build
@@ -88,13 +107,17 @@ verify:
     - npm pack --pack-destination /tmp/packs
     - 'grep -qx "package/dist/index.js" <(tar -tzf /tmp/packs/opencode-vibe-provider-*.tgz)'
     - 'grep -qx "package/dist/bridge.mjs" <(tar -tzf /tmp/packs/opencode-vibe-provider-*.tgz)'
+    - 'grep -qx "package/LICENSE" <(tar -tzf /tmp/packs/opencode-vibe-provider-*.tgz)'
     - 'grep -qx "package/NOTICE" <(tar -tzf /tmp/packs/opencode-vibe-provider-*.tgz)'
     - 'if grep -qE "^package/(tests|src)/" <(tar -tzf /tmp/packs/opencode-vibe-provider-*.tgz); then echo "leak in provider tarball"; exit 1; fi'
     - 'echo "=== timing: provider packaging end @ $(date -u +%FT%TZ) ==="'
     - cd ..
-    # N11: prove the packed tarballs install and run in a clean tree
-    # (installed CLI --check vs the fake agent; provider entry imports
-    # with runtime deps resolved and dist/bridge.mjs present).
+    # N11: internal packed-package smoke. Installed CLI --check vs the fake
+    # agent, LICENSE/NOTICE assertions, and provider import in the supported
+    # paired checkout layout with file:.. intact (not a registry install test).
+    - 'echo "=== timing: packed smoke runtime versions ==="'
+    - node --version
+    - npm --version
     - 'echo "=== timing: packed smoke start @ $(date -u +%FT%TZ) ==="'
     - node scripts/smoke-packed.mjs
     - 'echo "=== timing: packed smoke end @ $(date -u +%FT%TZ) ==="'
@@ -106,7 +129,7 @@ verify-windows:
   timeout: 30m
   cache:
     key:
-      prefix: "windows-node20-20.19.2"
+      prefix: "windows-node20-20.19.2-node22-22.24.0"
       files:
         - package-lock.json
         - opencode-vibe-provider/package-lock.json
@@ -114,12 +137,14 @@ verify-windows:
       - .npm/
       - opencode-vibe-provider/.npm/
       - .node20/
+      - .node22/
     policy: pull-push
-  # SaaS Windows runners execute PowerShell. Ensure Node 20: use the
-  # runner's own Node when it already is major 20, otherwise unpack the
-  # portable Node 20.19.2 (the version this repo is verified with) into
-  # the (cached) project directory and prepend it to PATH. Reuse a valid
-  # cached portable installation instead of downloading/extracting again.
+  # SaaS Windows runners execute PowerShell. Ensure Node 20 for the root
+  # steps: use the runner's own Node when it already is major 20, otherwise
+  # unpack portable Node 20.19.2 (the version this repo is verified with)
+  # into the (cached) project directory and prepend it to PATH. Provider
+  # steps later switch to portable Node 22.24.0 (provider requires >=22.19.0).
+  # Reuse a valid cached portable installation instead of downloading again.
   before_script:
     - '$ErrorActionPreference = "Stop"'
     - 'Write-Host "=== timing: windows node setup start $(Get-Date -Format o) ==="'
@@ -147,11 +172,24 @@ verify-windows:
     - 'Write-Host "=== timing: root process tests start $(Get-Date -Format o) ==="'
     - npx vitest run tests/unit/process.test.ts
     - 'Write-Host "=== timing: root process tests end $(Get-Date -Format o) ==="'
+    # Provider manifest requires Node >=22.19.0: switch to pinned portable
+    # Node 22.24.0 before provider install/build/typecheck/unit tests.
+    - '$ErrorActionPreference = "Stop"'
+    - 'Write-Host "=== timing: windows node22 setup start $(Get-Date -Format o) ==="'
+    - '$portable22Root = Join-Path $env:CI_PROJECT_DIR ".node22"'
+    - '$portable22Node = Join-Path $portable22Root "node-v22.24.0-win-x64\node.exe"'
+    - '$portable22Ready = (Test-Path $portable22Node) -and ((& $portable22Node --version) -eq "v22.24.0")'
+    - 'if (-not $portable22Ready) { $zip = Join-Path $env:TEMP "node-v22.24.0-win-x64.zip"; Invoke-WebRequest -Uri "https://nodejs.org/dist/v22.24.0/node-v22.24.0-win-x64.zip" -OutFile $zip; Expand-Archive -Path $zip -DestinationPath $portable22Root -Force; Remove-Item $zip -Force }'
+    - '$env:PATH = "$(Split-Path $portable22Node);$env:PATH"'
+    - 'Write-Host "=== timing: provider runtime versions ==="'
+    - node --version
+    - npm --version
+    - 'Write-Host "=== timing: windows node22 setup end $(Get-Date -Format o) ==="'
     # Provider: install, build (includes host-tools bridge script),
     # typecheck, unit tests.
     - cd opencode-vibe-provider
     - 'Write-Host "=== timing: provider npm ci start $(Get-Date -Format o) ==="'
-    - npm ci --cache .npm --prefer-offline
+    - npm ci --install-links=true --cache .npm --prefer-offline
     - 'Write-Host "=== timing: provider npm ci end $(Get-Date -Format o) ==="'
     - 'Write-Host "=== timing: provider build/typecheck start $(Get-Date -Format o) ==="'
     - npm run build
