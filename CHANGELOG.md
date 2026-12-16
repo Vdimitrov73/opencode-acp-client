@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-16
+
+### Documentation
+
+- Refresh published npm README documentation for `vibe-acp-client` and `opencode-vibe-provider`.
+
 ## [0.3.0] - 2026-12-16
 
 The first v0.3.0 release under the `vibe-acp-client` package name, with both
