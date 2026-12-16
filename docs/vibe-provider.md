@@ -269,6 +269,15 @@ either streams the install/upgrade command as the reply and spawns nothing.
   the one uncached discovery. Published output limits come from the
   host's `mistral` models.dev record when it claims the model (exact id,
   then a unique agreeing alias), else OpenCode's 32,000 default.
+- **Bundled host-tools skill (Wave 2).** The package ships
+  `skills/vibe-agent-host-tools/SKILL.md` and registers it in-process through
+  OpenCode's `ctx.skill.transform` during activation (nothing is written to
+  user skill folders). The skill tells Vibe which bridged
+  `mcp_opencode_host` tools to prefer (`todowrite`, `skill`, `question` when
+  bridged, `subagent`) and how to delegate with `subagent` (background
+  execution, no polling, exact `provider/model` or
+  `provider/model#variant`). When the host skill registry API is absent,
+  activation continues and one `skill.disabled` notice is logged.
 - **Settings live in `vibe-agent.json`** (global OpenCode config dir:
   `OPENCODE_CONFIG_DIR`, else `XDG_CONFIG_HOME/opencode`, else
   `~/.config/opencode`) and win over plugin options for shared keys

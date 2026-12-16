@@ -24,6 +24,7 @@
   "license": "MIT",
   "files": [
     "dist/",
+    "skills/",
     "README.md",
     "LICENSE",
     "NOTICE"

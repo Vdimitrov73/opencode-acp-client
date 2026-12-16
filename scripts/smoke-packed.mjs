@@ -153,6 +153,7 @@ async function main() {
         "package/README.md",
         "package/dist/index.js",
         "package/dist/bridge.mjs",
+        "package/skills/vibe-agent-host-tools/SKILL.md",
       ],
       "provider tarball",
     );
@@ -211,6 +212,10 @@ async function main() {
     );
     assertExists(join(installedProvider, "dist", "index.js"), "installed provider entry");
     assertExists(join(installedProvider, "dist", "bridge.mjs"), "installed bridge script");
+    assertExists(
+      join(installedProvider, "skills", "vibe-agent-host-tools", "SKILL.md"),
+      "installed bundled host-tools skill",
+    );
     assertExists(join(installedProvider, "LICENSE"), "installed provider LICENSE");
     assertExists(join(installedProvider, "NOTICE"), "installed provider NOTICE");
     assertExists(

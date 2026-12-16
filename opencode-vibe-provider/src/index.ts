@@ -62,6 +62,7 @@ import {
   retireGeneration,
 } from "./router.js";
 import { SessionRegistry } from "./sessions.js";
+import { registerBundledHostToolsSkill } from "./skill.js";
 import { fallbackTitle } from "./title.js";
 import { buildCatalog, PACKAGE_NAME, PROVIDER_ID, PROVIDER_PACKAGE } from "./publish.js";
 import { createSemaphore } from "./semaphore.js";
@@ -143,6 +144,11 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         }
       };
       notifier.setSink((level, message) => emitRpc("notice", { level, message }));
+      // Bundled host-tools skill (Wave 2): registered in-process when the host
+      // exposes ctx.skill.transform; absent API degrades with one notice.
+      const skillRegistration = await registerBundledHostToolsSkill(ctx, (message) =>
+        notifier.warn(message),
+      );
       // Filled by discovery below; read per call through the closures.
       const contextByModel = new Map<string, number>();
       const visionByModel = new Map<string, boolean>();
@@ -633,6 +639,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
       })();
       return async () => {
         stopped = true;
+        await skillRegistration?.dispose().catch(() => undefined);
         await rpcRegistration?.dispose().catch(() => undefined);
         await contextRegistration.dispose();
         await bridge?.stop().catch(() => undefined);
