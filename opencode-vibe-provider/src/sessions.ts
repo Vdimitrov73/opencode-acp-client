@@ -568,19 +568,42 @@ export class SessionRegistry {
 
   /** Serialized per OpenCode session; different sessions run in parallel. */
   run(input: SessionRunInput): Promise<SessionRunResult> {
-    const previous = this.locks.get(input.sessionID) ?? Promise.resolve();
-    const next = previous.then(
-      () => this.turn(input),
-      () => this.turn(input),
+    return this.enqueue(input.sessionID, () => this.turn(input));
+  }
+
+  /**
+   * Queues work behind any earlier work for the same session. The map entry
+   * is released only when the tail settles and no newer queue item replaced
+   * it, so running or queued work always finds its predecessor chain.
+   */
+  private enqueue<T>(sessionID: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.locks.get(sessionID) ?? Promise.resolve();
+    const next = previous.then(work, work);
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
     );
-    this.locks.set(
-      input.sessionID,
-      next.then(
-        () => undefined,
-        () => undefined,
-      ),
-    );
+    this.locks.set(sessionID, tail);
+    void tail.then(() => {
+      if (this.locks.get(sessionID) === tail) {
+        this.locks.delete(sessionID);
+      }
+    });
     return next;
+  }
+
+  /**
+   * Waits for the current queue tail, following replacements by newer work.
+   * Callers must be outside this session's queued work: awaiting this from
+   * inside the queue would wait on its own tail and deadlock.
+   */
+  private async drainSessionQueue(sessionID: string): Promise<void> {
+    for (;;) {
+      const pending = this.locks.get(sessionID);
+      if (pending === undefined) return;
+      await pending.catch(() => undefined);
+      if (this.locks.get(sessionID) === pending) return;
+    }
   }
 
   /**
@@ -680,12 +703,26 @@ export class SessionRegistry {
     }
   }
 
+  /**
+   * Disposes one session after draining queued/running work for it.
+   *
+   * Reentrancy invariant (reviewed 2026-12-15): never await this from work
+   * already queued for the same session; `drainSessionQueue` would wait on
+   * that work's own tail and deadlock. The production caller is the host
+   * `session.deleted` event subscription in index.ts, which fires it without
+   * awaiting from outside the session queue; tests call it externally too.
+   */
   async disposeSession(sessionID: string): Promise<void> {
     await this.ensureLoaded().catch(() => undefined);
+    // Do not dispose a session while its queued or running turn can still
+    // use it; drain first, then release every per-session map entry.
+    await this.drainSessionQueue(sessionID);
     const entry = this.entries.get(sessionID);
     this.titles.delete(sessionID);
     this.claimedTitles.delete(sessionID);
     this.pendingForks.delete(sessionID);
+    this.contexts.delete(sessionID);
+    this.advertisedPending.delete(sessionID);
     if (entry !== undefined) {
       this.entries.delete(sessionID);
       this.deletedIDs.add(sessionID);
@@ -695,6 +732,12 @@ export class SessionRegistry {
     }
   }
 
+  /**
+   * Permanently disposes this registry generation. In-flight turns may still
+   * settle, but no completion, failure or persistence path may re-add an
+   * entry or write after `disposed` is set: the snapshot below is the final
+   * durable state, and the in-memory maps stay cleared as queued tails settle.
+   */
   async disposeAll(): Promise<void> {
     this.disposed = true;
     await this.spareWarmPromise?.catch(() => undefined);
@@ -708,9 +751,14 @@ export class SessionRegistry {
     this.entries.clear();
     this.titles.clear();
     this.claimedTitles.clear();
+    this.contexts.clear();
+    this.pendingForks.clear();
+    this.advertisedPending.clear();
     await Promise.allSettled(
       entries.map((entry) => (entry.kind === "live" ? this.disposeLive(entry) : Promise.resolve())),
     );
+    // Do not clear this.locks unconditionally: queued or running work keeps
+    // its own tail until enqueue cleanup removes it after settlement.
   }
 
   // ---- Phase 3: host-tools bridge, lineage, spare (R15-R17) ----
@@ -1199,16 +1247,7 @@ export class SessionRegistry {
 
   /** Per-session promise queue shared with `run()` (fork waits its turn). */
   private serialised(sessionID: string, work: () => Promise<void>): Promise<void> {
-    const previous = this.locks.get(sessionID) ?? Promise.resolve();
-    const next = previous.then(work, work);
-    this.locks.set(
-      sessionID,
-      next.then(
-        () => undefined,
-        () => undefined,
-      ),
-    );
-    return next;
+    return this.enqueue(sessionID, work);
   }
 
   private async applyForkLive(
@@ -1337,7 +1376,7 @@ export class SessionRegistry {
   private async ensureJournalIds(entry: LiveEntry): Promise<void> {
     if (entry.journal.every((item) => item.id !== undefined)) return;
     const retired = this.toRetired(entry, { keepInflight: true });
-    this.entries.set(entry.sessionID, retired);
+    if (!this.disposed) this.entries.set(entry.sessionID, retired);
     await this.disposeLive(entry);
     const reopened = await this.openEntry(
       {
@@ -1599,6 +1638,9 @@ export class SessionRegistry {
       throw new Error("vibe-agent: the session registry is disposed");
     }
     await this.ensureLoaded();
+    if (this.disposed) {
+      throw new Error("vibe-agent: the session registry is disposed");
+    }
     const existingPark = this.entries.get(input.sessionID);
     if (existingPark?.kind === "live" && existingPark.park !== undefined) {
       return this.continueParked(existingPark, input);
@@ -1971,6 +2013,11 @@ export class SessionRegistry {
   /** Settles a failed dispatch by failure class (see header failure rules). */
   private async handleDispatchFailure(live: LiveEntry, error: unknown): Promise<void> {
     live.turnInFlight = false;
+    if (this.disposed) {
+      // Registry teardown already disposed this agent and cleared its entry.
+      live.inflight = undefined;
+      return;
+    }
     if (isAllowanceExhausted(error)) {
       live.inflight = undefined;
       await this.persistEntry(live).catch(() => undefined);
@@ -1984,9 +2031,10 @@ export class SessionRegistry {
     // Unknown outcome: keep the marker, retire the child. The next turn
     // must prove delivery against a replay before sending anything.
     const retired = this.toRetired(live, { keepInflight: true });
+    if (this.disposed) return;
     this.entries.set(live.sessionID, retired);
     await this.disposeLive(live);
-    await this.persistAll().catch(() => undefined);
+    if (!this.disposed) await this.persistAll().catch(() => undefined);
   }
 
   private imageBlocks(
@@ -2030,6 +2078,9 @@ export class SessionRegistry {
     existing: Entry | undefined,
     plan: DeliveryPlan,
   ): Promise<LiveEntry> {
+    if (this.disposed) {
+      throw new Error("vibe-agent: the session registry is disposed");
+    }
     const createAgent = this.deps.createAgent ?? createVibeAgent;
     const entry: LiveEntry = {
       kind: "live",
@@ -2143,6 +2194,17 @@ export class SessionRegistry {
       entry.untrack = this.deps.trackAgent?.(agent) ?? null;
       this.followSpare(input.cwd);
     }
+    if (this.disposed) {
+      // disposeAll raced agent creation before an entry existed; release the
+      // orphaned agent ourselves and retain no map state.
+      entry.untrack?.();
+      try {
+        await agent.dispose();
+      } catch {
+        // Bounded teardown; the registry owns no entry for this agent.
+      }
+      throw new Error("vibe-agent: the session registry is disposed");
+    }
     entry.agent = agent;
     // N10: `_session/retrying` arrives as an unknown notification (not a
     // session/update), so it needs its own subscription on the client.
@@ -2170,6 +2232,10 @@ export class SessionRegistry {
       }
       const replay = entry.replayTexts;
       entry.replayTexts = null;
+      if (this.disposed) {
+        entry.replayIds = [];
+        throw new Error("vibe-agent: the session registry is disposed");
+      }
       if (loaded !== undefined && entry.replayIds.length > 0) {
         entry.journal.forEach((item, index) => {
           if (item.id === undefined && entry.replayIds[index] !== undefined) {
@@ -2199,6 +2265,9 @@ export class SessionRegistry {
       const created = await agent.createSession({
         mcpServers: [...bridgeServers],
       });
+      if (this.disposed) {
+        throw new Error("vibe-agent: the session registry is disposed");
+      }
       entry.vibeSessionId = created.sessionId;
       entry.workspaceTrust = created.workspaceTrust;
       // A fresh session needs a seed this turn, even if the plan expected
@@ -2271,9 +2340,9 @@ export class SessionRegistry {
     entry.stale = true;
     const retired = this.toRetired(entry, { keepInflight: true });
     retired.stale = true;
-    this.entries.set(entry.sessionID, retired);
+    if (!this.disposed) this.entries.set(entry.sessionID, retired);
     await this.disposeLive(entry).catch(() => undefined);
-    await this.persistAll().catch(() => undefined);
+    if (!this.disposed) await this.persistAll().catch(() => undefined);
     throw new Error(
       `vibe-agent: the previous turn's outcome could not be proven${
         cause === undefined ? "" : ` (${errorText(cause)})`
@@ -2432,6 +2501,7 @@ export class SessionRegistry {
   }
 
   private async persistEntry(entry: LiveEntry): Promise<void> {
+    if (this.disposed) return;
     this.entries.set(entry.sessionID, entry);
     await this.persistAll();
   }
@@ -2440,11 +2510,13 @@ export class SessionRegistry {
     try {
       await this.persistEntry(live);
     } catch {
+      if (this.disposed) return;
       // The turn answered, but its delivery could not be recorded: refuse
       // the session from here rather than risk a replay next turn.
       live.stale = true;
       const retired = this.toRetired(live);
       retired.stale = true;
+      if (this.disposed) return;
       this.entries.set(live.sessionID, retired);
       try {
         await this.persistAll();
@@ -2552,6 +2624,7 @@ export class SessionRegistry {
   }
 
   private async retire(sessionID: string): Promise<void> {
+    if (this.disposed) return;
     const entry = this.entries.get(sessionID);
     if (entry?.kind !== "live") return;
     if (entry.turnInFlight || entry.activeTurn !== undefined || entry.park !== undefined) {

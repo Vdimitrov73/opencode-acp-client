@@ -4,13 +4,13 @@
 //
 // Its tool list comes from the plugin, never from this file: OpenCode passes the
 // provider the tools of the session, and the plugin answers its `hello` with
-// exactly the set it advertises for that session — Vibe's native duplicates and
+// exactly the set it advertises for that session -- Vibe's native duplicates and
 // provider-owned tools already removed. Those tools keep their real native names
 // and schemas, so Vibe's model calls them like any other tool. A `tools/call` is
 // NEVER answered here: it is parked and sent to the plugin over a local pipe
 // (argv `--socket`), which makes OpenCode execute the real native tool canonically
 // and sends the correlated result back. Denials and refusals come back as an MCP
-// *result* with `isError: true` — never a JSON-RPC error, which Vibe would flatten
+// *result* with `isError: true` -- never a JSON-RPC error, which Vibe would flatten
 // into an indistinguishable `mcp_transport_failed` and drop the text.
 //
 // The pipeline is authenticated by the token in `VIBE_AGENT_BRIDGE_TOKEN`, put
@@ -58,6 +58,12 @@ const VERSION = (() => {
   }
 })()
 
+// Resource limits: parity with the plugin-side HostBridge listener. Each
+// NDJSON frame and each unterminated partial buffer is bounded on both the
+// stdio path (Vibe -> bridge) and the plugin pipe path (plugin -> bridge).
+const MAX_FRAME_BYTES = 4 * 1024 * 1024
+const MAX_BUFFERED_BYTES = 8 * 1024 * 1024
+
 // ---- The plugin pipe -----------------------------------------------------------
 
 let socket
@@ -87,13 +93,34 @@ const releaseLists = () => {
 }
 
 // An expired hold costs this Vibe session every tool, and Vibe never re-lists: one line on
-// stderr — which the host captures — is the only trace the loss would otherwise leave.
+// stderr -- which the host captures -- is the only trace the loss would otherwise leave.
 const expireLists = () => {
   if (heldLists.length === 0) return
   process.stderr.write(
     `bridge: the plugin sent no tool list within ${HOLD_MS} ms, so tools/list was answered empty and this session has no bridged tools\n`,
   )
   releaseLists()
+}
+
+let terminating = false
+
+// Protocol-size violation on either input path: report one bounded line to
+// stderr, drop timers/held work, close the plugin socket and stdin, and exit
+// nonzero so Vibe tears down the affected bridge process and the plugin's
+// socket close abandons any parked call.
+const fail = (reason) => {
+  if (terminating) return
+  terminating = true
+  process.stderr.write(`bridge: ${reason}\n`)
+  clearTimeout(holdTimer)
+  holdTimer = undefined
+  heldLists.length = 0
+  if (socket) {
+    socket.removeAllListeners("data")
+    socket.destroy()
+  }
+  process.stdin.destroy()
+  process.exitCode = 1
 }
 
 const sendToPlugin = (frame) => {
@@ -127,16 +154,40 @@ if (SOCKET) {
   socket = net.connect(SOCKET)
   socket.setEncoding("utf8")
   let buffer = ""
+  let bufferedBytes = 0
   socket.on("connect", () => {
     connected = true
     sendToPlugin({ kind: "hello", token: TOKEN, session: SESSION, pid: process.pid })
   })
   socket.on("data", (chunk) => {
-    buffer += chunk
-    let index
-    while ((index = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, index).trim()
-      buffer = buffer.slice(index + 1)
+    if (terminating) return
+    let remainder = chunk
+    while (remainder.length > 0) {
+      const newline = remainder.indexOf("\n")
+      if (newline === -1) {
+        const bytes = Buffer.byteLength(remainder, "utf8")
+        if (bufferedBytes + bytes > MAX_BUFFERED_BYTES) {
+          buffer = ""
+          bufferedBytes = 0
+          fail(`plugin pipe input exceeded ${MAX_BUFFERED_BYTES} bytes without a newline`)
+          return
+        }
+        buffer += remainder
+        bufferedBytes += bytes
+        break
+      }
+      const piece = remainder.slice(0, newline)
+      remainder = remainder.slice(newline + 1)
+      const pieceBytes = Buffer.byteLength(piece, "utf8")
+      if (bufferedBytes + pieceBytes > MAX_FRAME_BYTES) {
+        buffer = ""
+        bufferedBytes = 0
+        fail(`plugin pipe frame exceeded ${MAX_FRAME_BYTES} bytes`)
+        return
+      }
+      const line = (buffer + piece).trim()
+      buffer = ""
+      bufferedBytes = 0
       if (line.length === 0) continue
       let frame
       try {
@@ -209,7 +260,7 @@ async function handle(message) {
       return write({ jsonrpc: "2.0", id, result: {} })
     case "tools/list":
       // The plugin's list is the answer. Until it arrives, the request is held for a
-      // short grace and then answered empty — Vibe never gets a list it did not ask for.
+      // short grace and then answered empty -- Vibe never gets a list it did not ask for.
       if (tools !== null) return answerList(id)
       heldLists.push(id)
       if (holdTimer === undefined) holdTimer = setTimeout(expireLists, HOLD_MS)
@@ -219,7 +270,7 @@ async function handle(message) {
       if (tools !== null && !tools.some((tool) => tool.name === name)) {
         // A name this session never advertised is refused as an MCP *result*: a JSON-RPC
         // error becomes `mcp_transport_failed` in Vibe and its text is dropped, so the
-        // model would learn nothing (ARCHITECTURE §4.6). The name is model-supplied, and
+        // model would learn nothing (ARCHITECTURE section 4.6). The name is model-supplied, and
         // it is the only part of this line the plugin did not write itself.
         return write({
           jsonrpc: "2.0",
@@ -258,13 +309,37 @@ async function handle(message) {
 }
 
 let stdinBuffer = ""
+let stdinBufferedBytes = 0
 process.stdin.setEncoding("utf8")
 process.stdin.on("data", (chunk) => {
-  stdinBuffer += chunk
-  let index
-  while ((index = stdinBuffer.indexOf("\n")) >= 0) {
-    const line = stdinBuffer.slice(0, index).trim()
-    stdinBuffer = stdinBuffer.slice(index + 1)
+  if (terminating) return
+  let remainder = chunk
+  while (remainder.length > 0) {
+    const newline = remainder.indexOf("\n")
+    if (newline === -1) {
+      const bytes = Buffer.byteLength(remainder, "utf8")
+      if (stdinBufferedBytes + bytes > MAX_BUFFERED_BYTES) {
+        stdinBuffer = ""
+        stdinBufferedBytes = 0
+        fail(`stdio input exceeded ${MAX_BUFFERED_BYTES} bytes without a newline`)
+        return
+      }
+      stdinBuffer += remainder
+      stdinBufferedBytes += bytes
+      break
+    }
+    const piece = remainder.slice(0, newline)
+    remainder = remainder.slice(newline + 1)
+    const pieceBytes = Buffer.byteLength(piece, "utf8")
+    if (stdinBufferedBytes + pieceBytes > MAX_FRAME_BYTES) {
+      stdinBuffer = ""
+      stdinBufferedBytes = 0
+      fail(`stdio frame exceeded ${MAX_FRAME_BYTES} bytes`)
+      return
+    }
+    const line = (stdinBuffer + piece).trim()
+    stdinBuffer = ""
+    stdinBufferedBytes = 0
     if (line.length === 0) continue
     let message
     try {
@@ -279,6 +354,7 @@ process.stdin.on("data", (chunk) => {
 // EOF means Vibe closed the MCP connection: the plugin sees the pipe close and
 // abandons every park, so nothing whose caller is gone can ever run.
 process.stdin.on("end", () => {
+  if (terminating) return
   process.exit(0)
 })
 process.stdin.on("error", () => {})

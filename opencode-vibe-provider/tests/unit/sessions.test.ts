@@ -394,3 +394,201 @@ async function viWaitFor(assertion: () => void): Promise<void> {
     }
   }
 }
+
+function sessionMaps(registry: SessionRegistry): {
+  locks: Map<string, Promise<void>>;
+  contexts: Map<string, unknown>;
+  advertisedPending: Map<string, unknown>;
+  entries: Map<string, unknown>;
+} {
+  return registry as unknown as {
+    locks: Map<string, Promise<void>>;
+    contexts: Map<string, unknown>;
+    advertisedPending: Map<string, unknown>;
+    entries: Map<string, unknown>;
+  };
+}
+
+describe("SessionRegistry per-session map cleanup", () => {
+  it("releases lock and context entries when a session is disposed", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const registry = makeRegistry(stub);
+
+    await registry.run(runInput("ses-dispose", ["first"]));
+    registry.observeContext("ses-dispose", [
+      { id: "msg-1", role: "user", model: { providerID: "vibe-agent" } },
+    ]);
+    expect(sessionMaps(registry).contexts.has("ses-dispose")).toBe(true);
+    await viWaitFor(() => {
+      if (sessionMaps(registry).locks.has("ses-dispose")) throw new Error("lock retained");
+    });
+
+    await registry.disposeSession("ses-dispose");
+
+    expect(sessionMaps(registry).locks.has("ses-dispose")).toBe(false);
+    expect(sessionMaps(registry).contexts.has("ses-dispose")).toBe(false);
+    expect(stub.calls.disposed).toBe(1);
+  });
+
+  it("releases the lock after a failed initialization", async () => {
+    const registry = new SessionRegistry({
+      createAgent: async () => {
+        throw new Error("initialize failed");
+      },
+      idleTimeoutMs: 0,
+      prestart: false,
+    });
+    registries.push(registry);
+
+    await expect(registry.run(runInput("ses-init", ["first"]))).rejects.toThrow(
+      /initialize failed/,
+    );
+
+    await viWaitFor(() => {
+      if (sessionMaps(registry).locks.size !== 0) throw new Error("lock retained");
+    });
+    expect(sessionMaps(registry).locks.size).toBe(0);
+  });
+
+  it("releases the lock after an aborted turn", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"], failOnAbort: true });
+    const registry = makeRegistry(stub);
+    const controller = new AbortController();
+
+    const turn = registry.run(
+      runInput("ses-abort", ["first"], { signal: controller.signal }),
+    );
+    await viWaitFor(() => {
+      if (stub.calls.prompts.length !== 1) throw new Error("prompt not dispatched");
+    });
+    controller.abort(new Error("caller cancelled"));
+
+    await expect(turn).rejects.toThrow(/caller cancelled/);
+
+    await viWaitFor(() => {
+      if (sessionMaps(registry).locks.has("ses-abort")) throw new Error("lock retained");
+    });
+    expect(sessionMaps(registry).locks.has("ses-abort")).toBe(false);
+  });
+
+  it("keeps a queued lock alive until both turns finish and disposal waits", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"], holdRunTaskTimes: 2 });
+    const registry = makeRegistry(stub);
+
+    const first = registry.run(runInput("ses-queue", ["one"]));
+    await viWaitFor(() => {
+      if (stub.calls.prompts.length !== 1) throw new Error("first turn not dispatched");
+    });
+    const second = registry.run(runInput("ses-queue", ["one", "two"]));
+    expect(sessionMaps(registry).locks.has("ses-queue")).toBe(true);
+
+    const disposing = registry.disposeSession("ses-queue");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(stub.calls.disposed).toBe(0);
+    expect(sessionMaps(registry).locks.has("ses-queue")).toBe(true);
+
+    stub.calls.releaseRunTask?.();
+    await first;
+    await viWaitFor(() => {
+      if (stub.calls.prompts.length !== 2) throw new Error("second turn not dispatched");
+    });
+    expect(sessionMaps(registry).locks.has("ses-queue")).toBe(true);
+
+    stub.calls.releaseRunTask?.();
+    const secondResult = await second;
+    expect(secondResult.text).toBe("ok");
+    await disposing;
+    await viWaitFor(() => {
+      if (sessionMaps(registry).locks.has("ses-queue")) throw new Error("lock retained");
+    });
+    expect(sessionMaps(registry).contexts.has("ses-queue")).toBe(false);
+    expect(stub.calls.disposed).toBe(1);
+  });
+
+  it("clears indexed contexts and settled locks on disposeAll", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const registry = makeRegistry(stub);
+    await registry.run(runInput("ses-all-a", ["first"]));
+    await registry.run(runInput("ses-all-b", ["first"]));
+    registry.observeContext("ses-all-a", [{ id: "a", role: "user" }]);
+    registry.observeContext("ses-all-b", [{ id: "b", role: "assistant" }]);
+    await viWaitFor(() => {
+      if (sessionMaps(registry).locks.size !== 0) throw new Error("locks retained");
+    });
+
+    await registry.disposeAll();
+
+    expect(sessionMaps(registry).contexts.size).toBe(0);
+    expect(sessionMaps(registry).locks.size).toBe(0);
+    expect(sessionMaps(registry).entries.size).toBe(0);
+  });
+
+  it("does not recreate an entry when an active turn finishes after disposeAll", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"], holdRunTask: true });
+    const registry = makeRegistry(stub);
+    const turn = registry.run(runInput("ses-dispose-race", ["first"]));
+    await viWaitFor(() => {
+      if (stub.calls.prompts.length !== 1) throw new Error("first turn not dispatched");
+    });
+    registry.observeContext("ses-dispose-race", [{ id: "m-1", role: "user" }]);
+
+    await registry.disposeAll();
+    await expect(turn).resolves.toMatchObject({ stopReason: "end_turn" });
+
+    await viWaitFor(() => {
+      if (sessionMaps(registry).locks.has("ses-dispose-race")) throw new Error("lock retained");
+    });
+    expect(sessionMaps(registry).entries.size).toBe(0);
+    expect(sessionMaps(registry).contexts.size).toBe(0);
+    expect(sessionMaps(registry).locks.size).toBe(0);
+    expect(stub.calls.disposed).toBe(1);
+  });
+
+  it("releases a newly created agent when disposeAll races initialization", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    let releaseAgent: ((agent: Awaited<ReturnType<typeof stub.createAgent>>) => void) | undefined;
+    const registry = new SessionRegistry({
+      createAgent: () =>
+        new Promise((resolve) => {
+          releaseAgent = resolve;
+        }),
+      idleTimeoutMs: 0,
+      prestart: false,
+    });
+    registries.push(registry);
+    const turn = registry.run(runInput("ses-init-race", ["first"]));
+    await viWaitFor(() => {
+      if (releaseAgent === undefined) throw new Error("createAgent not called");
+    });
+
+    await registry.disposeAll();
+    releaseAgent(await stub.createAgent({ projectDir: "/tmp/opencode-sessions" } as never));
+
+    await expect(turn).rejects.toThrow(/session registry is disposed/);
+    await viWaitFor(() => {
+      if (sessionMaps(registry).locks.size !== 0) throw new Error("lock retained");
+    });
+    expect(sessionMaps(registry).entries.size).toBe(0);
+    expect(stub.calls.disposed).toBe(1);
+  });
+
+  it("rejects queued work after disposeAll without recreating entries", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"], holdRunTask: true });
+    const registry = makeRegistry(stub);
+    const first = registry.run(runInput("ses-dispose-queue", ["one"]));
+    await viWaitFor(() => {
+      if (stub.calls.prompts.length !== 1) throw new Error("first turn not dispatched");
+    });
+    const queued = registry.run(runInput("ses-dispose-queue", ["one", "two"]));
+
+    await registry.disposeAll();
+    await expect(first).resolves.toMatchObject({ stopReason: "end_turn" });
+    await expect(queued).rejects.toThrow(/session registry is disposed/);
+
+    await viWaitFor(() => {
+      if (sessionMaps(registry).locks.size !== 0) throw new Error("lock retained");
+    });
+    expect(sessionMaps(registry).entries.size).toBe(0);
+    expect(sessionMaps(registry).contexts.size).toBe(0);
+  });
+});

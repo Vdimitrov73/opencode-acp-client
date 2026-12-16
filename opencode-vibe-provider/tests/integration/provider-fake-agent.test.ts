@@ -1,7 +1,7 @@
 /**
  * The provider against the real fake agent (scenarios `stream` + `model`):
  * discovery lists both advertised models, and a language-model call selects
- * its model over ACP before prompting — over the production facade and
+ * its model over ACP before prompting -- over the production facade and
  * process manager, with no network and no model.
  */
 import { spawn } from "node:child_process";

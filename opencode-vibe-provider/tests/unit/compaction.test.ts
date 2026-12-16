@@ -44,7 +44,7 @@ describe("compactSummary", () => {
       user("r".repeat(1_000)),
     ]);
     expect(summary.length).toBeLessThan(2_500);
-    expect(summary).toContain("…");
+    expect(summary).toContain("...");
   });
 
   it("falls back to the empty marker when there is no user text", () => {

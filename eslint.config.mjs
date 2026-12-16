@@ -107,7 +107,7 @@ const sharedRules = {
 // Phase 3 (R15) bridge exception: the host-tool bridge is local IPC only -
 // a Unix socket / Windows named pipe under the temp directory, never a
 // network listener. node:net (connect/listen on that pipe) is permitted
-// ONLY in the two bridge files and their unit test; everything else keeps
+// ONLY in the two bridge files and their unit tests; everything else keeps
 // the full ban. Mirrored by scripts/audit-mandate.mjs.
 const bridgeImportPaths = bannedImportPaths.filter(
   (path) => path.name !== "node:net" && path.name !== "net",
@@ -163,6 +163,7 @@ export default [
       "opencode-vibe-provider/src/bridge.ts",
       "opencode-vibe-provider/src/bridge.mjs",
       "opencode-vibe-provider/tests/unit/bridge.test.ts",
+      "opencode-vibe-provider/tests/unit/bridge-script.test.ts",
     ],
     rules: bridgeRules,
   },

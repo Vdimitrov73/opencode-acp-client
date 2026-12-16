@@ -47,6 +47,8 @@ export interface StubConfig {
   readonly holdRunTask?: boolean;
   /** Hold the first N runTask calls (overrides holdRunTask's single hold). */
   readonly holdRunTaskTimes?: number;
+  /** runTask waits for the request signal to abort, then rejects with it. */
+  readonly failOnAbort?: boolean;
   /** Per-model snapshot-displayed (catalog default) thinking level (F11). */
   readonly defaultThinkingByModel?: Readonly<Record<string, string>>;
   /** Elicitation request issued through handlers during runTask (F1). */
@@ -327,7 +329,10 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
         // writes); only explicit failures above reject.
         return { id: configId, name: configId, type: "select", value };
       },
-      runTask: async (prompt: string | readonly unknown[]) => {
+      runTask: async (
+        prompt: string | readonly unknown[],
+        runOptions?: { readonly signal?: AbortSignal },
+      ) => {
         const blocks = typeof prompt === "string" ? [{ type: "text", text: prompt }] : [...prompt];
         calls.promptBlocks.push(blocks);
         const firstText = blocks.find(
@@ -345,6 +350,30 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
         runAttempts += 1;
         if (config.failRunTask === true) {
           throw new Error("agent exploded");
+        }
+        if (config.failOnAbort === true) {
+          await new Promise<void>((resolveAbort, rejectAbort) => {
+            const signal = runOptions?.signal;
+            const abort = (): void => {
+              rejectAbort(
+                signal?.reason instanceof Error ? signal.reason : new Error("aborted"),
+              );
+            };
+            if (signal?.aborted === true) {
+              abort();
+              return;
+            }
+            signal?.addEventListener("abort", abort, { once: true });
+            calls.releaseRunTask = () => {
+              signal?.removeEventListener("abort", abort);
+              resolveAbort();
+            };
+          });
+          return {
+            stopReason: "cancelled",
+            durationMs: 1,
+            usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+          };
         }
         const holdLimit = config.holdRunTaskTimes ?? (config.holdRunTask === true ? 1 : 0);
         if (holdsUsed < holdLimit) {

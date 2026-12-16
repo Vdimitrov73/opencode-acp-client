@@ -3,14 +3,14 @@
  * the name<->alias mapping ACP does not publish.
  *
  * Two sources, both model metadata only (never credentials):
- * - `<vibe home>/model_catalog_cache.json` — the catalogue the runtime
+ * - `<vibe home>/model_catalog_cache.json` -- the catalogue the runtime
  *   fetches for itself: `{ "<hash>": { payload: { models: [...] } } }` with
  *   per-model `id`, `aliases`, `max_context_length`, `capabilities.vision`.
- * - `<vibe home>/config.toml` `[[models]]` entries — the operator's own
+ * - `<vibe home>/config.toml` `[[models]]` entries -- the operator's own
  *   model definitions. Only `name`, `alias`, `max_context_length` and
  *   `supports_images` are read; every other key and section is ignored and
  *   nothing from the file is ever logged.
- * - `<vibe home>/managed_config_cache.json` payloads — the managed (admin)
+ * - `<vibe home>/managed_config_cache.json` payloads -- the managed (admin)
  *   configuration Vibe caches, whose payload strings are TOML with the same
  *   `[[models]]` shape. Newer payloads (by `stored_at_timestamp`) win over
  *   older ones, and the local `config.toml` wins over both.

@@ -4,9 +4,9 @@
  *
  * Everything is isolated: a throwaway workspace under the OS temp directory, an
  * OPENCODE_CONFIG_DIR per workspace, OPENCODE_DB as a file path, and the three
- * XDG roots redirected. The user's global config is never read or written; the
- * loading test asserts its md5 is unchanged. No model prompt is ever sent: the
- * only commands are `serve`, `api`-free client calls and the TUI itself.
+ * XDG roots redirected. The user's global config is never read or written. No
+ * model prompt is ever sent: the only commands are `serve`, `api`-free client
+ * calls and the TUI itself.
  *
  * `OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER=true` is set on every invocation
  * (the /mnt/c checkout makes config watchers hit their 10 s subscribe
@@ -18,6 +18,8 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import {
+  accessSync,
+  constants,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -25,7 +27,7 @@ import {
   rmSync,
   statSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** Repo root (this file lives in opencode-vibe-provider/tests/helpers). */
@@ -36,11 +38,40 @@ export const REPO_ROOT = resolve(
   "..",
 );
 export const PROVIDER_DIR = join(REPO_ROOT, "opencode-vibe-provider");
+
+function findOpencodeOnPath(): string | undefined {
+  const pathValue = process.env["PATH"] ?? process.env["Path"] ?? "";
+  const extensions =
+    process.platform === "win32"
+      ? (process.env["PATHEXT"] ?? ".EXE;.CMD;.BAT;.COM")
+          .split(";")
+          .filter((entry) => entry.length > 0)
+      : [""];
+  for (const directory of pathValue.split(delimiter)) {
+    if (directory.length === 0) continue;
+    const base = join(directory, "opencode");
+    const candidates =
+      process.platform === "win32"
+        ? [base, ...extensions.map((extension) => `${base}${extension}`)]
+        : [base];
+    for (const candidate of candidates) {
+      try {
+        if (!statSync(candidate).isFile()) continue;
+        if (process.platform !== "win32") accessSync(candidate, constants.X_OK);
+        return candidate;
+      } catch {
+        // Not this candidate.
+      }
+    }
+  }
+  return undefined;
+}
+
+const CONFIGURED_OPENCODE = process.env["OPENCODE_TEST_BIN"]?.trim();
 export const OPENCODE_BIN =
-  process.env["OPENCODE_TEST_BIN"] ?? "/home/vlad/.opencode/bin/opencode";
-export const GLOBAL_CONFIG =
-  process.env["OPENCODE_TEST_GLOBAL_CONFIG"] ??
-  "/home/vlad/.config/opencode/opencode.json";
+  CONFIGURED_OPENCODE !== undefined && CONFIGURED_OPENCODE.length > 0
+    ? CONFIGURED_OPENCODE
+    : findOpencodeOnPath() ?? "opencode";
 export const TMP_ROOT = tmpdir();
 /** Fixed test server password: Basic auth `opencode:<password>`. */
 export const SERVER_PASSWORD = "w7-test-pw";
@@ -110,6 +141,11 @@ export function workspaceEnv(
   workspace: Workspace,
   extra: Readonly<Record<string, string>> = {},
 ): NodeJS.ProcessEnv {
+  const basePath = process.env["PATH"] ?? "";
+  const pathWithOpencode =
+    OPENCODE_BIN === "opencode"
+      ? basePath
+      : `${dirname(OPENCODE_BIN)}${delimiter}${basePath}`;
   return {
     ...process.env,
     OPENCODE_CONFIG_DIR: workspace.config,
@@ -124,7 +160,7 @@ export function workspaceEnv(
     // The CLI prefers OPENCODE_PASSWORD; pin it too so an ambient value in the
     // surrounding shell cannot leak a wrong credential into these tests.
     OPENCODE_PASSWORD: SERVER_PASSWORD,
-    PATH: `${dirname(OPENCODE_BIN)}:${process.env["PATH"] ?? ""}`,
+    PATH: pathWithOpencode,
     ...extra,
   };
 }

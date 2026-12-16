@@ -13,6 +13,12 @@
  * this plugin's ctx; the config-dir file matches the catalogue-cache
  * precedent and is testable without a live host. Recorded as a bounded
  * deviation in docs/implementation-roadmap.md (R11 notes).
+ *
+ * Limitation (reviewed 2026-12-15): saves hold an exclusive cross-process
+ * lock and poll synchronously (Atomics.wait) up to lockWaitMs (default 5 s),
+ * which blocks the provider event loop under contention. The synchronous
+ * read/merge/write/rename sequence is kept for atomicity; see
+ * docs/vibe-provider.md before changing it to an asynchronous design.
  */
 
 import { randomUUID } from "node:crypto";

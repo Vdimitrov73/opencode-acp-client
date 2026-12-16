@@ -13,7 +13,7 @@
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -23,6 +23,14 @@ export const BRIDGE_TOKEN_ENV = "VIBE_AGENT_BRIDGE_TOKEN";
 export const BRIDGE_SERVER = "opencode-host";
 export const SOCKET_PATH_MAX = 103;
 export const ENDPOINT_TTL_MS = 30 * 60 * 1000;
+/** Maximum bytes in one newline-delimited JSON frame (excluding the newline). */
+export const BRIDGE_MAX_FRAME_BYTES = 4 * 1024 * 1024;
+/** Maximum bytes buffered for an incomplete frame before the connection closes. */
+export const BRIDGE_MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
+/** Maximum time a new connection has to present a valid hello frame. */
+export const BRIDGE_HANDSHAKE_TIMEOUT_MS = 5_000;
+/** Maximum simultaneously accepted bridge connections. */
+export const BRIDGE_MAX_CONNECTIONS = 64;
 const PROBE_MS = 1000;
 const SWEEP_LIMIT = 200;
 const ENDPOINT_FILE = /^vibe-agent-bridge-[0-9a-f]{16}\.sock$/;
@@ -78,6 +86,10 @@ export interface BridgeOptions {
   readonly script: string;
   readonly name?: string;
   readonly onDisabled?: (message: string) => void;
+  readonly maxFrameBytes?: number;
+  readonly maxBufferedBytes?: number;
+  readonly handshakeTimeoutMs?: number;
+  readonly maxConnections?: number;
 }
 
 function alive(socketPath: string): Promise<boolean> {
@@ -155,6 +167,10 @@ export class HostBridge {
   private started: Promise<void> | undefined;
   private readonly bound = new Map<string, BoundSocket>();
   private readonly sockets = new Set<Socket>();
+  private readonly maxFrameBytes: number;
+  private readonly maxBufferedBytes: number;
+  private readonly handshakeTimeoutMs: number;
+  private readonly maxConnections: number;
 
   constructor(
     private readonly options: BridgeOptions,
@@ -163,6 +179,10 @@ export class HostBridge {
     const name = options.name ?? randomBytes(8).toString("hex");
     this.endpoint = bridgeEndpoint(process.platform, tmpdir(), name);
     this.path = this.endpoint.path;
+    this.maxFrameBytes = options.maxFrameBytes ?? BRIDGE_MAX_FRAME_BYTES;
+    this.maxBufferedBytes = options.maxBufferedBytes ?? BRIDGE_MAX_BUFFERED_BYTES;
+    this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? BRIDGE_HANDSHAKE_TIMEOUT_MS;
+    this.maxConnections = options.maxConnections ?? BRIDGE_MAX_CONNECTIONS;
   }
 
   get prefix(): string {
@@ -224,6 +244,19 @@ export class HostBridge {
         server.listen(this.path, () => {
           server.removeAllListeners("error");
           server.on("error", () => undefined);
+          if (process.platform !== "win32") {
+            try {
+              // The pipe is same-user IPC: keep the socket owner-only even
+              // under a permissive umask, and keep its private directory tight.
+              chmodSync(this.path, 0o600);
+              if (this.endpoint.directory !== undefined) {
+                chmodSync(this.endpoint.directory, 0o700);
+              }
+            } catch {
+              // Filesystems without POSIX modes (or a racing reader) keep
+              // the existing directory mode; connectivity still works.
+            }
+          }
           resolve();
         });
       });
@@ -239,28 +272,77 @@ export class HostBridge {
   }
 
   private accept(socket: Socket): void {
+    if (this.sockets.size >= this.maxConnections) {
+      socket.destroy();
+      return;
+    }
     this.sockets.add(socket);
     socket.setEncoding("utf8");
     let buffer = "";
-    let boundSession: string | undefined;
+    let bufferedBytes = 0;
+    let bound: BoundSocket | undefined;
+    let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const overflow = (): void => {
+      buffer = "";
+      bufferedBytes = 0;
+      socket.destroy();
+    };
+    const dropHandshakeTimer = (): void => {
+      if (handshakeTimer !== undefined) {
+        clearTimeout(handshakeTimer);
+        handshakeTimer = undefined;
+      }
+    };
+
+    handshakeTimer = setTimeout(() => {
+      handshakeTimer = undefined;
+      if (bound === undefined) socket.destroy();
+    }, this.handshakeTimeoutMs);
+    handshakeTimer.unref?.();
+
     socket.once("close", () => {
+      dropHandshakeTimer();
+      buffer = "";
+      bufferedBytes = 0;
       this.sockets.delete(socket);
-      if (boundSession !== undefined) {
-        this.bound.delete(boundSession);
+      // Ownership-aware cleanup: a replaced older connection must not delete
+      // the newer binding for this session or report the session closed.
+      if (bound !== undefined && this.bound.get(bound.sessionID) === bound) {
+        this.bound.delete(bound.sessionID);
         try {
-          this.handlers.onClose(boundSession);
+          this.handlers.onClose(bound.sessionID);
         } catch {
           // Registry teardown settles parks itself.
         }
       }
     });
-    socket.on("error", () => undefined);
+    socket.on("error", () => socket.destroy());
     socket.on("data", (chunk: string) => {
-      buffer += chunk;
-      let index: number;
-      while ((index = buffer.indexOf("\n")) >= 0) {
-        const line = buffer.slice(0, index).trim();
-        buffer = buffer.slice(index + 1);
+      if (socket.destroyed) return;
+      let remainder = chunk;
+      while (remainder.length > 0) {
+        const newline = remainder.indexOf("\n");
+        if (newline === -1) {
+          const bytes = Buffer.byteLength(remainder, "utf8");
+          if (bufferedBytes + bytes > this.maxBufferedBytes) {
+            overflow();
+            return;
+          }
+          buffer += remainder;
+          bufferedBytes += bytes;
+          break;
+        }
+        const piece = remainder.slice(0, newline);
+        remainder = remainder.slice(newline + 1);
+        const pieceBytes = Buffer.byteLength(piece, "utf8");
+        if (bufferedBytes + pieceBytes > this.maxFrameBytes) {
+          overflow();
+          return;
+        }
+        const line = (buffer + piece).trim();
+        buffer = "";
+        bufferedBytes = 0;
         if (line.length === 0) continue;
         let frame: Record<string, unknown>;
         try {
@@ -268,7 +350,7 @@ export class HostBridge {
         } catch {
           continue;
         }
-        if (boundSession === undefined) {
+        if (bound === undefined) {
           if (frame["kind"] !== "hello") continue;
           const session = frame["session"];
           const token = frame["token"];
@@ -280,13 +362,22 @@ export class HostBridge {
             socket.destroy();
             return;
           }
-          boundSession = session;
+          dropHandshakeTimer();
           const transport: BridgeTransport = {
             id: socket,
             reply: (rpcId, result) => this.reply(session, rpcId, result),
             tools: (list) => this.sendTools(session, list),
           };
-          this.bound.set(session, { sessionID: session, socket, transport });
+          const binding: BoundSocket = { sessionID: session, socket, transport };
+          const previous = this.bound.get(session);
+          this.bound.set(session, binding);
+          bound = binding;
+          if (previous !== undefined) {
+            // A newer valid hello takes over the session binding (reconnect)
+            // and closes the stale socket; its ownership-checked close skips
+            // cleanup for this replacement.
+            previous.socket.destroy();
+          }
           try {
             this.handlers.onHello(session, transport);
           } catch {
@@ -295,15 +386,25 @@ export class HostBridge {
           continue;
         }
         if (frame["kind"] === "call" && typeof frame["rpcId"] === "string" && typeof frame["tool"] === "string") {
-          this.handlers.onCall(boundSession, frame["rpcId"], frame["tool"], frame["input"]);
+          this.handlers.onCall(bound.sessionID, frame["rpcId"], frame["tool"], frame["input"]);
         } else if (frame["kind"] === "cancel" && typeof frame["rpcId"] === "string") {
-          this.handlers.onCancel(boundSession, frame["rpcId"]);
+          this.handlers.onCancel(bound.sessionID, frame["rpcId"]);
         }
       }
     });
   }
 
   async stop(): Promise<void> {
+    // Report every active binding closed once before clearing ownership; the
+    // socket close handlers then see the ownership mismatch and skip cleanup.
+    for (const binding of [...this.bound.values()]) {
+      this.bound.delete(binding.sessionID);
+      try {
+        this.handlers.onClose(binding.sessionID);
+      } catch {
+        // Registry teardown settles parks itself.
+      }
+    }
     for (const socket of this.sockets) socket.destroy();
     this.sockets.clear();
     this.bound.clear();
