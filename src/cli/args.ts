@@ -15,9 +15,9 @@ import { resolve } from "node:path";
 import { UsageError } from "../core/errors.js";
 
 /** Environment override for the vibe-acp executable (docs/architecture.md 7.8). */
-export const ENV_EXE = "OPENCODE_ACP_CLIENT_VIBE_ACP";
+export const ENV_EXE = "VIBE_ACP_CLIENT_VIBE_ACP";
 
-export const TOOL_NAME = "opencode-acp-client";
+export const TOOL_NAME = "vibe-acp-client";
 
 export type CliMode = "interactive" | "check";
 

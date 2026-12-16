@@ -1,10 +1,10 @@
 /**
- * Project foundation: shared primitive types for opencode-acp-client.
+ * Project foundation: shared primitive types for vibe-acp-client.
  *
  * This module is pure types plus trivial brand constructors. It owns no I/O and
  * must never import from any other src/ module except other core/ modules.
  *
- * Task T07, plan 20261123-opencode-acp-client (locked by docs/architecture.md).
+ * Task T07, plan 20261123-vibe-acp-client (locked by docs/architecture.md).
  */
 
 export type Unsubscribe = () => void;

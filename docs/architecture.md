@@ -1,4 +1,4 @@
-# Architecture - opencode-acp-client
+# Architecture - vibe-acp-client
 
 Final version (T20), matching the implemented tree. Initial draft: T05.
 Sources consolidated: `docs/research/vibe-harness.md` (T01),
@@ -58,7 +58,7 @@ only that documented interface.
 
 The ACP core is consumed through one headless facade, `src/vibe/index.ts`
 (`createVibeAgent`, `VibeAgent`, `installReapOnlyGuard`), exported as
-`opencode-acp-client/vibe` (`dist/vibe/index.js`). Consumers share it:
+`vibe-acp-client/vibe` (`dist/vibe/index.js`). Consumers share it:
 
 | Consumer | Entry point | Uses the facade for |
 |---|---|---|
@@ -69,7 +69,7 @@ The former `opencode-plugin/` delegate package was removed on 2026-12-12;
 its historical design record is archived at tag
 `archive/process-docs-pre-v0.2.0` (file `removed-tui-and-delegate.md`), with QA
 evidence under `docs/qa/`.
-`opencode-vibe-provider/` is a second separate private package
+`opencode-vibe-provider/` is a second separate public package
 (`opencode-vibe-provider`, provider id `vibe-agent`) with the same shape,
 consuming the facade for model discovery and per-call language-model
 execution; operator documentation: `docs/vibe-provider.md`.
@@ -104,7 +104,7 @@ Nothing in that archive describes current shipped code.
 | argv: [projectDir] [--check] [--vibe-acp <path>] [-- <agent args>] [-h|--help]         |
 |       [-V|--version]                                                                  |
 | resolve projectDir to an absolute realpath; mode = check; exit 0/1/2              |
-| bin launcher (bin/opencode-acp-client.js) selects 3 when dist/ is missing             |
+| bin launcher (bin/vibe-acp-client.js) selects 3 when dist/ is missing             |
 +----------------+--------------------------------+-----------------------------------+
                  |                                |
                  | config load / overrides        | open file log early (before spawn)
@@ -281,7 +281,7 @@ idempotent and bounded.
 | Decision | Locked value | Justification |
 |---|---|---|
 | Runtime | Root CLI/facade and provider Node >= 22.19.0 (one floor); ESM (`"type":"module"`, tsconfig `NodeNext`) | both packages verified on Node 22.24.0; the provider's OpenCode host SDK (`@effect/platform-node`/`undici` 8) declares >=22.19.0, which the root now matches; all runtime dependencies are ESM |
-| Distribution | Git source checkout only; both packages private; npm `bin` -> `dist/cli/main.js` plus `bin/opencode-acp-client.js` launcher (exit 3 when build is missing) | unscoped `opencode-acp-client` npm name belongs to an unrelated project; provider uses local `file:..`; see `docs/distribution.md` |
+| Distribution | Dual install: npm `opencode-vibe-provider` for users, Git checkout + `npm run setup` for developers; root `vibe-acp-client` and provider `opencode-vibe-provider` are both public; provider depends on the published root package with a caret semver range; npm `bin` -> `dist/cli/main.js` plus `bin/vibe-acp-client.js` launcher (exit 3 when build is missing) | documented in `docs/distribution.md`; single root bin `vibe-acp-client`; provider lock resolves `vibe-acp-client` from registry.npmjs.org |
 | ACP SDK | `@agentclientprotocol/sdk@^2.9.1` + root `zod@^4.6.7` (SDK peer allows `^3.25.76 || ^4.0.0`) | published 2026-11-21; `client()` API; connection classes removed in 2.x |
 | Transport | `acp.ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout))` | no `StdioClientTransport` in 2.x; matches the SDK examples |
 | Diffs | `diff@^9` | line diffs for tool-call diff content |
@@ -292,25 +292,27 @@ idempotent and bounded.
 
 Runtime dependency allowlist (`scripts/audit-mandate.mjs`):
 `@agentclientprotocol/sdk`, `zod`, `diff`. The provider manifest has its own
-allowlist: `@opencode/client`, `@opencode/plugin` and the local
-`opencode-acp-client` facade (`file:..`). Explicitly not allowed in either
+allowlist: `@opencode/client`, `@opencode/plugin` and the
+`vibe-acp-client` facade by caret semver range. Explicitly not allowed in either
 manifest: `@mistralai/*`, LLM/HTTP SDKs, keytar/keyring/libsecret, native
 addons.
 
 ## 6. File layout (actual)
 
 ```
-opencode-acp-client/
-  package.json                 name, bin, engines.node >= 20, type: module
+vibe-acp-client/
+  package.json                 name vibe-acp-client, version, bin, engines.node >= 22.19.0, type: module
   package-lock.json            committed exact pins
   tsconfig.json                strict, NodeNext, noUncheckedIndexedAccess, noEmit
   tsconfig.build.json          emits src/ -> dist/
   eslint.config.mjs            flat config + mandate rules
   vitest.config.ts             30 s timeouts, passWithNoTests
   bin/
-    opencode-acp-client.js     optional launcher -> dist/cli/main.js (exit 3 if missing)
+    vibe-acp-client.js         optional launcher -> dist/cli/main.js (exit 3 if missing)
   scripts/
     audit-mandate.mjs          source scan + manifest/allowlist audit
+    check-release-versions.mjs five-record version and package-identity gate
+    setup-source.mjs           cross-platform root/provider setup for both dependency modes
   src/
     cli/
       main.ts                  entry, mode dispatch, version, exit codes
@@ -718,7 +720,7 @@ export function main(argv?: readonly string[]): Promise<number>;
 
 Flags: `--check`, `--vibe-acp <path>` (or `--vibe-acp=<path>`), `-- <agent
 args>`, `-h/--help`, `-V/--version`. Unknown options and extra positionals are
-usage errors (exit 2). Executable precedence: flag > `OPENCODE_ACP_CLIENT_VIBE_ACP`
+usage errors (exit 2). Executable precedence: flag > `VIBE_ACP_CLIENT_VIBE_ACP`
 > config > discovery. `main` returns 0 (ok), 1 (runtime/diagnostic failure),
 2 (usage/config). Invoking without `--check` is a usage error; the former
 interactive mode was removed. The `bin/` launcher uses 3 when `dist/` is

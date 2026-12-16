@@ -23,7 +23,7 @@ import {
   type SessionUpdateEvent,
   type VibeAgent,
   type VibeCoreOptions,
-} from "opencode-acp-client/vibe";
+} from "vibe-acp-client/vibe";
 import {
   NOT_INSTALLED_MODEL,
   NOT_INSTALLED_TEXT,
@@ -323,7 +323,7 @@ export class VibeLanguageModel implements LanguageModelV3 {
       const runtimeImage =
         (agent.ledger.raw as { agentCapabilities?: { promptCapabilities?: { image?: unknown } } })
           .agentCapabilities?.promptCapabilities?.image === true;
-      const blocks: import("opencode-acp-client/vibe").PromptBlock[] = [
+      const blocks: import("vibe-acp-client/vibe").PromptBlock[] = [
         { type: "text", text },
       ];
       if (

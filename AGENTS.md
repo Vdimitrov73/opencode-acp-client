@@ -8,11 +8,14 @@ OpenCode provider plugin, `docs/vibe-provider.md`.
 
 ## What this project is, and is not
 
-Distribution is Git source-checkout only: both package manifests are private,
-the provider uses `file:..`, and there is no npm publication or automatic
-release workflow. See `docs/distribution.md`.
+Distribution is dual install: recommended npm plugin installation for users,
+and a Git source checkout with `npm run setup` for development. Both
+`vibe-acp-client` and `opencode-vibe-provider` are public packages; the
+provider depends on `vibe-acp-client` by caret semver (`^0.3.0`) resolved from
+the npm registry. There is no automated publish workflow. See
+`docs/distribution.md`.
 
-opencode-acp-client is a pure ACP v1 client for the official Mistral Vibe
+vibe-acp-client is a pure ACP v1 client for the official Mistral Vibe
 harness (`vibe-acp`): a headless `--check` diagnostic CLI plus the shared
 facade (`src/vibe/`) consumed by `opencode-vibe-provider/`. The standalone
 Ink TUI and the former `delegate_to_mistral_vibe` plugin were removed on
@@ -120,7 +123,7 @@ npm run audit:mandate
 `npm test` runs unit then integration. `npm run diagnostics` runs `--check`
 against the real harness. `dist/cli/main.js` keeps its `#!/usr/bin/env node`
 shebang, so `npm link` / `npm i -g .` work on POSIX; `node dist/cli/main.js`
-and `node bin/opencode-acp-client.js` work everywhere.
+and `node bin/vibe-acp-client.js` work everywhere.
 
 Provider package (own `package.json`, own lockfile, Node >= 22.19.0):
 
@@ -132,14 +135,13 @@ npm run typecheck
 npm test                 # unit, fake-agent integration and loading suites
 ```
 
-It resolves the root through `file:..`. The committed `.npmrc` sets
-`install-links=true`, so `npm ci` copies the built root facade into the
-provider's `node_modules`; npm 10 and 11 otherwise default to a symlink.
-Windows warning: a symlink created from WSL is a Linux LX_SYMLINK that Windows
-cannot follow (plugin load fails with
-`Cannot find package 'opencode-acp-client'`); use the copy or replace it with
-an absolute junction - see `docs/troubleshooting.md`. Re-run the provider
-install after every root rebuild so the copy includes the fresh `dist/`.
+It resolves the root through `"vibe-acp-client": "^0.3.0"` from the npm
+registry. For a source checkout, `scripts/setup-source.mjs` overlays a freshly
+packed local root tarball over the provider's `node_modules/vibe-acp-client`
+copy with `--no-save --no-package-lock --ignore-scripts`. If a stale tree still
+contains a `file:..` symlink or old copy, remove the provider's `node_modules`
+and re-run `npm ci` or `npm run setup` - see `docs/troubleshooting.md`. Build
+the root first so the overlay includes the fresh `dist/`.
 
 ## Git
 

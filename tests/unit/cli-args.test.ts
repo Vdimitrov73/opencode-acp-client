@@ -137,7 +137,7 @@ describe("parseArgv", () => {
 describe("usageText", () => {
   it("documents projectDir, --check and the executable override", () => {
     const text = usageText("9.9.9");
-    expect(text).toContain("opencode-acp-client 9.9.9");
+    expect(text).toContain("vibe-acp-client 9.9.9");
     expect(text).toContain("[projectDir]");
     expect(text).toContain("--check");
     expect(text).toContain("--vibe-acp <path>");

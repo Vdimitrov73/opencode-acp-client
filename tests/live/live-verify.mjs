@@ -67,13 +67,13 @@ function usage() {
     "  --phase 2   BILLABLE: one prompt (edit + terminal), auto-allow permissions\n" +
     "  --phase 3   BILLABLE: one prompt, cancel mid-terminal\n" +
     "  --phase 4   Windows only: abrupt client death / orphan observation\n" +
-    "  --vibe-acp  executable path (default: OPENCODE_ACP_CLIENT_VIBE_ACP, then discovery)\n"
+    "  --vibe-acp  executable path (default: VIBE_ACP_CLIENT_VIBE_ACP, then discovery)\n"
   );
 }
 
 function parseArgs(argv) {
   const options = { phase: null, vibeAcp: null, help: false };
-  const envExe = process.env.OPENCODE_ACP_CLIENT_VIBE_ACP ?? "";
+  const envExe = process.env.VIBE_ACP_CLIENT_VIBE_ACP ?? "";
   if (envExe.trim().length > 0) options.vibeAcp = envExe.trim();
 
   for (let index = 0; index < argv.length; index += 1) {

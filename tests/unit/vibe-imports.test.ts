@@ -135,7 +135,10 @@ describe("src/vibe import graph", () => {
     const manifest: unknown = JSON.parse(
       readFileSync(join(ROOT, "package.json"), "utf8"),
     );
-    expect(manifest).toMatchObject({ exports: { "./vibe": "./dist/vibe/index.js" } });
+    expect(manifest).toMatchObject({
+      name: "vibe-acp-client",
+      exports: { "./vibe": "./dist/vibe/index.js" },
+    });
   });
 
   it("exports the locked facade functions", () => {

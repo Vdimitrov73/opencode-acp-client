@@ -1,16 +1,17 @@
 # Development
 
-How to build, test and change opencode-acp-client.
+How to build, test and change vibe-acp-client.
 
 ## Setup
 
 Requirements: Node.js >= 22.19.0 for the root CLI/facade and
-`opencode-vibe-provider/` (verified 22.24.0), and npm (verified 9.2.0, 10.8.2
-and 11.21.3). Bun is not required and not supported as the runtime. The real
+`opencode-vibe-provider/` (verified 22.24.0), and npm (verified 9.2.0, 10.8.2,
+11.21.3 and 12.0.2; the v0.3.0 root lockfile is generated with Node 24.15.0
+and npm 12.0.2). Bun is not required and not supported as the runtime. The real
 Vibe harness is not needed for development or tests.
 
 ```sh
-npm run setup     # root + provider: npm ci, build (provider copies the facade)
+npm run setup     # root + provider: npm ci, build (local root tarball overlay)
 npm run typecheck
 npm run lint
 npm run unit
@@ -18,11 +19,14 @@ npm run integration
 npm run audit:mandate
 ```
 
-`npm run setup` runs `npm ci` and `npm run build` at the root, then
-`npm ci` and `npm run build` in `opencode-vibe-provider/`. The committed
-`opencode-vibe-provider/.npmrc` sets `install-links=true`, so a plain `npm ci`
-copies the `file:..` facade on every npm version (npm 10 and 11 otherwise
-default to a symlink).
+`npm run setup` runs `scripts/setup-source.mjs`: `npm ci` and `npm run build`
+at the root, pack the freshly built root tarball, then `npm ci` and
+`npm run build` in `opencode-vibe-provider/`. The provider lock resolves
+`vibe-acp-client@^0.3.0` from the npm registry; after `npm ci`, setup installs
+the local root tarball over the provider's `node_modules/vibe-acp-client` with
+`--no-save --no-package-lock --ignore-scripts`, leaving both committed manifests
+and lockfiles untouched. Build the root first so the overlay contains the latest
+`dist/`.
 
 `npm install` works too when you intend to update a lockfile.
 
@@ -37,8 +41,9 @@ default to a symlink).
 | `npm run integration` | `vitest run tests/integration` | flows against the fake agent |
 | `npm test` | `npm run unit && npm run integration` | both, sequentially |
 | `npm run diagnostics` | `node dist/cli/main.js --check` | real harness diagnostic (needs vibe-acp) |
-| `npm run audit:mandate` | `node scripts/audit-mandate.mjs` | source scan + manifest/allowlist/ESM/engines audit for both packages |
-| `npm run setup` | root `npm ci` + build, provider `npm ci` + build | install and build both packages reproducibly |
+| `npm run audit:mandate` | `node scripts/audit-mandate.mjs` | source scan + manifest/allowlist/ESM/engines/identity audit for both packages |
+| `npm run check:versions` | `node scripts/check-release-versions.mjs` | five-record version gate, package identities and registry-resolved provider dependency |
+| `npm run setup` | `node scripts/setup-source.mjs` | install and build root then provider, with local root tarball overlay |
 | `npm run dev` | `npm run build && node dist/cli/main.js --check` | build and run the diagnostic entry |
 | `npm run clean` | `rm -rf dist` | remove build output |
 
@@ -47,16 +52,18 @@ interactive sessions belong to the provider plugin. `npm run dev` always runs
 `--check`. Pass extra arguments after `--`, e.g.
 `npm run dev -- --vibe-acp <path>`.
 
-`node scripts/smoke-packed.mjs` is the internal packed-package smoke test: it
-packs both private packages and checks the supported paired checkout layout
-with `file:..` intact. It is not a test of independent npm registry
-installation; see [docs/distribution.md](distribution.md).
+`node scripts/smoke-packed.mjs` is the packed-package smoke test: it packs both
+packages, installs the root tarball in a clean temp directory with
+`--omit=dev --ignore-scripts` and checks `--check` against the fake agent, then
+installs the provider tarball in another clean temp directory, verifies it pulls
+`vibe-acp-client@0.3.0` from the npm registry and imports cleanly. See
+[docs/distribution.md](distribution.md).
 
 ## Project layout
 
 ```
 src/core/         shared types and pure helpers (no I/O, no higher-layer imports)
-src/vibe/         shared facade over the modules below (opencode-acp-client/vibe)
+src/vibe/         shared facade over the modules below (vibe-acp-client/vibe)
 opencode-vibe-provider/  OpenCode vibe-agent plugin (separate package + lockfile)
 src/process/      discovery, spawn, stderr capture, shutdown, tree kill
 src/acp/          SDK client, reverse-request registry, fs, terminal, path jail
@@ -168,18 +175,15 @@ explicitly authorized. Never send a model prompt in tests or automation.
 - The suite is timing-sensitive; integration flows spawn real subprocesses
   and can time out under load. Re-run a failing file alone before
   investigating; a reproducible failure is a real bug.
-- Installing `opencode-vibe-provider/` from WSL with npm 10 or 11 defaults to
-  a symlink (`node_modules/opencode-acp-client -> ../..`), a Linux LX_SYMLINK
-  that Windows cannot follow. The committed provider `.npmrc` sets
-  `install-links=true`, so `npm ci` yields a real package copy; a tree
-  installed before that, or with `install-links` disabled, can still hold a
-  symlink - re-run `npm ci` or replace it with an absolute junction (see
-  `docs/troubleshooting.md`, "Windows notes"). Re-run the provider install
-  after every root rebuild so the copy contains the latest `dist/`.
+- The provider resolves `vibe-acp-client@^0.3.0` from the npm registry. For a
+  source checkout, `npm run setup` overlays the freshly packed local root
+  tarball over the provider's `node_modules/vibe-acp-client` copy. If a stale
+  tree contains a symlink or old copy, remove the provider's `node_modules` and
+  re-run setup or `npm ci` (see `docs/troubleshooting.md`, "Windows notes").
 - `dist/cli/main.js` keeps the `#!/usr/bin/env node` line from
   `src/cli/main.ts` (restored in `1faafea`), so `npm link` / `npm i -g .` work
   on POSIX after `npm run build`. Without a global install use
-  `node dist/cli/main.js` or `node bin/opencode-acp-client.js`.
+  `node dist/cli/main.js` or `node bin/vibe-acp-client.js`.
 - No automated test sends a live model prompt. Live provider turns are
   manual, user-authorized only; evidence lives in `docs/qa/`.
 - Provider real-host suites (`loading`, `form-visibility`, `elicitation-e2e`)

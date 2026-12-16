@@ -1,6 +1,6 @@
 # Security model
 
-opencode-acp-client is a headless ACP client for the official Mistral
+vibe-acp-client is a headless ACP client for the official Mistral
 Vibe harness (`vibe-acp`): a diagnostic CLI plus the shared facade behind
 the OpenCode provider plugin. It is not an agent, a sandbox or a credential store.
 
@@ -275,7 +275,7 @@ cannot run with provider-driven input. Evidence (file:line):
 - Every bare import specifier in `opencode-vibe-provider/src/**` is one of
   `@opencode/plugin` (`src/index.ts:26`, `src/publish.ts:8`),
   `@opencode/client` / `@opencode/client/service`
-  (`src/form-service.ts:21-22`), `opencode-acp-client/vibe`, and
+  (`src/form-service.ts:21-22`), `vibe-acp-client/vibe`, and
   type-only `@ai-sdk/provider` (elided by tsc; zero runtime references in
   `dist/`). A scan for `@npmcli/*`, `tar`, `glob`, `minimatch`,
   `@opencode/util` over `src/**` returns no matches.
@@ -290,7 +290,7 @@ cannot run with provider-driven input. Evidence (file:line):
   `@npmcli/*`, `tar`, `glob`, `minimatch` or `pacote`.
 - Built `dist/index.js` transitive closure (28 files) has bare specifiers
   exactly `{"@opencode/client", "@opencode/client/service",
-  "@opencode/plugin", "opencode-acp-client/vibe"}`; `src/bridge.mjs:34-36`
+  "@opencode/plugin", "vibe-acp-client/vibe"}`; `src/bridge.mjs:34-36`
   imports only `node:fs`, `node:net`, `node:process`; no `createRequire`
   anywhere in src/dist.
 

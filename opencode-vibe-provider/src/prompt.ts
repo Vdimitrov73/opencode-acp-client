@@ -14,7 +14,7 @@ import type {
   LanguageModelV3Prompt,
 } from "@ai-sdk/provider";
 import { createHash } from "node:crypto";
-import type { ConfigOption, SessionUpdateEvent } from "opencode-acp-client/vibe";
+import type { ConfigOption, SessionUpdateEvent } from "vibe-acp-client/vibe";
 import {
   ACP_IMAGE_TYPES,
   decodeImageData,

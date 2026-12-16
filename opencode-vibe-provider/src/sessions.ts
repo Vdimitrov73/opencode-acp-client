@@ -48,7 +48,7 @@ import {
   type VibeAgent,
   type VibeCoreOptions,
   type WorkspaceTrust,
-} from "opencode-acp-client/vibe";
+} from "vibe-acp-client/vibe";
 import {
   AttachmentStore,
   MAX_ATTACHMENT_STORE_BYTES,
@@ -211,7 +211,7 @@ export interface SessionRegistryDeps {
    * session/new|load and replies to parked calls. Absent = no bridge.
    */
   readonly bridge?: {
-    servers(sessionID: string): readonly import("opencode-acp-client/vibe").McpServerEntry[];
+    servers(sessionID: string): readonly import("vibe-acp-client/vibe").McpServerEntry[];
     reply(sessionID: string, rpcId: string, result: BridgeResult): void;
   };
   /** Prestart spare enabled (default true; R17). */
@@ -320,7 +320,7 @@ interface ParkState {
 }
 
 interface ActiveTurn {
-  completion: Promise<{ stopReason: string; usage?: import("opencode-acp-client/vibe").PromptResult["usage"] }>;
+  completion: Promise<{ stopReason: string; usage?: import("vibe-acp-client/vibe").PromptResult["usage"] }>;
   converter: TurnConverter;
   onPart?: (part: LanguageModelV3StreamPart) => void;
   streaming: boolean;
@@ -1394,7 +1394,7 @@ export class SessionRegistry {
     entry.advertTools = retired.journal === undefined ? entry.advertTools : entry.advertTools;
   }
 
-  private bridgeServers(sessionID: string): readonly import("opencode-acp-client/vibe").McpServerEntry[] {
+  private bridgeServers(sessionID: string): readonly import("vibe-acp-client/vibe").McpServerEntry[] {
     return this.deps.bridge?.servers(sessionID) ?? [];
   }
 
@@ -1982,7 +1982,7 @@ export class SessionRegistry {
     live: LiveEntry,
     blocks: readonly PromptBlock[],
     signal: AbortSignal | undefined,
-  ): Promise<{ stopReason: string; usage?: import("opencode-acp-client/vibe").PromptResult["usage"] }> {
+  ): Promise<{ stopReason: string; usage?: import("vibe-acp-client/vibe").PromptResult["usage"] }> {
     let cancelled = false;
     for (let attempt = 0; ; attempt += 1) {
       try {

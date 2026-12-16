@@ -1,4 +1,4 @@
-# GitLab CI for opencode-acp-client (primary repository; GitHub is a
+# GitLab CI for vibe-acp-client (primary repository; GitHub is a
 # downstream push mirror running the equivalent .github/workflows/ci.yml).
 #
 # Fully offline at runtime beyond registry installs: no credentials, no
@@ -75,12 +75,13 @@ verify:
     - 'echo "=== timing: root packaging start @ $(date -u +%FT%TZ) ==="'
     - mkdir -p /tmp/packs
     - npm pack --pack-destination /tmp/packs
-    - 'grep -qx "package/dist/cli/main.js" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz)'
-    - 'grep -qx "package/dist/vibe/index.js" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz)'
-    - 'grep -qx "package/bin/opencode-acp-client.js" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz)'
-    - 'grep -qx "package/LICENSE" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz)'
-    - 'grep -qx "package/NOTICE" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz)'
-    - 'if grep -qE "^package/(tests|src|docs|opencode-vibe-provider)/" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz); then echo "leak in root tarball"; exit 1; fi'
+    - 'grep -qx "package/dist/cli/main.js" <(tar -tzf /tmp/packs/vibe-acp-client-*.tgz)'
+    - 'grep -qx "package/dist/vibe/index.js" <(tar -tzf /tmp/packs/vibe-acp-client-*.tgz)'
+    - 'grep -qx "package/bin/vibe-acp-client.js" <(tar -tzf /tmp/packs/vibe-acp-client-*.tgz)'
+    - 'test -z "$(tar -tzf /tmp/packs/vibe-acp-client-*.tgz | grep "^package/bin/" | grep -vx "package/bin/vibe-acp-client.js" || true)"'
+    - 'grep -qx "package/LICENSE" <(tar -tzf /tmp/packs/vibe-acp-client-*.tgz)'
+    - 'grep -qx "package/NOTICE" <(tar -tzf /tmp/packs/vibe-acp-client-*.tgz)'
+    - 'if grep -qE "^package/(tests|src|docs|opencode-vibe-provider)/" <(tar -tzf /tmp/packs/vibe-acp-client-*.tgz); then echo "leak in root tarball"; exit 1; fi'
     - 'echo "=== timing: root packaging end @ $(date -u +%FT%TZ) ==="'
     # Single runtime: the image already provides Node 22.24.0, which
     # satisfies both manifests' >=22.19.0 floor, so the provider and the
@@ -111,9 +112,10 @@ verify:
     - 'if grep -qE "^package/(tests|src)/" <(tar -tzf /tmp/packs/opencode-vibe-provider-*.tgz); then echo "leak in provider tarball"; exit 1; fi'
     - 'echo "=== timing: provider packaging end @ $(date -u +%FT%TZ) ==="'
     - cd ..
-    # N11: internal packed-package smoke. Installed CLI --check vs the fake
-    # agent, LICENSE/NOTICE assertions, and provider import in the supported
-    # paired checkout layout with file:.. intact (not a registry install test).
+    # N11: packed-package smoke. Installs root and provider tarballs in clean
+    # temp directories with --omit=dev --ignore-scripts, runs root --check
+    # against the fake agent, and proves the provider resolves
+    # vibe-acp-client@0.3.0 from registry.npmjs.org and imports cleanly.
     - 'echo "=== timing: packed smoke runtime versions ==="'
     - node --version
     - npm --version
@@ -159,7 +161,8 @@ verify-windows:
     - node --version
     - npm --version
   script:
-    # Root build first: the provider links the facade via file:..
+    # Root build first: the provider depends on the published framework and
+    # setup/smoke pin the matching root artifacts.
     - 'Write-Host "=== timing: root npm ci start $(Get-Date -Format o) ==="'
     - npm ci --cache .npm --prefer-offline
     - 'Write-Host "=== timing: root npm ci end $(Get-Date -Format o) ==="'

@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Failure paths of opencode-acp-client and what to do about them. All commands
+Failure paths of vibe-acp-client and what to do about them. All commands
 are safe: none of them sends a model prompt except starting an interactive
 session, and `--check` never does.
 
@@ -28,7 +28,7 @@ searched: /usr/local/bin, /usr/bin, ...
 Install the official Mistral Vibe CLI:
   uv tool install mistral-vibe
   see https://docs.mistral.ai/vibe/code/cli/install-setup
-Alternatively pass --vibe-acp <path> (or set OPENCODE_ACP_CLIENT_VIBE_ACP).
+Alternatively pass --vibe-acp <path> (or set VIBE_ACP_CLIENT_VIBE_ACP).
 ```
 
 Fixes, in order:
@@ -38,10 +38,10 @@ Fixes, in order:
    `PATH` (`uv tool` does this).
 2. Point the client at an explicit binary:
    `node dist/cli/main.js --check --vibe-acp /full/path/to/vibe-acp`
-   or set `OPENCODE_ACP_CLIENT_VIBE_ACP=/full/path/to/vibe-acp`.
+   or set `VIBE_ACP_CLIENT_VIBE_ACP=/full/path/to/vibe-acp`.
 3. Set `exePath` in `config.json` if you want it persistent.
 
-Discovery order: `--vibe-acp` > `OPENCODE_ACP_CLIENT_VIBE_ACP` > config
+Discovery order: `--vibe-acp` > `VIBE_ACP_CLIENT_VIBE_ACP` > config
 `exePath` > `PATH` > known install locations. If the file exists but is not
 executable, `--check` lists it under "exists but is not executable"; fix the
 mode (`chmod +x`) or reinstall.
@@ -192,12 +192,12 @@ from stdin.
 
 ## Windows notes
 
-- Config: `%APPDATA%\opencode-acp-client` (override with an absolute
-  `OPENCODE_ACP_CLIENT_CONFIG_DIR`).
+- Config: `%APPDATA%\vibe-acp-client` (override with an absolute
+  `VIBE_ACP_CLIENT_CONFIG_DIR`).
 - Process teardown: POSIX signals do not exist; the client runs
   `taskkill /pid <pid> /T /F` with an argument array.
 - The build output `dist/cli/main.js` keeps its shebang, so `npm link` /
-  `npm i -g .` work on POSIX too; on Windows use the `opencode-acp-client`
+  `npm i -g .` work on POSIX too; on Windows use the `vibe-acp-client`
   npm shim.
 - The standalone Ink TUI was removed on 2026-12-12 (send keys, plain/ink
   renderer selection and `tuiMode` no longer exist; a legacy `tuiMode` config
@@ -208,26 +208,21 @@ from stdin.
   A harness installed in Windows is not visible to a WSL client unless the path
   is explicit and executable from WSL.
 - The OpenCode provider plugin on Windows (`opencode-vibe-provider`):
-  its `node_modules/opencode-acp-client` must be resolvable by Windows
-  Node/Bun. npm 10 and 11 default to a symlink for `file:..` dependencies;
-  a symlink created from WSL is a Linux LX_SYMLINK (`-> ../..`, fsutil
-  reparse tag `0xA000001D`) that Windows cannot follow, so OpenCode logs
-  `failed to load plugin` / `Cannot find package 'opencode-acp-client'` and
+  its `node_modules/vibe-acp-client` must be resolvable by Windows Node/Bun.
+  The provider depends on `vibe-acp-client@^0.3.0` from the npm registry, so a
+  clean `npm ci` installs a real package copy. If a tree predates that rule or
+  was created from WSL with an old `file:..` link, Windows may log
+  `failed to load plugin` / `Cannot find package 'vibe-acp-client'` and
   provider `vibe-agent` never appears (a catalogue cache under
   `.config/opencode` does not prove the Windows loader worked; it may have
-  been written from the WSL side). The committed
-  `opencode-vibe-provider/.npmrc` sets `install-links=true`, so `npm ci` in
-  the provider directory creates a real package copy; a tree installed before
-  that, or with `install-links` disabled, can still hold a symlink. Re-run
-  `npm ci`, or replace the link with an absolute junction, which WSL also
-  follows:
-  `mklink /J <plugin>\node_modules\opencode-acp-client C:\path\to\opencode-acp-client`
-  (adjust the target to the repo path). The copy contains the built facade,
-  so build the root first and re-run the provider install after every root
-  rebuild. Do not set `install-links=false` (in `.npmrc` or on the command
-  line): it forces the symlink. Delete an old
-  `node_modules/opencode-acp-client` link before reinstalling. Restart the
-  OpenCode desktop app/serve afterwards.
+  been written from the WSL side). Delete the provider's stale
+  `node_modules/vibe-acp-client` link or copy and re-run `npm ci`, or for a
+  source checkout run `npm run setup` with the Windows Node/npm runtime (it
+  installs the freshly packed local root tarball over the registry copy as a
+  real package directory). If you must replace an old link manually, an
+  absolute junction is also followed by WSL:
+  `mklink /J <plugin>\node_modules\vibe-acp-client C:\path\to\vibe-acp-client`.
+  Restart the OpenCode desktop app/serve afterwards.
 - If `--check` output looks garbled, check whether a wrapper is injecting text
   on stdout: the ACP channel must carry NDJSON only, and `--check` prints
   plain text lines.
@@ -236,12 +231,12 @@ from stdin.
 
 The client writes one file, never stdout:
 
-- Linux: `$XDG_CONFIG_HOME/opencode-acp-client/logs/app.log` (default
-  `~/.config/opencode-acp-client/logs/app.log`)
-- macOS: `~/Library/Application Support/opencode-acp-client/logs/app.log`
-- Windows: `%APPDATA%\opencode-acp-client\logs\app.log`
+- Linux: `$XDG_CONFIG_HOME/vibe-acp-client/logs/app.log` (default
+  `~/.config/vibe-acp-client/logs/app.log`)
+- macOS: `~/Library/Application Support/vibe-acp-client/logs/app.log`
+- Windows: `%APPDATA%\vibe-acp-client\logs\app.log`
 
-`OPENCODE_ACP_CLIENT_CONFIG_DIR` relocates the whole tree (absolute path, never
+`VIBE_ACP_CLIENT_CONFIG_DIR` relocates the whole tree (absolute path, never
 inside `~/.vibe`). The file is mode 0600, rotated once at 1 MiB to `app.log.1`,
 and every record passes through the secret redactor. The ACP protocol stream is
 separate and never logged to stdout.

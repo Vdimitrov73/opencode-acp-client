@@ -14,7 +14,7 @@ import {
   createVibeAgent,
   type VibeAgent,
   type VibeCoreOptions,
-} from "opencode-acp-client/vibe";
+} from "vibe-acp-client/vibe";
 import {
   CATALOG_CACHE_VERSION,
   readCatalogCache,

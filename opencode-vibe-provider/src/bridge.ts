@@ -17,7 +17,7 @@ import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { McpServerEntry } from "opencode-acp-client/vibe";
+import type { McpServerEntry } from "vibe-acp-client/vibe";
 
 export const BRIDGE_TOKEN_ENV = "VIBE_AGENT_BRIDGE_TOKEN";
 export const BRIDGE_SERVER = "opencode-host";

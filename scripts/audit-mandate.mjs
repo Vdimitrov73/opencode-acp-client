@@ -109,8 +109,12 @@ const FORBIDDEN_PATTERNS = [
  */
 const ROOT_MANIFEST = {
   path: "package.json",
+  // Full rename to the publishable root package identity.
+  expectedName: "vibe-acp-client",
+  requirePublic: true,
   minNodeMajor: 22,
-  bin: "opencode-acp-client",
+  bins: { required: ["vibe-acp-client"], allowed: ["vibe-acp-client"] },
+  requireFacadeDependency: false,
   lockfile: "package-lock.json",
   allowlist: {
     dependencies: new Set([
@@ -131,14 +135,16 @@ const ROOT_MANIFEST = {
 
 const PROVIDER_MANIFEST = {
   path: "opencode-vibe-provider/package.json",
+  expectedName: "opencode-vibe-provider",
+  requirePublic: true,
   minNodeMajor: 22,
-  bin: null,
+  bins: null,
+  requireFacadeDependency: true,
   lockfile: "opencode-vibe-provider/package-lock.json",
   allowlist: {
     dependencies: new Set([
-      // Intentional local facade dependency (file:..): the provider is a
-      // source-checkout consumer of this repository's root package.
-      "opencode-acp-client",
+      // The provider consumes the published root facade by caret semver range.
+      "vibe-acp-client",
       // Required OpenCode v2 host packages.
       "@opencode/client",
       "@opencode/plugin",
@@ -249,6 +255,16 @@ function checkManifest(manifest, config, root) {
   const failures = [];
   const label = config.path;
 
+  if (manifest.name !== config.expectedName) {
+    failures.push(
+      `${label}: name must be "${config.expectedName}" (found "${String(manifest.name)}")`,
+    );
+  }
+
+  if (config.requirePublic && manifest.private === true) {
+    failures.push(`${label}: must not set "private": true (package is published)`);
+  }
+
   if (manifest.type !== "module") {
     failures.push(`${label}: "type" must be "module" (ESM runtime is locked)`);
   }
@@ -261,10 +277,22 @@ function checkManifest(manifest, config, root) {
     );
   }
 
-  if (config.bin !== null) {
-    const binTarget = manifest.bin?.[config.bin];
-    if (typeof binTarget !== "string" || !binTarget.startsWith("dist/")) {
-      failures.push(`${label}: bin.${config.bin} must point into dist/`);
+  if (config.bins !== null) {
+    const bins = manifest.bin;
+    if (bins === null || typeof bins !== "object" || Array.isArray(bins)) {
+      failures.push(`${label}: bin map is missing`);
+    } else {
+      for (const name of config.bins.required) {
+        const target = bins[name];
+        if (typeof target !== "string" || !target.startsWith("dist/")) {
+          failures.push(`${label}: bin.${name} must point into dist/`);
+        }
+      }
+      for (const name of Object.keys(bins)) {
+        if (!config.bins.allowed.includes(name)) {
+          failures.push(`${label}: unexpected bin entry "${name}"`);
+        }
+      }
     }
   }
 
@@ -275,6 +303,28 @@ function checkManifest(manifest, config, root) {
       if (!allowed.has(name)) {
         failures.push(`${label}: ${field}.${name} is not on the dependency allowlist`);
       }
+    }
+  }
+
+  if (config.requireFacadeDependency) {
+    const facadeSpec = manifest.dependencies?.["vibe-acp-client"];
+    if (typeof facadeSpec !== "string" || facadeSpec.length === 0) {
+      failures.push(`${label}: dependencies.vibe-acp-client is required`);
+    } else if (!/^\^\d+\.\d+\.\d+$/.test(facadeSpec)) {
+      failures.push(
+        `${label}: published provider must use a caret semver range for dependencies.vibe-acp-client (found "${facadeSpec}")`,
+      );
+    }
+  }
+
+  const manifestDir = dirname(join(root, config.path));
+  const files = Array.isArray(manifest.files) ? manifest.files : [];
+  for (const requiredFile of ["LICENSE", "NOTICE"]) {
+    if (!existsSync(join(manifestDir, requiredFile))) {
+      failures.push(`${label}: required packaged file ${requiredFile} is missing`);
+    }
+    if (!files.includes(requiredFile)) {
+      failures.push(`${label}: "files" must include ${requiredFile}`);
     }
   }
 

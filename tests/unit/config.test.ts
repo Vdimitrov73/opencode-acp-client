@@ -56,32 +56,32 @@ describe("config paths", () => {
     const home = makeTempHome();
 
     const linux = resolveConfigPaths({ env: { HOME: home }, platform: "linux" });
-    expect(linux.configDir).toBe(join(home, ".config", "opencode-acp-client"));
+    expect(linux.configDir).toBe(join(home, ".config", "vibe-acp-client"));
     expect(linux.logDir).toBe(join(linux.configDir, "logs"));
-    expect(linux.cacheDir).toBe(join(home, ".cache", "opencode-acp-client"));
+    expect(linux.cacheDir).toBe(join(home, ".cache", "vibe-acp-client"));
     expect(linux.configFile).toBe(join(linux.configDir, "config.json"));
 
     const xdg = resolveConfigPaths({
       env: { HOME: home, XDG_CONFIG_HOME: join(home, "xdg-config") },
       platform: "linux",
     });
-    expect(xdg.configDir).toBe(join(home, "xdg-config", "opencode-acp-client"));
+    expect(xdg.configDir).toBe(join(home, "xdg-config", "vibe-acp-client"));
 
     const mac = resolveConfigPaths({ env: { HOME: home }, platform: "darwin" });
-    expect(mac.configDir).toBe(join(home, "Library", "Application Support", "opencode-acp-client"));
+    expect(mac.configDir).toBe(join(home, "Library", "Application Support", "vibe-acp-client"));
 
     const win = resolveConfigPaths({
       env: { USERPROFILE: "C:\\Users\\tester" },
       platform: "win32",
     });
-    expect(win.configDir).toBe("C:\\Users\\tester\\AppData\\Roaming\\opencode-acp-client");
+    expect(win.configDir).toBe("C:\\Users\\tester\\AppData\\Roaming\\vibe-acp-client");
     expect(win.logDir).toBe(`${win.configDir}\\logs`);
 
     const appData = resolveConfigPaths({
       env: { USERPROFILE: "C:\\Users\\tester", APPDATA: "D:\\State" },
       platform: "win32",
     });
-    expect(appData.configDir).toBe("D:\\State\\opencode-acp-client");
+    expect(appData.configDir).toBe("D:\\State\\vibe-acp-client");
 
     for (const paths of [linux, xdg, mac, win, appData]) {
       expect(paths.configDir.includes(".vibe")).toBe(false);
@@ -93,7 +93,7 @@ describe("config paths", () => {
     const home = makeTempHome();
     const override = join(home, "portable-config");
     const paths = resolveConfigPaths({
-      env: { HOME: home, OPENCODE_ACP_CLIENT_CONFIG_DIR: override },
+      env: { HOME: home, VIBE_ACP_CLIENT_CONFIG_DIR: override },
       platform: "linux",
     });
     expect(paths.configDir).toBe(override);
@@ -102,7 +102,7 @@ describe("config paths", () => {
 
     expect(() =>
       resolveConfigPaths({
-        env: { HOME: home, OPENCODE_ACP_CLIENT_CONFIG_DIR: "relative/config" },
+        env: { HOME: home, VIBE_ACP_CLIENT_CONFIG_DIR: "relative/config" },
         platform: "linux",
       }),
     ).toThrow(ConfigError);
@@ -113,7 +113,7 @@ describe("config paths", () => {
     let caught: unknown;
     try {
       resolveConfigPaths({
-        env: { HOME: home, OPENCODE_ACP_CLIENT_CONFIG_DIR: join(home, ".vibe", "acp-config") },
+        env: { HOME: home, VIBE_ACP_CLIENT_CONFIG_DIR: join(home, ".vibe", "acp-config") },
         platform: "linux",
       });
     } catch (error) {
@@ -249,7 +249,7 @@ describe("config manager", () => {
     const openedPaths: string[] = [];
     await loadConfig({ env, platform: "linux", fs: recordingFs(openedPaths) });
 
-    const expectedConfigFile = join(home, ".config", "opencode-acp-client", "config.json");
+    const expectedConfigFile = join(home, ".config", "vibe-acp-client", "config.json");
     expect(openedPaths.length).toBeGreaterThan(0);
     expect(openedPaths.every((path) => path === expectedConfigFile)).toBe(true);
     expect(openedPaths.some((path) => path.includes(".vibe"))).toBe(false);

@@ -2,190 +2,165 @@
 
 ## Decision
 
-The supported distribution model is **installation from this Git repository**
-(a clone or a tagged source checkout). Neither package is published to npm:
+Distribution is dual-mode around the OpenCode provider plugin:
 
-- the root `opencode-acp-client` package is marked `"private": true`;
-- `opencode-vibe-provider` remains `"private": true` and depends on the root
-  facade through `file:..`.
+- **Recommended for users:** install `opencode-vibe-provider` from npm through
+  OpenCode's `plugins` configuration. OpenCode resolves the published provider
+  and its published `vibe-acp-client` facade dependency.
+- **Supported for developers and pinned source builds:** clone the Git
+  repository, run `npm run setup`, and register the provider by absolute
+  checkout path.
 
-Do not run `npm install opencode-acp-client`: that npm name belongs to an
-unrelated project. See [README.md](../README.md) for the source-checkout
-install steps.
+The repository names and publishes its packages consistently:
 
-This document records the packaging evidence, compares the source-only model
-with independent npm publication, and lists the changes that would be required
-if that decision is revisited. Independent npm publication is not implemented
-here.
+- Root package: `vibe-acp-client` at version `0.3.0`, public on npm (no
+  `"private": true`), with repository, homepage and issue URLs under
+  `https://gitlab.com/vdimitrov_73/vibe-acp-client`.
+- Provider package: `opencode-vibe-provider` at version `0.3.0`, public (no
+  `"private": true`), with `"vibe-acp-client": "^0.3.0"` resolved from the npm
+  registry and the same GitLab repository, homepage and issue URLs.
+- GitHub is a mirror of the primary GitLab repository; references use the same
+  repository name, `vibe-acp-client`.
 
 ## Components and installation boundary
 
 | Component | Location | Consumer | Distribution form |
 |---|---|---|---|
-| Diagnostic CLI | `src/cli/` | `node dist/cli/main.js --check`, or the `opencode-acp-client` bin after `npm run build` | Root package, source checkout; `--check` handshake only |
-| Shared facade | `src/vibe/` | Imported as `opencode-acp-client/vibe` by the provider | Root package; consumed from the checkout through `file:..` |
-| OpenCode provider | `opencode-vibe-provider/` | OpenCode v2, registered by absolute checkout path | Private package; paired with the root checkout, not independently installable from its tarball |
+| Diagnostic CLI | `src/cli/` | `node dist/cli/main.js --check`, `npx vibe-acp-client --check`, or the installed `vibe-acp-client` bin | Root package; `--check` handshake only |
+| Shared facade | `src/vibe/` | Imported as `vibe-acp-client/vibe` by the provider | Root package; published dependency from the provider |
+| OpenCode provider | `opencode-vibe-provider/` | OpenCode v2, installed from npm or registered by absolute checkout path | Provider package; depends on the published root package by semver |
 
-The provider's `npm ci` copies the built root facade into
-`opencode-vibe-provider/node_modules/opencode-acp-client` because the
-committed `opencode-vibe-provider/.npmrc` sets `install-links=true`. The copy,
-not a symlink, is the supported cross-platform result and includes the root
-`dist/` directory.
+Both packages are installed from the npm registry in the recommended setup. A
+Git checkout builds the same two packages, with `scripts/setup-source.mjs`
+overlaying the locally built root tarball over the provider's registry copy so
+the checkout tests its own root code. There is no local `file:..` dependency and
+no `opencode-vibe-provider/.npmrc` in the published layout.
 
-## Package identity and registry checks
+## Root package publication metadata
 
-Checked on 2026-12-15 with `npm view`:
+The root manifest carries the metadata npm consumers need:
 
-| Name | Registry result |
-|---|---|
-| `opencode-acp-client` | Taken by an unrelated Apache-2.0 project: version `0.4.0-rc.0`, repository `github.com/pi-is314/opencode-acp-client`, maintainer `yue_sj <ysrj@me.com>` |
-| `opencode-vibe-provider` | Not found (HTTP 404) |
-| `@vdimitrov73/opencode-acp-client` | Not found (HTTP 404) |
-| `@vdimitrov73/opencode-vibe-provider` | Not found (HTTP 404) |
-| `@vdimitrov_73/opencode-acp-client` | Not found (HTTP 404) |
-| `@vdimitrov_73/opencode-vibe-provider` | Not found (HTTP 404) |
+- `name`: `vibe-acp-client`
+- `version`: `0.3.0`
+- `repository`: `git+https://gitlab.com/vdimitrov_73/vibe-acp-client.git`
+- `homepage`: `https://gitlab.com/vdimitrov_73/vibe-acp-client#readme`
+- `bugs`: `https://gitlab.com/vdimitrov_73/vibe-acp-client/-/issues`
+- `author`: `vdimitrov73`
+- `keywords`: `opencode`, `mistral`, `vibe`, `agent-client-protocol`, `acp`,
+  `diagnostics`, `cli`
+- single `bin`: `{"vibe-acp-client": "dist/cli/main.js"}`
+- `files`: `dist/`, `bin/`, `README.md`, `LICENSE`, `NOTICE`
 
-A 404 means the name was not registered at that moment; it does not mean the
-scope is owned by this project or reserved. Publishing under a scope requires
-npm account or organization ownership of that scope, and availability can
-change. No rename, import change, or scope assumption is made here.
+The root tarball ships the `bin/vibe-acp-client.js` launcher alongside the
+compiled `dist/cli/main.js` entry. No legacy package name, binary alias, config
+directory, environment variable or router symbol is kept.
 
-## `private: true` on the root package
+## Provider package publication metadata
 
-The root package is marked `"private": true` because the repository is source
-only and the unscoped npm name is owned by another project. This prevents
-accidental publication while preserving local installation paths.
+The provider manifest carries matching publication metadata:
 
-Tested in disposable copies before and after adding `"private": true`:
+- `name`: `opencode-vibe-provider`
+- `version`: `0.3.0`
+- `repository`: `git+https://gitlab.com/vdimitrov_73/vibe-acp-client.git`
+- `homepage`: `https://gitlab.com/vdimitrov_73/vibe-acp-client#readme`
+- `bugs`: `https://gitlab.com/vdimitrov_73/vibe-acp-client/-/issues`
+- `author`: `vdimitrov73`
+- `keywords`: `opencode`, `mistral`, `vibe`, `agent-client-protocol`, `acp`,
+  `provider`, `plugin`
+- `engines.node`: `>=22.19.0`
+- `dependencies.vibe-acp-client`: `^0.3.0`
+- `files`: `dist/`, `README.md`, `LICENSE`, `NOTICE`
 
-| Operation | Without `private` | With `private: true` |
-|---|---|---|
-| `npm ci` | exit 0 | exit 0 |
-| `npm run build` | exit 0 | exit 0 |
-| `npm link` (temporary prefix) | exit 0, global bin works | exit 0, global bin works |
-| `npm install -g .` (temporary prefix) | exit 0, global bin works | exit 0, global bin works |
-| installed bin `--check --vibe-acp <fake-agent>` | `result: ok` | `result: ok` |
-| `npm pack` and install of the root tarball | not changed | exit 0, installed CLI `result: ok` |
-| provider `npm ci` with root build | not changed | exit 0, copy with `dist/`, facade imports |
+The provider tarball ships the compiled plugin `dist/`, the host-tools bridge
+script `dist/bridge.mjs`, `README.md`, `LICENSE` and `NOTICE`. It resolves
+`vibe-acp-client@0.3.0` from `https://registry.npmjs.org`.
 
-No actual `npm publish` was run. npm 9.2.0 `npm publish --dry-run` still
-rendered a tarball even for a private package; real publication is the
-operation the `private` flag is intended to block. The release process below
-never publishes.
+## Version and manifest gates
 
-## Source-only vs independent npm publication
+`npm run check:versions` (`scripts/check-release-versions.mjs`) checks:
 
-| Aspect | Source-only Git checkout (current) | Independently published root and provider |
-|---|---|---|
-| Install command | `git clone`, then `npm run setup` | `npm install -g <root-name>` and provider configured with `<provider-name>` |
-| Package identity | Local names; root npm name is taken; both private | Must decide and own available names, likely a scope |
-| Provider dependency | `opencode-acp-client: "file:.."` copy | Provider depends on the published root package by semver |
-| Lockfiles | Two committed lockfiles, one per package | Still two lockfiles; add coordinated publish/version compatibility |
-| Artifacts | Git tags and source archives; internal tarballs for smoke only | Registry tarballs, checksums, provenance, and release notes |
-| Versioning | One repository tag covers both packages | Decide independent versions or release both together |
-| Release automation | Tag triggers existing verification; no secrets | Tag-only publish order (root before provider), registry auth, provenance, rollback |
-| Node requirements | Root and provider both declare `>=22.19.0` (one floor) | Same floor must be clear per published package |
-| OpenCode configuration | Provider registered by absolute checkout path | Verify OpenCode plugin resolution of a registry package spec, or keep a path install |
-| Smoke test | Internal paired packed smoke (`scripts/smoke-packed.mjs`) | Add a clean-directory install test of each raw published tarball |
+1. `package.json` version.
+2. `opencode-vibe-provider/package.json` version.
+3. `package-lock.json` `packages[""].version`.
+4. `opencode-vibe-provider/package-lock.json` `packages[""].version`.
+5. `opencode-vibe-provider/package-lock.json`
+   `packages["node_modules/vibe-acp-client"].version`.
 
-### Changes required for source-only (maintained now)
+It also verifies package identities, that neither package is private, that the
+provider dependency is a caret semver range satisfied by the root version and
+the locked facade version, and that the provider lock's facade tarball resolves
+from `https://registry.npmjs.org/vibe-acp-client/-/vibe-acp-client-0.3.0.tgz`.
+Release tags matching `^v\d+\.\d+\.\d+$` must equal `v<version>`.
 
-1. README and provider README state that installation is from Git only and warn
-   against `npm install opencode-acp-client`.
-2. Both manifests stay private; provider keeps `file:..`.
-3. Provider tarball ships `LICENSE` and `NOTICE`; root tarball ships `LICENSE`
-   and `NOTICE`.
-4. `scripts/smoke-packed.mjs` tests the paired layout with `file:..` intact
-   and is explicitly not a registry-installation test.
-5. Release is a tag plus green verification; no publish or release secrets.
+`npm run audit:mandate` (`scripts/audit-mandate.mjs`) checks the root and
+provider manifests: package identity, public state, ESM, Node floor, single
+allowed bin entry, packaged `LICENSE`/`NOTICE`, dependency allowlists, and the
+provider's caret semver facade dependency. It also scans source, tests, scripts
+and provider source for forbidden APIs and dependency patterns.
 
-### Required changes and decisions for independent npm publication
+## Developer setup script
 
-Do not implement these without an explicit distribution decision. The complete
-migration would require:
+`npm run setup` runs `scripts/setup-source.mjs` with Node builtins only,
+argument arrays and `shell: false`. It does not modify either committed manifest
+or lockfile:
 
-1. **Choose identities and verify ownership.** Select a scope the project
-   actually owns (for example an organization scope), confirm the exact root
-   and provider names, and update package names, provider imports/dependency,
-   lockfiles, bin metadata, README, and tests. Do not rename to an unverified
-   scope even if `npm view` returns 404.
-2. **Publish the root first.** Remove `"private": true` from the root manifest,
-   add npm metadata (`repository`, `homepage`, `bugs`, `keywords`, `author`),
-   review the bin name collision with the unrelated package, and publish the
-   facade/CLI version.
-3. **Publish the provider second.** Remove `"private": true` from the provider,
-   replace `opencode-acp-client: "file:.."` with a compatible semver range
-   against the published root package, regenerate only the justified lockfile
-   entries, add provider npm metadata, and publish after the root is available.
-4. **Verify consumer installation.** Keep the existing paired checkout support,
-   add an independent raw-tarball install test (no dependency rewrite) for both
-   packages, and verify how OpenCode resolves the provider from the registry
-   (or document a required absolute path).
-5. **Decide versioning and compatibility policy.** Either version both packages
-   together or define the provider's supported root semver range and release
-   order.
-6. **Add a publishing pipeline only with credentials and governance.** Decide
-   the single publisher (GitLab or GitHub), add protected release secrets,
-   provenance/attestations, tag-scoped publish jobs, pack audits, and rollback
-   steps. Do not publish both packages independently without coordination.
-7. **Decide npm distribution policies.** Confirm Node support, license/NOTICE
-   packaging, deprecation/redirect behavior for the old root name, and
-   maintainership of the scope.
+1. Root `npm ci` and `npm run build`.
+2. Pack the freshly built root tarball to a temporary directory.
+3. Provider `npm ci` (resolves `vibe-acp-client@^0.3.0` from the npm registry)
+   and `npm run build`.
+4. Install the local root tarball over the provider's
+   `node_modules/vibe-acp-client` copy with
+   `--no-save --no-package-lock --ignore-scripts`.
 
-Required decisions before any publication: package names/scope ownership,
-registry publisher and credentials, versioning strategy, OpenCode plugin
-resolution model, and whether the security review required for public package
-distribution is complete.
+The checkout therefore tests its own root build without changing the committed
+provider dependency. Run setup with the Node/npm of the OpenCode runtime that
+will load the plugin.
+
+## Windows and WSL packaging notes
+
+On Windows, run setup with the Node/npm of the Windows OpenCode runtime. The
+provider resolves its `vibe-acp-client@^0.3.0` dependency from the npm registry
+as a normal package copy. For a source checkout, setup replaces that copy with a
+real directory from the local root tarball. If an older tree still contains a
+`node_modules` symlink or stale local copy, remove the provider's `node_modules`
+and re-run setup (or `npm ci`), and restart OpenCode. Details are in
+`docs/troubleshooting.md`, "Windows notes".
 
 ## Packed smoke test boundary
 
-`scripts/smoke-packed.mjs` is an **internal packed-package smoke test**, not a
-test of independent registry installation. It packs both packages, installs
-the root tarball and runs `--check` against the fake agent, checks tarball
-contents (`LICENSE` and `NOTICE`), and verifies the provider tarball only in the
-supported paired layout with its original `file:..` dependency and
-`"private": true` intact. The paired step uses the committed provider lockfile
-and `.npmrc` and runs a plain `npm ci`.
+`scripts/smoke-packed.mjs` packs the root and provider tarballs and verifies:
 
-The raw provider tarball is not independently installable. It is not offered
-for `npm install` and the smoke test does not rewrite its dependency to claim
-that it is. A future registry migration must add a separate test that removes
-the rewrite and installs each published package from a clean directory.
+- both tarballs carry the required `LICENSE`, `NOTICE`, `README.md` and `dist/`
+  entries, and the root tarball has only the single `vibe-acp-client` bin
+  launcher;
+- the root tarball installs in a clean temp directory with
+  `npm install --omit=dev --ignore-scripts`, its runtime dependencies are
+  present, and the installed CLI `--check` reports `result: ok` against the fake
+  agent;
+- the provider tarball installs independently in a clean temp directory with
+  `npm install --omit=dev --ignore-scripts`, pulls
+  `vibe-acp-client@0.3.0` from `https://registry.npmjs.org`, resolves the
+  installed facade as a package copy, and imports the provider default export
+  cleanly.
 
-## Minimal source-first release process
+It does not publish or run lifecycle scripts. A live registry publication is
+manual and outside repository workflows.
 
-Current state:
+## CI and release process
 
-- GitLab CI creates one verification pipeline per merge request
-  (`$CI_PIPELINE_SOURCE == "merge_request_event"`), without a duplicate
-  feature-branch pipeline while an MR is open, and also runs on `main`,
-  matching tags `vX.Y.Z`, and manual web pipelines. It runs full Linux
-  verification and a Windows subset; every job runs on one Node 22.24.0
-  runtime (container image on Linux, portable install on Windows) that
-  satisfies the `>=22.19.0` floor of both packages, so no job switches Node
-  mid-way. It packs tarballs to `/tmp/packs` for checks and runs the paired
-  smoke test. There is no release job, artifact upload, or publish job.
-- GitHub Actions runs the same verification on pushes to `main`, pull requests,
-  and manual dispatch: each job sets up Node 22.24.0 once with
-  `actions/setup-node` and keeps it for the root, provider and packed-smoke
-  steps. It has no release trigger or release job.
-- No npm publication, GitHub Release automation, provenance secrets, or
-  multi-registry publishing exists.
-
-Recommended minimal process for the source-first model:
-
-1. Keep `main` green on the full Linux and Windows CI verification.
-2. Update the version in both package manifests and `CHANGELOG.md` if a new
-   version is being released.
-3. Create an annotated tag on the exact tested commit and push the tag. The
-   GitLab tag rule runs the existing verification pipeline on that commit;
-   record the pipeline and mirror run results in the release notes.
-4. Release notes state the commit SHA, tested Node/npm versions, CI results,
-   and that installation is from the Git checkout only.
-5. Do not add npm publication, automatic GitHub Releases, provenance secrets,
-   or a multi-registry publish workflow. If downloadable packed tarballs are
-   requested later, upload them from the verified tag pipeline together with
-   checksums and label them as internal paired artifacts, not independent npm
-   packages. GitHub/GitLab source archives already cover normal checkout use,
-   so packed artifacts should be added only if they provide real offline or
-   archival value.
+- GitLab CI runs one verification pipeline per merge request, on `main`, on
+  release tags matching `vX.Y.Z`, and on manual web pipelines. It runs Linux
+  and Windows verification on Node 22.24.0, including the version gate, build,
+  typecheck, lint, mandate audit, tests, tarball checks and packed-package
+  smoke. There is no publish or release-job secret.
+- GitHub Actions runs the same verification on pushes to `main`, pull requests
+  and manual dispatch on Node 22.24.0. It also has no release trigger or
+  publish job.
+- `vibe-acp-client@0.3.0` is live on the public npm registry. Provider
+  `opencode-vibe-provider@0.3.0` is prepared for publication; publishing is
+  manual after the verification gates pass and a tarball review via
+  `npm pack --dry-run`. Do not commit publish credentials or add a publish job
+  without a separate release decision.
+- Keep `package-lock.json` and `opencode-vibe-provider/package-lock.json`
+  committed. Both lockfiles are regenerated cleanly under Node 24.15.0 and npm
+  12.0.2; both packages retain the `engines.node >=22.19.0` floor.

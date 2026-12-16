@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Fake ACP v1 agent used by the integration tests of opencode-acp-client.
+// Fake ACP v1 agent used by the integration tests of vibe-acp-client.
 //
 // It speaks NDJSON JSON-RPC over stdio using the official SDK's agent-side API
 // (@agentclientprotocol/sdk, v1 stable root export). It is plain ESM JavaScript

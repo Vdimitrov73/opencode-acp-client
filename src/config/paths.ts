@@ -14,10 +14,10 @@ import { ConfigError } from "../core/errors.js";
 import type { Platform } from "../core/process.js";
 
 /** Override for the whole config tree; primarily for tests and portable installs. */
-export const CONFIG_DIR_ENV = "OPENCODE_ACP_CLIENT_CONFIG_DIR";
+export const CONFIG_DIR_ENV = "VIBE_ACP_CLIENT_CONFIG_DIR";
 
 /** Directory name under the platform base directory. */
-export const APP_DIR_NAME = "opencode-acp-client";
+export const APP_DIR_NAME = "vibe-acp-client";
 
 export interface ConfigPathOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -37,7 +37,7 @@ export function currentPlatform(): Platform {
 
 /**
  * Resolves config, log and cache directories. Precedence:
- *   1. OPENCODE_ACP_CLIENT_CONFIG_DIR (absolute only)
+ *   1. VIBE_ACP_CLIENT_CONFIG_DIR (absolute only)
  *   2. per-platform config base + APP_DIR_NAME
  *
  * Logs always live under the config directory (task T17), so a single override

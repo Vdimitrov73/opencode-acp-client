@@ -15,7 +15,7 @@
  */
 
 import type { LanguageModelV3Usage } from "@ai-sdk/provider";
-import type { PromptResult, SessionUpdateEvent } from "opencode-acp-client/vibe";
+import type { PromptResult, SessionUpdateEvent } from "vibe-acp-client/vibe";
 
 /** Cumulative counters Vibe reports for a session. */
 export interface Counts {

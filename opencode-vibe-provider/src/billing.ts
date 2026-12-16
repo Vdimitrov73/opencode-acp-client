@@ -16,7 +16,7 @@
  * setting) refuses the turn before any prompt is sent.
  */
 
-import type { VibeAgent } from "opencode-acp-client/vibe";
+import type { VibeAgent } from "vibe-acp-client/vibe";
 
 /**
  * The only two account reads in the provider (see header). Wired by the

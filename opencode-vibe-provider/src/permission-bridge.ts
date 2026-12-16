@@ -10,7 +10,7 @@
  * and an abort settles pending requests as cancelled.
  */
 
-import type { PendingPermission } from "opencode-acp-client/vibe";
+import type { PendingPermission } from "vibe-acp-client/vibe";
 
 /** The asserted subset of the plugin context (method syntax keeps branded ids assignable). */
 export interface PermissionAssertSource {

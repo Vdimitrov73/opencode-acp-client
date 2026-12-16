@@ -20,8 +20,8 @@ import("../dist/cli/main.js")
       error && typeof error === "object" && "code" in error ? String(error.code) : "unknown";
     const missing = code === "ERR_MODULE_NOT_FOUND";
     const message = missing
-      ? "opencode-acp-client: build output not found. Run `npm run build` first.\n"
-      : `opencode-acp-client: failed to start (${code}): ${
+      ? "vibe-acp-client: build output not found. Run `npm run build` first.\n"
+      : `vibe-acp-client: failed to start (${code}): ${
           error instanceof Error ? error.message : String(error)
         }\n`;
     process.stderr.write(message);

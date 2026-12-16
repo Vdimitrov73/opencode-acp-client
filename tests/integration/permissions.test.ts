@@ -59,7 +59,7 @@ async function startHarness(scenario = "permission"): Promise<Harness> {
 
   const client = new AcpClient({
     process: handle,
-    clientInfo: { name: "opencode-acp-client-permission-test", version: "0.0.0" },
+    clientInfo: { name: "vibe-acp-client-permission-test", version: "0.0.0" },
     requestTimeoutMs: 10_000,
   });
   await client.start();

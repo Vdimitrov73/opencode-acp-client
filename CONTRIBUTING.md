@@ -19,9 +19,12 @@ npm ci && npm run build
 cd opencode-vibe-provider && npm ci && npm run build
 ```
 
-The committed `opencode-vibe-provider/.npmrc` sets `install-links=true`, so
-npm copies the local `file:..` facade into the provider's `node_modules`
-instead of creating a symlink (npm 10 and 11 otherwise default to a symlink).
+The provider depends on the published `vibe-acp-client@^0.3.0` package from
+the npm registry. For a source checkout, `npm run setup` packs the freshly
+built local root tarball and installs it over the provider's
+`node_modules/vibe-acp-client` copy with `--no-save --no-package-lock
+--ignore-scripts`, so the checkout tests its own root build without changing
+the committed manifest or lockfile. Build the root first.
 
 ## Before opening a pull request
 

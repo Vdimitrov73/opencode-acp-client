@@ -82,7 +82,7 @@ export async function runCheck(options: CheckOptions): Promise<CheckResult> {
   const platform: Platform = options.discovery?.platform ?? currentPlatform();
   const projectDir = options.projectDir;
 
-  out("opencode-acp-client --check");
+  out("vibe-acp-client --check");
   out(`platform: ${platform}`);
   out(`project: ${projectDir}`);
 
@@ -227,7 +227,7 @@ function printNotInstalled(
     out(`exists but is not executable: ${unusable.join(", ")}`);
   }
   for (const line of VIBE_INSTALL_HINT.split("\n")) out(line);
-  out("Alternatively pass --vibe-acp <path> (or set OPENCODE_ACP_CLIENT_VIBE_ACP).");
+  out("Alternatively pass --vibe-acp <path> (or set VIBE_ACP_CLIENT_VIBE_ACP).");
 }
 
 async function shutdownHandle(

@@ -1,4 +1,4 @@
-# CI for opencode-acp-client (root core/CLI + OpenCode provider plugin).
+# CI for vibe-acp-client (root core/CLI + OpenCode provider plugin).
 #
 # Fully offline at runtime: no credentials, no live model calls, no access
 # to private user configs. Every test runs against the deterministic fake
@@ -75,11 +75,17 @@ jobs:
       - name: Pack root tarball and verify contents
         run: |
           npm pack
-          tgz="$(ls opencode-acp-client-*.tgz)"
+          tgz="$(ls vibe-acp-client-*.tgz)"
           tar -tzf "$tgz" > /tmp/root-pack.txt
           grep -qx "package/dist/cli/main.js" /tmp/root-pack.txt
           grep -qx "package/dist/vibe/index.js" /tmp/root-pack.txt
-          grep -qx "package/bin/opencode-acp-client.js" /tmp/root-pack.txt
+          grep -qx "package/bin/vibe-acp-client.js" /tmp/root-pack.txt
+          unexpected_bins="$(grep -E '^package/bin/' /tmp/root-pack.txt | grep -vx 'package/bin/vibe-acp-client.js' || true)"
+          if [ -n "$unexpected_bins" ]; then
+            echo "ERROR: unexpected bin entries leaked into the root tarball" >&2
+            printf '%s\n' "$unexpected_bins" >&2
+            exit 1
+          fi
           grep -qx "package/LICENSE" /tmp/root-pack.txt
           grep -qx "package/NOTICE" /tmp/root-pack.txt
           if grep -qE "^package/(tests|src|docs|opencode-vibe-provider)/" /tmp/root-pack.txt; then
@@ -120,11 +126,11 @@ jobs:
             exit 1
           fi
 
-      # N11: internal packed-package smoke. Pack both packages, run the
-      # installed CLI --check against the fake agent, verify LICENSE/NOTICE,
-      # and prove the provider imports in the supported paired checkout layout
-      # with its file:.. dependency intact. This is not a registry install test.
-      - name: Internal packed-package smoke (paired checkout layout)
+      # N11: packed-package smoke. Pack both packages, install each tarball in a
+      # clean temp directory with --omit=dev --ignore-scripts, run the root CLI
+      # --check against the fake agent, and prove the provider pulls
+      # vibe-acp-client@0.3.0 from registry.npmjs.org and imports cleanly.
+      - name: Packed-package smoke (root and provider tarballs)
         run: node scripts/smoke-packed.mjs
 
   # N11: Windows leg. The full suite stays on Ubuntu (cost); this job

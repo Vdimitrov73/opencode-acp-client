@@ -18,7 +18,7 @@ file-only allowlist (Phase 3, D4; see Limitations below), and title
 requests are answered by a provider-scoped hook
 (cached Vibe title or first user line, no model call) since Phase 0. Each
 OpenCode session gets one
-persistent `vibe-acp` through the shared facade (`opencode-acp-client/vibe`)
+persistent `vibe-acp` through the shared facade (`vibe-acp-client/vibe`)
 — seeded once with the flattened conversation, then fed only new user
 messages — with the model (and variant) selected via
 `session/set_config_option`; requests without a session id fall back to one
@@ -27,27 +27,50 @@ agent loop and tools; OpenCode keeps sessions, permissions UI and accounting.
 
 ## Install (executed by the user)
 
-From a checkout of this repository. This is a source-checkout-only
-distribution: both package manifests are private, the provider uses the local
-`file:..` dependency, and neither package is published to npm. Both packages
-require Node.js >= 22.19.0 (the provider's OpenCode v2 host SDK
-`@effect/platform-node`/`undici` 8 dependency declares
-that floor).
+Two install modes are supported:
 
-```sh
-npm ci && npm run build                              # root facade + CLI
-cd opencode-vibe-provider
-npm ci && npm run build                              # provider plugin
-npm test                                             # headless verification
+1. **Recommended: npm.** OpenCode resolves the published
+   `opencode-vibe-provider` package and its published `vibe-acp-client`
+   dependency. Add the plugin package name in OpenCode's global configuration.
+2. **Git source checkout.** Clone a tag, build both packages with
+   `npm run setup`, then register the provider by absolute checkout path.
+
+Both packages require Node.js >= 22.19.0 (the provider's OpenCode v2 host SDK
+`@effect/platform-node`/`undici` 8 dependency declares that floor).
+
+### Recommended npm install
+
+Back up `~/.config/opencode/opencode.json` (or `opencode.jsonc`), add the
+provider package next to any existing plugins, and restart OpenCode:
+
+```json
+{
+  "plugins": [
+    {
+      "package": "opencode-vibe-provider",
+      "options": { "concurrency": 2 }
+    }
+  ]
+}
 ```
 
-The committed `opencode-vibe-provider/.npmrc` sets `install-links=true`, so
-npm copies the `file:..` facade into the provider's `node_modules` instead of
-linking to the checkout on every npm version (npm 10 and 11 otherwise default
-to a symlink). The copy includes the built `dist/` directory, so build the root
-first, and re-run the provider install after every root rebuild. On Windows and
-WSL the copy (or an absolute junction) is required because a Linux symlink
-created from WSL is not resolvable by Windows Node/Bun.
+The optional diagnostic CLI can be run with
+`npx vibe-acp-client@0.3.0 --check` without a global install.
+
+### Source checkout
+
+```sh
+npm run setup    # root ci/build, provider ci/build plus local facade overlay
+cd opencode-vibe-provider
+npm test         # headless verification
+```
+
+The provider depends on the published `vibe-acp-client@^0.3.0` package.
+`scripts/setup-source.mjs` packs the freshly built local root tarball and
+installs it over the provider's `node_modules/vibe-acp-client` copy with
+`--no-save --no-package-lock --ignore-scripts`, so a source checkout always
+runs its own root code without changing the committed manifest or lockfile.
+Build the root first so the overlay contains the latest `dist/`.
 
 Then back up `~/.config/opencode/opencode.json`, add a
 `plugins` entry next to any existing entries, and restart OpenCode:
@@ -62,6 +85,9 @@ Then back up `~/.config/opencode/opencode.json`, add a
   ]
 }
 ```
+
+Full install, prerequisites, Windows/WSL and uninstall notes:
+[`../README.md`](../README.md) and [`opencode-vibe-provider/README.md`](../opencode-vibe-provider/README.md).
 
 Options (all optional):
 
@@ -323,6 +349,15 @@ is the degradation path for anything older. Security properties of the ACP
 core and the provider plugin are in [../SECURITY.md](../SECURITY.md).
 
 ## Verification
+
+From the repository root:
+
+```sh
+npm run setup
+npm test
+```
+
+Or run the provider commands directly:
 
 ```sh
 cd opencode-vibe-provider

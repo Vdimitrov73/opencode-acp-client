@@ -21,7 +21,7 @@ import {
   discoverExecutable,
   type DiscoveryDeps,
   type Platform,
-} from "opencode-acp-client/vibe";
+} from "vibe-acp-client/vibe";
 
 export const BRIDGE_BINARY_ENV = "VIBE_AGENT_BRIDGE_BINARY";
 
