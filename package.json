@@ -1,6 +1,6 @@
 {
   "name": "opencode-acp-client",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "description": "Headless diagnostic client and shared ACP facade for the official Mistral Vibe harness (vibe-acp); interactive sessions via the opencode-vibe-provider plugin.",
   "type": "module",
@@ -30,6 +30,7 @@
     "test": "npm run unit && npm run integration",
     "diagnostics": "node dist/cli/main.js --check",
     "audit:mandate": "node scripts/audit-mandate.mjs",
+    "check:versions": "node scripts/check-release-versions.mjs",
     "setup": "npm ci && npm run build && npm --prefix opencode-vibe-provider ci && npm --prefix opencode-vibe-provider run build",
     "dev": "npm run build && node dist/cli/main.js --check",
     "clean": "rm -rf dist"
