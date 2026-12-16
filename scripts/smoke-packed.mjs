@@ -222,9 +222,10 @@ async function main() {
     if (installedManifest.private === true) {
       throw new Error("smoke-packed: installed provider must not be private");
     }
-    if (installedManifest.dependencies?.["vibe-acp-client"] !== "^0.3.0") {
+    const expectedFacadeRange = `^${installedManifest.version}`;
+    if (installedManifest.dependencies?.["vibe-acp-client"] !== expectedFacadeRange) {
       throw new Error(
-        'smoke-packed: provider must declare "vibe-acp-client": "^0.3.0"',
+        `smoke-packed: provider must declare "vibe-acp-client": "${expectedFacadeRange}"`,
       );
     }
 
