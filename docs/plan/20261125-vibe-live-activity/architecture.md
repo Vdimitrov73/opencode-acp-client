@@ -40,7 +40,7 @@ Evidence: `research/tui-api.md` (14 throwaway packages in /tmp/opencode, pty
 runs, probe log `tui-api-probes.jsonl`), `research/rpc.md` (serve + driver
 probes, `rpc-probes.jsonl`), typings in
 `opencode-plugin/node_modules/@opencode/{plugin,client,schema}@2.4.1/dist`,
-binary `/home/vlad/.opencode/bin/opencode` (v2.4.1). User config md5
+binary `/home/user/.opencode/bin/opencode` (v2.4.1). User config md5
 `7a8b27348638b9421dbc9bb6e0f1707a` unchanged across all probes.
 
 ### 2.1 Package/entrypoint resolution (CORRECTION to rev 1)

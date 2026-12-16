@@ -78,8 +78,8 @@ the fake-agent request log):
 
 ```
 platform: linux
-project: /mnt/c/Users/Administrator/Claude_Code/opencode-acp-client
-executable: /home/vlad/.local/bin/vibe-acp
+project: <repo>
+executable: /home/user/.local/bin/vibe-acp
 discoverySource: known-location
 protocolVersion: 1
 agentInfo.name: @mistralai/mistral-vibe
@@ -551,7 +551,7 @@ unverified.
 | 4 Windows process cleanup | yes by design | PASS on win32 (2026-11-24) | Verified against real Vibe (win32); our `taskkill /T /F` path not exercised | live-phase4.json |
 
 Phase 1 (non-billable, live PASS; two prompts are guarded off in this phase):
-discovery found `/home/vlad/.local/bin/vibe-acp` via `known-location`;
+discovery found `/home/user/.local/bin/vibe-acp` via `known-location`;
 `initialize` answered protocol version 1 as `@mistralai/mistral-vibe` 3.1.2
 with `loadSession` and `sessionCapabilities {list, fork, close}`; `session/new`
 opened `c7e6b401-e076-636a-24f8-e71b927c5b3f` in a temp cwd with 4 modes and 3

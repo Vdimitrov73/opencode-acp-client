@@ -5,5 +5,9 @@ logs/
 *.log
 *.tgz
 .DS_Store
+.npm/
+.env
+.env.*
+!.env.example
 # Personal/local Vibe project config (machine-specific agent pins); never ship.
 .vibe/

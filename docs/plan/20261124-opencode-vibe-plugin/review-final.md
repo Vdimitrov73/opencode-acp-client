@@ -37,7 +37,7 @@ Headless loading verification, run twice by this review:
   misreport for project configs)", "OK: /openapi.json exposes no /api/tool route",
   "OK: global config unchanged (1c527676f225ce457c3b101a764d4b49)", "PASS: plugin
   loaded, tool id exact, no billable prompt sent".
-- Direct check: md5sum /home/vlad/.config/opencode/opencode.json =
+- Direct check: md5sum /home/user/.config/opencode/opencode.json =
   1c527676f225ce457c3b101a764d4b49 (matches the locked value; user config untouched).
 
 ## 2. Grep assertions (opencode-plugin/**, node_modules excluded)
@@ -59,9 +59,9 @@ Headless loading verification, run twice by this review:
 - `@mistralai`/`MISTRAL_API_KEY`/keyring/keytar/libsecret/secret-tool/`~/.vibe`
   reads in plugin src/tests/package.json: NO matches (two hits are the substring
   "meta.vibeVersion" in result.ts, a false positive).
-- Hardcoded `/home/vlad/.local/bin/vibe-acp` (or any vibe-acp path) in src/ or
+- Hardcoded `/home/user/.local/bin/vibe-acp` (or any vibe-acp path) in src/ or
   opencode-plugin/: NO matches. Discovery stays in the core chain
-  (config exePath -> PATH -> homedir-based known locations). The only /home/vlad
+  (config exePath -> PATH -> homedir-based known locations). The only /home/user
   literals in the plugin are test-only pointers to the installed opencode binary
   and the global config (for the md5 assertion) in loading.test.ts:39-40,59.
 - No second ACP transport in the plugin: no ndJsonStream/StdioClientTransport/

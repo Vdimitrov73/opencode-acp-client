@@ -49,9 +49,9 @@ The `ls ~/.local/bin` entries relevant to the harness are symlinks into the uv
 tool environment:
 
 ```
-vibe -> /home/vlad/.local/share/uv/tools/mistral-vibe/bin/vibe
-vibe-acp -> /home/vlad/.local/share/uv/tools/mistral-vibe/bin/vibe-acp
-vibe-app-server -> /home/vlad/.local/share/uv/tools/mistral-vibe/bin/vibe-app-server
+vibe -> /home/user/.local/share/uv/tools/mistral-vibe/bin/vibe
+vibe-acp -> /home/user/.local/share/uv/tools/mistral-vibe/bin/vibe-acp
+vibe-app-server -> /home/user/.local/share/uv/tools/mistral-vibe/bin/vibe-app-server
 ```
 
 Absolute-path invocation (bypassing `PATH`):
@@ -73,9 +73,9 @@ name and entrypoints (metadata only; no config or credential file was read):
 requirements = [{ name = "mistral-vibe" }]
 python = "cpython-3.14+gil-any-any-any"
 entrypoints = [
-    { name = "vibe", install-path = "/home/vlad/.local/bin/vibe", from = "mistral-vibe" },
-    { name = "vibe-acp", install-path = "/home/vlad/.local/bin/vibe-acp", from = "mistral-vibe" },
-    { name = "vibe-app-server", install-path = "/home/vlad/.local/bin/vibe-app-server", from = "mistral-vibe" },
+    { name = "vibe", install-path = "/home/user/.local/bin/vibe", from = "mistral-vibe" },
+    { name = "vibe-acp", install-path = "/home/user/.local/bin/vibe-acp", from = "mistral-vibe" },
+    { name = "vibe-app-server", install-path = "/home/user/.local/bin/vibe-app-server", from = "mistral-vibe" },
 ]
 ```
 
@@ -99,8 +99,8 @@ Exit code: 0. stdout (verbatim), stderr empty:
 ```
 opencode-acp-client --check
 platform: linux
-project: /mnt/c/Users/Administrator/Claude_Code/opencode-acp-client
-executable: /home/vlad/.local/bin/vibe-acp
+project: <repo>
+executable: /home/user/.local/bin/vibe-acp
 discoverySource: known-location
 protocolVersion: 1
 agentInfo.name: @mistralai/mistral-vibe
@@ -183,7 +183,7 @@ Exit code: 1. stdout (verbatim), stderr empty:
 ```
 opencode-acp-client --check
 platform: linux
-project: /mnt/c/Users/Administrator/Claude_Code/opencode-acp-client
+project: <repo>
 vibe-acp not found on linux.
 searched: /usr/bin, /bin, /tmp/opencode/t19/emptyhome/.local/bin, /usr/local/bin, /opt/homebrew/bin
 Install the official Mistral Vibe CLI:
@@ -218,7 +218,7 @@ Exit code: 0. stdout (verbatim), stderr empty:
 ```
 opencode-acp-client --check
 platform: linux
-project: /mnt/c/Users/Administrator/Claude_Code/opencode-acp-client
+project: <repo>
 executable: /usr/bin/node
 discoverySource: config
 protocolVersion: 1

@@ -23,7 +23,7 @@ Evidence base:
   `dist/chunks/shared-events-p88pr19t.js` (makeRpc2: method call + client-side type
   filter of the shared event stream) and `dist/chunks/shared-events-2bkgs6c9.js:1463`
   (HTTP path `/api/rpc/${rpcID}/${method}`).
-- Binary: `/home/vlad/.opencode/bin/opencode`. VERSION DRIFT: on 2026-11-25 it was
+- Binary: `/home/user/.opencode/bin/opencode`. VERSION DRIFT: on 2026-11-25 it was
   `opencode v2.4.1` (all `v2.4.1-20261125` probe lines, `via:"server:2.4.1"`); on
   2026-12-05 the same path is `opencode v2.4.5` (`server.info` => 2.4.5). Every behavior
   below was identical on both versions (same routes, same error taxonomy). Typings
@@ -42,7 +42,7 @@ Evidence base:
   `@opencode/client` imported from `opencode-plugin/node_modules` (needs a
   `Promise.withResolvers` polyfill on Node 20). No `opencode run --prompt` anywhere; no
   billable call.
-- User config untouched by these probes: `/home/vlad/.config/opencode/opencode.json`
+- User config untouched by these probes: `/home/user/.config/opencode/opencode.json`
   md5 `3ae2fdac8b039abcb1087065e0922431`, mtime 2026-12-03 23:25 (the `7a8b...` md5 in
   the plan snapshot predates a 2026-12-03 user-side change, not this task). Repo
   `git status` clean except the untracked `docs/plan/` dirs (HEAD moved dfd9316 ->

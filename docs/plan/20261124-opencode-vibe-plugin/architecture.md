@@ -17,9 +17,9 @@ versions are out of scope.
 
 ## 1. Installed OpenCode verdict (evidence summary)
 
-- Installed orchestrator: `opencode v2.4.1` at `/home/vlad/.opencode/bin/opencode`
+- Installed orchestrator: `opencode v2.4.1` at `/home/user/.opencode/bin/opencode`
   (single binary; `opencode2` is a sh wrapper exec'ing it). Debian WSL, user
-  `vlad`. Global config: `/home/vlad/.config/opencode/opencode.json`
+  `vlad`. Global config: `/home/user/.config/opencode/opencode.json`
   (model/agent/provider/mcp keys; no `plugins` key today; md5
   1c527676f225ce457c3b101a764d4b49, untouched by all research).
 - V2-only verdict proven from the binary: `@opencode/plugin` (64 matches) +
@@ -415,7 +415,7 @@ W7 writes the instructions and a verification script
    build` inside it).
 2. Back up `~/.config/opencode/opencode.json` (timestamped copy).
 3. Add to the global config, PRESERVING all existing keys:
-   `"plugins": [{ "package": "/mnt/c/Users/Administrator/Claude_Code/opencode-acp-client/opencode-plugin", "options": { "concurrency": 1 } }]`
+   `"plugins": [{ "package": "<repo>/opencode-plugin", "options": { "concurrency": 1 } }]`
    (absolute dir, object form - proven live).
 4. Verify headlessly with the script: `opencode plugin list` shows the
    plugin as local; probe `ctx.tool.list()` contains exactly

@@ -18,7 +18,7 @@ Evidence base:
 - npm tarballs pulled to /tmp/opencode/plugin-typings:
   `@opencode/plugin@2.4.1` (published 2026-11-23, same train as opencode
   v2.4.1) and its dependency `@opencode/schema@2.4.1`.
-- Installed binary `/home/vlad/.opencode/bin/opencode` (v2.4.1) via `strings`.
+- Installed binary `/home/user/.opencode/bin/opencode` (v2.4.1) via `strings`.
 - Gap: `research/opencode-plugin-api.md` (parallel task w1-opencode-api) was
   NOT present when this file was written, so the 2.4.1 typings were read
   directly from the npm tarballs here; W2 must reconcile the two files.
@@ -79,7 +79,7 @@ Tool execute context, `@opencode/schema@2.4.1` `dist/tool.d.ts:22-35`
   (TaggedStruct "Tool.Error" { message, error?, metadata? }).
 
 De-facto builtin action strings, verified in the installed v2.4.1 binary
-(`strings /home/vlad/.opencode/bin/opencode | grep -o 'action:"..."'`):
+(`strings /home/user/.opencode/bin/opencode | grep -o 'action:"..."'`):
 `action:"read"` (16 uses; default rules include `{action:"read",
 resource:"*",effect:"allow"}` and `{action:"read",resource:"*.env",
 effect:"ask"}`), `action:"edit"` (8; asserted as

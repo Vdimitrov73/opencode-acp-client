@@ -8,13 +8,20 @@ are enforced by ESLint and `npm run audit:mandate`, not by convention.
 
 ## Setup
 
-Requirements: Node.js >= 20 and npm. The real Vibe harness is **not** needed
+Requirements: Node.js >= 20 for the root CLI/facade, Node.js >= 22.19.0 for
+`opencode-vibe-provider/`, and npm. The real Vibe harness is **not** needed
 for development or tests.
 
 ```sh
+npm run setup
+# or individually:
 npm ci && npm run build
-cd opencode-vibe-provider && npm ci && npm run build
+cd opencode-vibe-provider && npm ci --install-links=true && npm run build
 ```
+
+`--install-links=true` forces npm to copy the local `file:..` facade into the
+provider's `node_modules` instead of creating a symlink (npm 9 defaults to a
+copy; npm 10 and 11 default to a symlink).
 
 ## Before opening a pull request
 

@@ -27,13 +27,27 @@ agent loop and tools; OpenCode keeps sessions, permissions UI and accounting.
 
 ## Install (executed by the user)
 
-From a checkout of this repository (both packages, Node >= 20):
+From a checkout of this repository. This is a source-checkout-only
+distribution: both package manifests are private, the provider uses the local
+`file:..` dependency, and neither package is published to npm. The root facade
+and CLI require Node.js >= 20; the provider requires Node.js >= 22.19.0 (its
+OpenCode v2 host SDK's `@effect/platform-node`/`undici` 8 dependency declares
+that floor).
 
 ```sh
 npm ci && npm run build                              # root facade + CLI
-cd opencode-vibe-provider && npm ci && npm run build # provider plugin
+cd opencode-vibe-provider
+npm ci --install-links=true && npm run build         # provider plugin
 npm test                                             # headless verification
 ```
+
+`--install-links=true` makes npm copy the `file:..` facade into the provider's
+`node_modules` instead of linking to the checkout. npm 9 defaults to a copy;
+npm 10 and 11 default to a symlink. Use the explicit flag for the same result
+on every npm version. The copy includes the built `dist/` directory, so build
+the root first, and re-run the provider install after every root rebuild. On
+Windows and WSL the copy (or an absolute junction) is required because a
+Linux symlink created from WSL is not resolvable by Windows Node/Bun.
 
 Then back up `~/.config/opencode/opencode.json`, add a
 `plugins` entry next to any existing entries, and restart OpenCode:
@@ -143,7 +157,17 @@ either streams the install/upgrade command as the reply and spawns nothing.
   (file-only setting) declares a private per-session MCP bridge
   (`opencode-host`): Vibe spawns `bridge.mjs`, which parks each
   host-tool call back to this plugin over a local socket/named pipe
-  (HMAC session token in env only). The first parked call ends the
+  (HMAC session token in env only). On POSIX the socket is owner-only
+  (`0600`, nested directory `0700`); each connection is capped at 4 MiB
+  per frame and 8 MiB buffered partial input, the listener accepts at most
+  64 connections, and an unbound connection is closed after a 5 s handshake
+  timeout. A newer valid hello for an already-bound session replaces the old
+  socket (reconnect), and ownership-aware cleanup keeps the stale socket's
+  close from deleting the new binding. The child `bridge.mjs` enforces the
+  same 4 MiB frame and 8 MiB buffered-input limits on both its stdio and
+  plugin-pipe paths, terminating cleanly on oversized or unterminated input.
+  Overflow, timeout, disconnect and shutdown destroy the socket and release
+  its bound session state. The first parked call ends the
   stream with a non-provider-executed tool-call; OpenCode executes the
   native tool and the continuation request resolves the park (one park
   per turn; a policy `ask` on a bridged tool is rejected with the policy
@@ -236,6 +260,13 @@ either streams the install/upgrade command as the reply and spawns nothing.
   other interrupted turn must be proven against a `session/load` replay
   (count + tail) before anything is sent again. Behind-checkpoint texts
   remain memory-only: a restart between compaction and its turn re-seeds.
+  Saves take an exclusive cross-process lockfile and poll synchronously
+  (`Atomics.wait`) for at most `lockWaitMs` (default 5 s); under contention
+  with another process sharing the config directory this blocks the provider
+  event loop until the save completes or fails closed. The synchronous
+  read/merge/write/rename sequence is retained for atomicity; a smaller
+  asynchronous redesign was not justified without evidence of real lock
+  contention.
 - **Allowance gate (Phase 2, see Trust boundary).** Before the first
   prompt of a session (and after model changes) the provider reads
   `_identity/read` + `_account/read` and fails closed unless the account
@@ -295,7 +326,7 @@ core and the provider plugin are in [../SECURITY.md](../SECURITY.md).
 
 ```sh
 cd opencode-vibe-provider
-npm ci --install-links=false
+npm ci --install-links=true
 npm run build
 npm run typecheck
 npm test   # unit, fake-agent provider integration, real-server loading

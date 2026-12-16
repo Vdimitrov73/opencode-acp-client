@@ -19,13 +19,13 @@ All commands were run from the repository root on the committed `main` tree
 | 8 | help | `node dist/cli/main.js --help` | 0 | 1.9 s | usage text printed, exit 0 |
 
 `--check` against the real harness (vibe-acp 3.1.2 discovered at
-`/home/vlad/.local/bin/vibe-acp`, source `known-location`; note: not on this
+`/home/user/.local/bin/vibe-acp`, source `known-location`; note: not on this
 shell's PATH, found via known-location fallback):
 
 ```
 platform: linux
-project: /mnt/c/Users/Administrator/Claude_Code/opencode-acp-client
-executable: /home/vlad/.local/bin/vibe-acp
+project: <repo>
+executable: /home/user/.local/bin/vibe-acp
 discoverySource: known-location
 protocolVersion: 1
 agentInfo.name: @mistralai/mistral-vibe
@@ -115,7 +115,7 @@ Additional observations:
 | # | Criterion (plan.yaml lines 26-40) | Verdict | Evidence |
 |---|---|---|---|
 | 1 | Standalone TUI binary/CLI `opencode-acp-client [projectDir]` | PASS | `package.json` bin -> `dist/cli/main.js` (shebang present, HEAD 1faafea); `bin/opencode-acp-client.js` launcher (exit 3 if dist missing); `--help` exit 0 this review |
-| 2 | Cross-platform discovery + start of vibe-acp, configurable path, default `vibe-acp` | PASS | `src/process/discovery.ts` (config -> PATH -> known locations), `manager.ts:106-138`; live `--check` found `/home/vlad/.local/bin/vibe-acp` via known-location; `--vibe-acp` override verified exit 1 w/ instruction; env override `OPENCODE_ACP_CLIENT_VIBE_ACP` (`src/cli/args.ts`) |
+| 2 | Cross-platform discovery + start of vibe-acp, configurable path, default `vibe-acp` | PASS | `src/process/discovery.ts` (config -> PATH -> known locations), `manager.ts:106-138`; live `--check` found `/home/user/.local/bin/vibe-acp` via known-location; `--vibe-acp` override verified exit 1 w/ instruction; env override `OPENCODE_ACP_CLIENT_VIBE_ACP` (`src/cli/args.ts`) |
 | 3 | initialize handshake; negotiated version + capabilities recorded/displayed | PASS | live `--check`: protocolVersion 1, agentInfo @mistralai/mistral-vibe 3.1.2, full capability JSON; `src/acp/client.ts:282-312` ledger; `acp.test.ts` init test |
 | 4 | Session created with absolute project dir as cwd | PASS | `src/session/manager.ts:143-190` realpath cwd; e2e session/new assertions (`tests/integration/e2e.test.ts`, session.test.ts) |
 | 5 | A prompt can be sent and accepted by the agent | PASS (fake agent) / GAP (real vibe) | `SessionManager.prompt` (`manager.ts:191-254`); `e2e.test.ts:383` exactly one `session/prompt` in FAKE_AGENT_LOG. Not run against real vibe-acp - see gaps |

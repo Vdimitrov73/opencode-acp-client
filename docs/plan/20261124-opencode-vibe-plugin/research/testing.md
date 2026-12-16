@@ -181,8 +181,8 @@ mkdir -p $T/proj/.opencode/plugins $T/cfg $T/data $T/cache $T/state
 export OPENCODE_CONFIG_DIR=$T/cfg
 export OPENCODE_DB=$T/opencode.db          # file path, not a dir (w1 gap)
 export XDG_DATA_HOME=$T/data XDG_CACHE_HOME=$T/cache XDG_STATE_HOME=$T/state
-export PATH=/home/vlad/.opencode/bin:$PATH
-OC=/home/vlad/.opencode/bin/opencode
+export PATH=/home/user/.opencode/bin:$PATH
+OC=/home/user/.opencode/bin/opencode
 
 # 1. project config in the THROWAWAY project only:
 #    $T/proj/opencode.json = { "plugins": [ { "package": "<abs path to repo>/opencode-plugin", "options": { "concurrency": 1 } } ] }
@@ -206,7 +206,7 @@ $OC --standalone api get /openapi.json | grep -c '/api/tool'   # expect 0: no to
 #    (namespace-less editor.add({name:"delegate_to_mistral_vibe"}) yields exactly
 #    that id -- proven live in w1 probe-log {"ev":"tools","ids":["delegate_to_mistral_vibe"]})
 
-# 3. user config untouched: md5sum /home/vlad/.config/opencode/opencode.json
+# 3. user config untouched: md5sum /home/user/.config/opencode/opencode.json
 #    before and after (w1 recorded md5 1c527676f225ce457c3b101a764d4b49, mtime 2026-11-10).
 ```
 

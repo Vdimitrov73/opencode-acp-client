@@ -6,7 +6,7 @@ this document. Source review: in-depth comparison of PVLPM/opencode-vibe-agent v
 `a5ce06a feat: persistent Vibe sessions for the vibe-agent provider (Tier 2)`.
 
 Location note: authored in Plan mode at
-`/home/vlad/.opencode/plan/implementation-roadmap.md`, then saved here as the
+`/home/user/.opencode/plan/implementation-roadmap.md`, then saved here as the
 permanent home. This copy is authoritative; update it in the same commit as any
 implementation it tracks (section 8).
 

@@ -5,14 +5,14 @@ All throwaway tests ran under `/tmp/opencode` with config/db/data fully isolated
 `OPENCODE_CONFIG_DIR=/tmp/opencode/cfg`, `OPENCODE_DB=/tmp/opencode/opencode.db`,
 `XDG_DATA_HOME=/tmp/opencode/data`, `XDG_CACHE_HOME=/tmp/opencode/cache`,
 `XDG_STATE_HOME=/tmp/opencode/state`. The user config
-`/home/vlad/.config/opencode/opencode.json` was not modified (mtime still 2026-11-10,
+`/home/user/.config/opencode/opencode.json` was not modified (mtime still 2026-11-10,
 md5 1c527676f225ce457c3b101a764d4b49 before and after). No model prompt was ever
 sent (no `opencode run` with a prompt; only server/plugin/config/session-create/
 permission-evaluate API calls).
 
 Evidence base:
 
-- Binary: `/home/vlad/.opencode/bin/opencode`, `opencode --version` => `opencode v2.4.1`
+- Binary: `/home/user/.opencode/bin/opencode`, `opencode --version` => `opencode v2.4.1`
   (275 MB single bun binary; `opencode2` is a sh wrapper exec'ing it).
 - SDK tarballs (downloaded with `npm pack` into /tmp, extracted):
   - `/tmp/opencode/sdk/package` = `@opencode/plugin@2.4.1`
@@ -38,7 +38,7 @@ Evidence base:
 
 Verdict: the installed binary implements the **V2** plugin API only.
 
-Binary string counts (`strings -a /home/vlad/.opencode/bin/opencode | grep -c -F`):
+Binary string counts (`strings -a /home/user/.opencode/bin/opencode | grep -c -F`):
 
 | marker | count | meaning |
 |---|---|---|

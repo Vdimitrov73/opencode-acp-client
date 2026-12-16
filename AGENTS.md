@@ -8,6 +8,10 @@ OpenCode provider plugin, `docs/vibe-provider.md`.
 
 ## What this project is, and is not
 
+Distribution is Git source-checkout only: both package manifests are private,
+the provider uses `file:..`, and there is no npm publication or automatic
+release workflow. See `docs/distribution.md`.
+
 opencode-acp-client is a pure ACP v1 client for the official Mistral Vibe
 harness (`vibe-acp`): a headless `--check` diagnostic CLI plus the shared
 facade (`src/vibe/`) consumed by `opencode-vibe-provider/`. The standalone
@@ -118,20 +122,23 @@ against the real harness. `dist/cli/main.js` keeps its `#!/usr/bin/env node`
 shebang, so `npm link` / `npm i -g .` work on POSIX; `node dist/cli/main.js`
 and `node bin/opencode-acp-client.js` work everywhere.
 
-Provider package (own `package.json`, own lockfile):
+Provider package (own `package.json`, own lockfile, Node >= 22.19.0):
 
 ```sh
 cd opencode-vibe-provider
-npm ci
+npm ci --install-links=true
 npm run build
 npm run typecheck
 npm test                 # unit, fake-agent integration and loading suites
 ```
 
-It resolves the root through `file:..`. Windows warning: installing from WSL
-with links creates a Linux LX_SYMLINK that Windows cannot follow (plugin
-load fails with `Cannot find package 'opencode-acp-client'`); replace it
-with an absolute junction - see `docs/troubleshooting.md`.
+It resolves the root through `file:..`. `--install-links=true` copies the
+built root facade into the provider's `node_modules`; npm 9 defaults to a copy,
+npm 10 and 11 default to a symlink. Windows warning: a symlink created from
+WSL is a Linux LX_SYMLINK that Windows cannot follow (plugin load fails with
+`Cannot find package 'opencode-acp-client'`); use the copy or replace it with
+an absolute junction - see `docs/troubleshooting.md`. Re-run the provider
+install after every root rebuild so the copy includes the fresh `dist/`.
 
 ## Git
 

@@ -55,7 +55,7 @@ Headless loading verification, run twice by this review:
   "OK: /openapi.json exposes no /api/tool route", "OK: global config unchanged
   (7a8b27348638b9421dbc9bb6e0f1707a)", "PASS: plugin loaded, tool id exact, no
   billable prompt sent".
-- Direct check: md5sum /home/vlad/.config/opencode/opencode.json =
+- Direct check: md5sum /home/user/.config/opencode/opencode.json =
   7a8b27348638b9421dbc9bb6e0f1707a before AND after every gate and probe (locked
   value; user config untouched). No orphan processes: after all runs,
   `pgrep -af "opencode serve|vibe-acp"` finds nothing.

@@ -236,7 +236,7 @@ result: ok
 ### 8.2 Real vibe-acp (diagnostic only)
 
 On 2026-11-23, `vibe-acp` 3.1.2 was discovered at
-`/home/vlad/.local/bin/vibe-acp` (source `known-location`) and `--check`
+`/home/user/.local/bin/vibe-acp` (source `known-location`) and `--check`
 completed with exit 0. The transcript is reproduced in
 `docs/research/vibe-check-output.md`. It confirms: protocolVersion 1,
 `agentInfo` name `@mistralai/mistral-vibe`, version `3.1.2`, title

@@ -56,7 +56,7 @@ decisions:
 assumptions:
   - "Debian WSL is the production target; opencode v2.4.1 at ~/.opencode/bin/opencode (opencode2 execs the same binary); Windows OpenCode is out of scope."
   - "~/.config/opencode/opencode.json (md5 1c527676f225ce457c3b101a764d4b49) is not modified during planning or by any plan task; install happens at W7+ and is executed by the user."
-  - "vibe-acp is discovered via the existing chain (config exePath -> PATH -> known locations); /home/vlad/.local/bin/vibe-acp is never hardcoded."
+  - "vibe-acp is discovered via the existing chain (config exePath -> PATH -> known locations); /home/user/.local/bin/vibe-acp is never hardcoded."
   - "Vibe 3.1.2 local-mode finding F2 holds: Vibe runs its own builtin tools under OS permissions; the ACP fs/* and terminal/* handlers are not invoked for them; the plugin never claims the ACP jail sandboxes Vibe."
   - "No billable Vibe inference in any test or automation: only non-billable diagnostics (discovery, initialize, capability negotiation, session/new + session/close, shutdown) plus one manual, warned live e2e."
   - "Rev 1 plan.yaml stored per-task acceptance_criteria but not a numbered plan-level DoD list; the 19 definition_of_done items above were reconstructed from the rev-1 objective and per-task criteria, with items (8)-(16) matching research/testing.md section 9."
@@ -83,8 +83,8 @@ review_findings_resolved:
 
 shared_context:
   opencode-install:
-    - "opencode v2.4.1 at /home/vlad/.opencode/bin/opencode (275 MB single binary) and opencode2 (sh wrapper exec'ing it); not on PATH in non-login shells."
-    - "Global config /home/vlad/.config/opencode/opencode.json: model/agent/provider/mcp keys only, NO plugins key; md5 1c527676f225ce457c3b101a764d4b49, mtime 2026-11-10, untouched by research; agents/ holds gem-*.md; node_modules there contains @opencode-ai/plugin 1.19.0 (V1 leftover; the v2.4.1 binary has 0 matches for '@opencode-ai/plugin', 'tool.execute.after', 'experimental_workspace')."
+    - "opencode v2.4.1 at /home/user/.opencode/bin/opencode (275 MB single binary) and opencode2 (sh wrapper exec'ing it); not on PATH in non-login shells."
+    - "Global config /home/user/.config/opencode/opencode.json: model/agent/provider/mcp keys only, NO plugins key; md5 1c527676f225ce457c3b101a764d4b49, mtime 2026-11-10, untouched by research; agents/ holds gem-*.md; node_modules there contains @opencode-ai/plugin 1.19.0 (V1 leftover; the v2.4.1 binary has 0 matches for '@opencode-ai/plugin', 'tool.execute.after', 'experimental_workspace')."
     - "Binary evidence for V2 API (string counts): '@opencode/plugin' 64, subpaths /tui /storage /rpc /worktree, '.opencode/plugins' autoload, 'permission.assert' 4, 'codemode' 59, 'Tool.Error' 5, option ids 'once' (allow_once) / 'always' (allow_always) / reject kinds; npm @opencode/plugin latest = 2.4.1 published 2026-11-23T15:45Z, same train as the binary."
     - "Loading (proven live in /tmp/opencode): config key 'plugins' (plural), entries (string | {package, options?})[]; object form {package: /abs/dir, options} with options landing in ctx.options verbatim ({} when autoloaded); configured local paths must be directories; autoload from .opencode/plugins/ (project) and <config-dir>/plugins/ (global); minimal local dir = package.json name+exports OR root index/server.{ts,js}. Plugin-local node_modules/@opencode/plugin WINS over host injection when present."
     - "Tool registration (typings @opencode/plugin@2.4.1 + @opencode/schema@2.4.1, live-proven): Plugin.define({id, setup(ctx)}) default export, setup returns Cleanup run on unload; Registration.dispose() idempotent; await ctx.tool.transform(editor => editor.add({name, description, input: JSONSchema, options: {codemode: false}, execute})); namespace-less add with name 'delegate_to_mistral_vibe' yields EXACTLY that id in ctx.tool.list() (probe-log proven). codemode unset/false = direct model listing."
@@ -349,7 +349,7 @@ tasks:
     handoff:
       constraints:
         - "Own opencode-plugin/** except opencode-plugin/tests/**; do not edit root src/ or tests/ in this wave"
-        - "Never hardcode /home/vlad/.local/bin/vibe-acp; discovery stays in the core"
+        - "Never hardcode /home/user/.local/bin/vibe-acp; discovery stays in the core"
         - "ASCII only; no Mistral API imports; no credential reads; child env via core allowlist only; no listen()/network; plugin code passes root eslint mandate rules"
       relevant_context:
         - "architecture.md rev 2 sections 1-2, 4-5; research/opencode-plugin-api.md (b)(c)(f)(j); research/core-extraction.md section 3 (facade + installReapOnlyGuard)"
@@ -437,7 +437,7 @@ tasks:
       - "All plugin tests pass: unit (mocked context), fake-agent end-to-end through execute, loading test against real opencode v2.4.1"
       - "Failure matrix F1-F16 fully covered, each row with its fixture and expected behavior: F1 missing executable/discovery failure, F2 spawn/startup exit-3, F3 init-error, F4 auth-required, F5 prompt error, F6 permission rejection, F7 crash, F8 cancel via signal, F9 shutdown mid-invocation, F10 two simultaneous calls, F11 conn-loss, F12 late-updates, F13 perm-during-cancel, F14 multi-prompt/sequential, F15 execution timeout, F16 permission timeout"
       - "Isolation T1-T4 pass: slot=1 serialization (two distinct pids/logs), no cross-talk on abort, T3 slot released when createVibeAgent throws, T4 setup cleanup mid-invocation still disposes"
-      - "Loading test asserts the exact tool id delegate_to_mistral_vibe and that /home/vlad/.config/opencode/opencode.json md5 is unchanged; NEVER opencode run --prompt; never plugin add/remove"
+      - "Loading test asserts the exact tool id delegate_to_mistral_vibe and that /home/user/.config/opencode/opencode.json md5 is unchanged; NEVER opencode run --prompt; never plugin add/remove"
       - "No orphan processes after every test (pid assertions, client-runner pattern); no billable vibe-acp inference anywhere"
       - "Root gates still green: build, typecheck, lint, unit, integration, audit:mandate"
       - "One commit on main, conventional prefix, full gates before commit"

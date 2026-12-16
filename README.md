@@ -23,7 +23,7 @@ only on that documented interface.
 The same ACP core runs inside OpenCode as the `vibe-agent` provider
 (`opencode-vibe-provider/`, see below).
 
-Status: version 0.1.0, ACP v1 only. `--check` has been verified against
+Status: version 0.1.1, ACP v1 only. `--check` has been verified against
 `vibe-acp` 3.2.2 on Linux (see `docs/research/vibe-check-output.md`). Live
 provider turns (including model switching and thinking-variant selection)
 were verified on Windows and WSL in December 2026; evidence in
@@ -31,15 +31,36 @@ were verified on Windows and WSL in December 2026; evidence in
 native paths are best-effort and macOS is unit-tested only (see
 `docs/troubleshooting.md`).
 
-The repository has three components: the shared ACP core and facade
-(`src/`, exported as `opencode-acp-client/vibe`), the standalone diagnostic
-CLI (`src/cli/`, `--check` only), and the OpenCode provider plugin
-(`opencode-vibe-provider/`). See [CHANGELOG.md](CHANGELOG.md) for release
-notes and [CONTRIBUTING.md](CONTRIBUTING.md) for development guidelines.
+## Distribution and components
+
+This repository is installed from its Git checkout only; it is not published
+to npm. Do not run `npm install opencode-acp-client`: the npm package with that
+name is an unrelated project. Both package manifests are marked `private` and
+the provider depends on the local root package through `file:..`. See
+[docs/distribution.md](docs/distribution.md) for the source-only release
+process and the comparison with a future independent npm release.
+
+- **Diagnostic CLI** (`src/cli/`): run `node dist/cli/main.js --check` (or
+  `opencode-acp-client --check` via `npm link` / `npm i -g .`) for the
+  non-billable ACP handshake diagnostic.
+- **Shared facade** (`src/vibe/`): exported as `opencode-acp-client/vibe` and
+  consumed by the provider from this checkout through its local `file:..`
+  dependency. It is not a separately published npm package.
+- **OpenCode provider** (`opencode-vibe-provider/`): a private OpenCode v2
+  plugin registered by absolute checkout path. Its packed tarball is an
+  internal paired artifact, not an independently installable npm package.
+
+See [CHANGELOG.md](CHANGELOG.md) for release notes and
+[CONTRIBUTING.md](CONTRIBUTING.md) for development guidelines.
 
 ## Requirements
 
-- Node.js >= 20 (verified with Node 20.19.2, npm 9.2.0).
+- Node.js >= 20 for the CLI and shared facade. Verified with Node 20.19.2 and
+  22.24.0, and npm 9.2.0, 10.8.2 and 11.21.3.
+- Node.js >= 22.19.0 for the OpenCode provider (verified with Node 22.24.0).
+  Its OpenCode v2 host SDK (`@opencode/plugin` -> `@opencode/util` ->
+  `@effect/platform-node` -> `undici` 8) declares that floor, so the provider
+  is not supported on Node 20.
 - The official Vibe CLI, installed and authenticated, providing `vibe-acp`
   (discovery checks `PATH` and the usual uv/pip install locations):
   - install: `uv tool install mistral-vibe`
@@ -53,7 +74,24 @@ official setup.
 
 ## Install
 
-From a checkout of this repository:
+Install only from a Git checkout (or a clone of a tagged release). Do not run
+`npm install opencode-acp-client`: that registry name belongs to a different
+project.
+
+From a checkout of this repository, install and build both packages:
+
+```sh
+npm run setup
+node dist/cli/main.js --check
+```
+
+`npm run setup` runs `npm ci` and `npm run build` at the root, then the same
+install and build in `opencode-vibe-provider/`, using
+`npm ci --install-links=true` so the provider gets a copy of the built facade
+instead of a symlink. The two-package layout is intentional; there are no npm
+workspaces.
+
+The individual commands are:
 
 ```sh
 npm ci
@@ -96,7 +134,7 @@ vibe --setup                         # authenticate once, official CLI
 vibe-acp --version
 
 cd /path/to/opencode-acp-client
-npm install
+npm ci
 npm run build
 node dist/cli/main.js --check        # non-billable ACP handshake
 ```
@@ -180,8 +218,17 @@ best-effort, see Limitations). Installing it is a user action:
 
 ```sh
 npm ci && npm run build                              # root facade
-cd opencode-vibe-provider && npm ci && npm run build # provider plugin
+cd opencode-vibe-provider
+npm ci --install-links=true && npm run build         # provider plugin
 ```
+
+`--install-links=true` makes npm copy the `file:..` facade into the provider's
+`node_modules` instead of linking to the checkout. npm 9 defaults to a copy;
+npm 10 and 11 default to a symlink. Use the explicit flag for the same result
+on every npm version. The copy includes the built `dist/` directory, so build
+the root first, and re-run the provider install after every root rebuild. On
+Windows and WSL the copy (or an absolute junction) is required because a Linux
+symlink created from WSL is not resolvable by Windows Node/Bun.
 
 Then back up `~/.config/opencode/opencode.json`, add one `plugins` entry
 pointing at the absolute path of `opencode-vibe-provider/` (full snippet in
@@ -276,11 +323,14 @@ src/{core,acp,process,session,state,permissions,config,logging}/
                    ACP core modules behind the facade
 opencode-vibe-provider/  OpenCode vibe-agent plugin (own package + lockfile)
 tests/fake-agent/  deterministic ACP peer for every test suite
-docs/              architecture, provider, troubleshooting, roadmap, QA record
+docs/              architecture, distribution, provider, troubleshooting, QA record
+docs/archive/      archived removed-component design history
 ```
 
 ## License
 
-MIT License - see [LICENSE](LICENSE). Parts of the provider plugin are
-adapted from PVLPM/opencode-vibe-agent under MIT; see
-[opencode-vibe-provider/NOTICE](opencode-vibe-provider/NOTICE).
+The root package and CLI are MIT licensed; see [LICENSE](LICENSE).
+Supplementary attribution is in [NOTICE](NOTICE). Parts of the provider
+plugin are adapted from PVLPM/opencode-vibe-agent under MIT; the provider
+ships its own [LICENSE](opencode-vibe-provider/LICENSE) and
+[NOTICE](opencode-vibe-provider/NOTICE).

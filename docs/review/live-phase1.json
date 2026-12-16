@@ -18,7 +18,7 @@
   "discovery": {
     "platform": "linux",
     "source": "known-location",
-    "executablePath": "/home/vlad/.local/bin/vibe-acp",
+    "executablePath": "/home/user/.local/bin/vibe-acp",
     "probes": [
       {
         "path": "/usr/local/sbin/vibe-acp",
@@ -66,7 +66,7 @@
         "executable": false
       },
       {
-        "path": "/home/vlad/.local/bin/vibe-acp",
+        "path": "/home/user/.local/bin/vibe-acp",
         "exists": true,
         "executable": true
       }
@@ -235,13 +235,13 @@
     "agentStderrMentionsNotFound": true,
     "agentStderrTail": [
       "           ^^^^^^^^^^^^^^^^^^^^^^^^^^",
-      "  File \"/home/vlad/.local/share/uv/tools/mistral-vibe/lib/python3.14/site-packages/acp/router.py\", line 73, in handle",
+      "  File \"/home/user/.local/share/uv/tools/mistral-vibe/lib/python3.14/site-packages/acp/router.py\", line 73, in handle",
       "    result = await self.func(params)",
       "             ^^^^^^^^^^^^^^^^^^^^^^^",
-      "  File \"/home/vlad/.local/share/uv/tools/mistral-vibe/lib/python3.14/site-packages/acp/router.py\", line 107, in wrapper",
+      "  File \"/home/user/.local/share/uv/tools/mistral-vibe/lib/python3.14/site-packages/acp/router.py\", line 107, in wrapper",
       "    return await func(**params)  # type: ignore[arg-type]",
       "           ^^^^^^^^^^^^^^^^^^^^",
-      "  File \"/home/vlad/.local/share/uv/tools/mistral-vibe/lib/python3.14/site-packages/vibe/acp/agent.py\", line 1011, in close_session",
+      "  File \"/home/user/.local/share/uv/tools/mistral-vibe/lib/python3.14/site-packages/vibe/acp/agent.py\", line 1011, in close_session",
       "    raise SessionNotFoundError(session_id)",
       "vibe.acp.exceptions.SessionNotFoundError: Session not found: eb82a628-2eb7-b392-e565-9292f0f3d5b0"
     ]
@@ -339,7 +339,7 @@
       "pass": true,
       "detail": "protocolVersion=1 agent=@mistralai/mistral-vibe 3.1.2",
       "data": {
-        "executable": "/home/vlad/.local/bin/vibe-acp",
+        "executable": "/home/user/.local/bin/vibe-acp",
         "source": "known-location",
         "supportedFeatures": [
           "session.load",

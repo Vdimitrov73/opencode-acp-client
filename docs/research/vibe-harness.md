@@ -363,8 +363,8 @@ Agent methods implemented by VibeAcpAgent (agent.py; SDK AGENT_METHODS):
 
 ## 12. Local probes on this machine (verbatim, 2026-11-23)
 
-Environment: linux, HOME=/home/vlad, working dir
-/mnt/c/Users/Administrator/Claude_Code/opencode-acp-client. `uv` is NOT
+Environment: linux, HOME=/home/user, working dir
+<repo>. `uv` is NOT
 installed (`which uv` -> not found); python3 3.13.5, node, npm present.
 
 ```
@@ -401,9 +401,9 @@ whoami_cache.json
 
 ```
 $ ls ~/.vibe/logs ~/.vibe/vibehistory
-/home/vlad/.vibe/vibehistory
+/home/user/.vibe/vibehistory
 
-/home/vlad/.vibe/logs:
+/home/user/.vibe/logs:
 session
 vibe.log
 vibe-rs.log

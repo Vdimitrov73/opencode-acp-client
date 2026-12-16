@@ -12,7 +12,7 @@
   "discovery": {
     "platform": "linux",
     "source": "known-location",
-    "executablePath": "/home/vlad/.local/bin/vibe-acp",
+    "executablePath": "/home/user/.local/bin/vibe-acp",
     "probes": [
       {
         "path": "/usr/local/sbin/vibe-acp",
@@ -60,7 +60,7 @@
         "executable": false
       },
       {
-        "path": "/home/vlad/.local/bin/vibe-acp",
+        "path": "/home/user/.local/bin/vibe-acp",
         "exists": true,
         "executable": true
       }

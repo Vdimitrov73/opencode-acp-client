@@ -8,7 +8,10 @@ discovery, limits, and internals: [`docs/vibe-provider.md`](../docs/vibe-provide
 
 ## Requirements
 
-- Node.js >= 20.
+- Node.js >= 22.19.0 (verified with Node 22.24.0). The provider's OpenCode v2
+  host SDK (`@opencode/plugin` -> `@opencode/util` -> `@effect/platform-node`
+  -> `undici` 8) declares this floor, so Node 20 is not supported for the
+  provider. The root facade and CLI still support Node >= 20.
 - OpenCode **v2** with the V2 plugin API (`@opencode/plugin@^2.0.0`). The V1
   API and any v3+ runtime are out of scope.
 - The official Vibe CLI, installed and authenticated, providing `vibe-acp`
@@ -17,14 +20,25 @@ discovery, limits, and internals: [`docs/vibe-provider.md`](../docs/vibe-provide
 
 ## Install (from a checkout)
 
+This package is distributed only from this Git checkout and is marked
+`private`. Do not install `opencode-vibe-provider` from npm; its packed
+tarball is not independently installable because it depends on
+`opencode-acp-client` through `file:..`.
+
 ```sh
 # 1. Root facade (the provider depends on it via file:..)
 npm ci && npm run build
 
 # 2. Provider package
 cd opencode-vibe-provider
-npm ci && npm run build && npm test
+npm ci --install-links=true && npm run build && npm test
 ```
+
+`--install-links=true` makes npm copy the `file:..` facade into the provider's
+`node_modules` instead of linking to the checkout. npm 9 defaults to a copy;
+npm 10 and 11 default to a symlink. Use the explicit flag for the same result
+on every npm version. The copy includes the built `dist/` directory, so build
+the root first, and re-run the provider install after every root rebuild.
 
 Then register it in your OpenCode config (`~/.config/opencode/opencode.json`;
 back up the file first and keep any existing `plugins` entries):
@@ -44,10 +58,11 @@ Restart OpenCode. `vibe-agent/<alias>` models appear in the model picker.
 If the harness is missing or too old, the plugin publishes a placeholder
 model that streams the install/upgrade command instead of failing to load.
 
-> **Windows + WSL caveat:** installing this package from WSL creates a Linux
-> LX_SYMLINK (`node_modules/opencode-acp-client -> ../..`) that Windows
-> Node/Bun cannot follow, so the plugin fails to load. Replace it with an
-> absolute junction (or install with `--install-links=false`). Details:
+> **Windows + WSL caveat:** npm 10 and 11 default to a symlink for `file:..`
+> dependencies. A symlink created from WSL is a Linux LX_SYMLINK that Windows
+> Node/Bun cannot follow, so the plugin fails to load. Install with
+> `npm ci --install-links=true` to create a real package copy, or replace an
+> existing symlink with an absolute junction. Details:
 > [`docs/troubleshooting.md`](../docs/troubleshooting.md), "Windows notes".
 
 ## Options (summary)
@@ -81,7 +96,10 @@ cd opencode-vibe-provider && npm test   # unit + fake-agent integration +
 node ../dist/cli/main.js --check        # root diagnostic against real vibe-acp
 ```
 
+The provider tests need Node.js >= 22.19.0; the root diagnostic needs
+Node.js >= 20.
+
 ## License
 
-MIT License (see `../LICENSE`). Parts of this package are adapted from
+MIT License (see [`LICENSE`](LICENSE)). Parts of this package are adapted from
 PVLPM/opencode-vibe-agent under MIT; see [`NOTICE`](NOTICE).

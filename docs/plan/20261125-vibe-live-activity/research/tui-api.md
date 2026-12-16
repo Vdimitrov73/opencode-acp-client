@@ -6,7 +6,7 @@ files written are under `docs/plan/20261125-vibe-live-activity/research/` (this 
 
 Evidence base:
 
-- Binary: `/home/vlad/.opencode/bin/opencode`, `opencode --version` => `opencode v2.4.1`
+- Binary: `/home/user/.opencode/bin/opencode`, `opencode --version` => `opencode v2.4.1`
   (275 MB single bun binary; `opencode2` is a sh wrapper).
 - Typings: `opencode-plugin/node_modules/@opencode/plugin@2.4.1` (`dist/tui/*.d.ts`,
   `dist/host.d.ts`, `dist/promise/*`) and `@opencode/client@2.4.1` (`dist/promise/*`),
@@ -22,7 +22,7 @@ Evidence base:
   project), `opencode api --server http://127.0.0.1:4096 ...`, and headless TUI via pty:
   `timeout --signal=TERM 25..70 script -qec "opencode --server http://127.0.0.1:4096 [--session <id>]" ptyN.log`
   with `TERM=xterm-256color COLUMNS=120 LINES=40 OTUI_DUMP_CAPTURES=true`.
-- User config untouched: md5 of `/home/vlad/.config/opencode/opencode.json` was
+- User config untouched: md5 of `/home/user/.config/opencode/opencode.json` was
   `7a8b27348638b9421dbc9bb6e0f1707a` before and after all runs. Repo `git status` clean
   except the two `docs/plan/` dirs (HEAD dfd9316).
 - No billable call: no `opencode run --prompt` anywhere; only `serve`, `api` (plugin /

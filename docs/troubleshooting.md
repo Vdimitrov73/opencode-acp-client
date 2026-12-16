@@ -72,8 +72,7 @@ and the client shows an instruction to run the official Vibe CLI setup.
 
 - Authenticate with the official CLI: `vibe --setup` (or `vibe-acp --setup`),
   then follow https://docs.mistral.ai/vibe/code/cli/install-setup for the
-  provider-specific flow. The error text may mention `vibe auth login`; the
-  current CLI exposes setup as `vibe --setup`.
+  provider-specific flow. The client's auth error points at `vibe --setup`.
 - `--check` reports advertised `authMethods` but deliberately does not
   authenticate and does not read any credential.
 - This client never reads `~/.vibe`, `~/.vibe/.env`, a keyring or environment
@@ -209,21 +208,22 @@ from stdin.
   A harness installed in Windows is not visible to a WSL client unless the path
   is explicit and executable from WSL.
 - The OpenCode provider plugin on Windows (`opencode-vibe-provider`):
-  their `node_modules/opencode-acp-client` must be resolvable by Windows
-  Node/Bun. A WSL `npm install` with links creates a Linux LX_SYMLINK
-  (`-> ../..`, fsutil reparse tag `0xA000001D`) that Windows cannot follow, so
-  OpenCode logs `failed to load plugin` / `Cannot find package
-  'opencode-acp-client'` and provider `vibe-agent` never appears (a catalogue
-  cache under `.config/opencode` does not prove the Windows loader worked; it
-  may have been written from the WSL side). Replace it with an absolute
-  junction, which WSL also follows:
-  `mklink /J <plugin>\node_modules\opencode-acp-client C:\Users\Administrator\Claude_Code\opencode-acp-client`
-  (adjust the target to the repo path). Re-apply after any WSL install in
-  the provider package, or install with `--install-links=false` (snapshot
-  copy) and re-run that install after every root rebuild. Restart the
-  OpenCode desktop app/serve afterwards. The pre-junction LX symlink was kept
-  as `node_modules/opencode-acp-client.lxsymlink.bak-20261212`; delete it once
-  the Windows picker shows `vibe-agent`.
+  its `node_modules/opencode-acp-client` must be resolvable by Windows
+  Node/Bun. npm 10 and 11 default to a symlink for `file:..` dependencies;
+  a symlink created from WSL is a Linux LX_SYMLINK (`-> ../..`, fsutil
+  reparse tag `0xA000001D`) that Windows cannot follow, so OpenCode logs
+  `failed to load plugin` / `Cannot find package 'opencode-acp-client'` and
+  provider `vibe-agent` never appears (a catalogue cache under
+  `.config/opencode` does not prove the Windows loader worked; it may have
+  been written from the WSL side). Use `npm ci --install-links=true` in the
+  provider directory to create a real package copy, or replace the link with
+  an absolute junction, which WSL also follows:
+  `mklink /J <plugin>\node_modules\opencode-acp-client C:\path\to\opencode-acp-client`
+  (adjust the target to the repo path). The copy contains the built facade,
+  so build the root first and re-run the provider install after every root
+  rebuild. Do not use `--install-links=false`: it forces the symlink. Delete
+  an old `node_modules/opencode-acp-client` link before reinstalling. Restart
+  the OpenCode desktop app/serve afterwards.
 - If `--check` output looks garbled, check whether a wrapper is injecting text
   on stdout: the ACP channel must carry NDJSON only, and `--check` prints
   plain text lines.
