@@ -1008,7 +1008,7 @@ describe("SessionManager error mapping and session guard", () => {
     expect(error).toBeInstanceOf(AuthRequiredError);
     const message = (error as Error).message;
     expect(message).toMatch(/Missing API key for unit provider/);
-    expect(message).toMatch(/vibe auth login/);
+    expect(message).toMatch(/vibe --setup/);
     expect(message).toMatch(/docs\.mistral\.ai\/vibe\/code\/cli\/install-setup/);
     expect(message).toMatch(/never reads/);
     expect(harness.agent.requests).not.toContain("authenticate");

@@ -135,7 +135,8 @@ export function notInstalledMessage(result: DiscoveryResult, configuredPath?: st
   const checked = dirs.length > 0 ? ` Checked: ${dirs.join(", ")}.` : "";
   return (
     `${head}${checked} ${INSTALL_INSTRUCTION} ` +
-    "If it is installed outside the standard location, pass its absolute path with --exe."
+    "If it is installed outside the standard location, pass its absolute path with --vibe-acp " +
+    '(or set OPENCODE_ACP_CLIENT_VIBE_ACP); in the OpenCode provider, set the "binary" option instead.'
   );
 }
 

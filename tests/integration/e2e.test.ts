@@ -774,7 +774,7 @@ describe("store resilience and auth", () => {
       expect(isAppError(error)).toBe(true);
       if (!isAppError(error)) throw new Error("expected an AppError");
       expect(error.code).toBe("auth-required");
-      expect(error.message).toMatch(/vibe auth login/);
+      expect(error.message).toMatch(/vibe --setup/);
       expect(error.message).toMatch(/docs\.mistral\.ai\/vibe\/code\/cli\/install-setup/);
       expect(error.message).not.toContain(decoySecret);
       expect(error.message).not.toContain("MISTRAL_API_KEY"); // audit-mandate:allow asserts the key name is absent

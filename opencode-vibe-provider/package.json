@@ -7,13 +7,14 @@
   "license": "MIT",
   "files": [
     "dist/",
+    "LICENSE",
     "NOTICE"
   ],
   "exports": {
     ".": "./dist/index.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.19.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-bridge.mjs",

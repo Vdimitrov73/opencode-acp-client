@@ -335,7 +335,9 @@ describe("executable discovery", () => {
     expect(error.exitCode).toBe(3);
     expect(error.message).toContain("uv tool install mistral-vibe");
     expect(error.message).toContain("docs.mistral.ai/vibe/code/cli/install-setup");
-    expect(error.message).toContain("--exe");
+    expect(error.message).toContain("--vibe-acp");
+    expect(error.message).toContain('"binary" option');
+    expect(error.message).not.toContain("--exe");
     expect(error.message).toContain(empty);
   });
 });

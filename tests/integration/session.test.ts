@@ -220,7 +220,7 @@ describe("session lifecycle against the fake agent", () => {
       expect(error).toBeInstanceOf(AuthError);
       expect(error).toBeInstanceOf(AuthRequiredError);
       const message = (error as Error).message;
-      expect(message).toMatch(/vibe auth login/);
+      expect(message).toMatch(/vibe --setup/);
       expect(message).toMatch(/docs\.mistral\.ai\/vibe\/code\/cli\/install-setup/);
       expect(message).toMatch(/never reads/);
       expect(message).not.toContain(decoySecret);

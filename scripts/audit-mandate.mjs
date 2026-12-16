@@ -13,10 +13,12 @@
  *      literals they decode - are permitted only in
  *      opencode-vibe-provider/src/billing.ts, which derives an in-memory
  *      balance and never logs, persists or forwards the raw answers;
- *   2. package.json manifest checks: dependency allowlist (docs/architecture.md
- *      5.1), ESM, engines.node >= 20, a dist/ bin entry, committed lockfile.
+ *   2. manifest checks for the root package and opencode-vibe-provider:
+ *      dependency allowlists (docs/architecture.md 5.1), ESM, the declared
+ *      engines.node floor, the root dist/ bin entry, and committed lockfiles.
  *
  * Exit codes: 0 clean, 1 violations found, 2 internal error.
+ * `--root <dir>` audits another tree (used by fixture tests).
  *
  * Exemptions: a line containing "audit-mandate:allow" is skipped. That marker
  * exists only for decoy fixtures (for example a temp ~/.vibe/.env planted by a
@@ -24,9 +26,9 @@
  * This file itself is excluded so its pattern list cannot match itself.
  */
 
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SELF_PATH = fileURLToPath(import.meta.url);
@@ -100,24 +102,60 @@ const FORBIDDEN_PATTERNS = [
   { id: "network-listen", re: /\.listen\s*\(/, message: "network server listen() call" },
 ];
 
-const DEPENDENCY_ALLOWLIST = {
-  dependencies: new Set([
-    "@agentclientprotocol/sdk",
-    "diff",
-    "zod",
-  ]),
-  devDependencies: new Set([
-    "@types/node",
-    "@typescript-eslint/eslint-plugin",
-    "@typescript-eslint/parser",
-    "eslint",
-    "typescript",
-    "vitest",
-  ]),
+/**
+ * Manifest checks. The provider is a separate package with its own lockfile
+ * and dependency surface, so it gets the same checks as the root instead of
+ * being able to add a dependency outside the allowlist.
+ */
+const ROOT_MANIFEST = {
+  path: "package.json",
+  minNodeMajor: 20,
+  bin: "opencode-acp-client",
+  lockfile: "package-lock.json",
+  allowlist: {
+    dependencies: new Set([
+      "@agentclientprotocol/sdk",
+      "diff",
+      "zod",
+    ]),
+    devDependencies: new Set([
+      "@types/node",
+      "@typescript-eslint/eslint-plugin",
+      "@typescript-eslint/parser",
+      "eslint",
+      "typescript",
+      "vitest",
+    ]),
+  },
 };
 
-function toDisplayPath(absolutePath) {
-  return relative(PROJECT_ROOT, absolutePath).split(sep).join("/");
+const PROVIDER_MANIFEST = {
+  path: "opencode-vibe-provider/package.json",
+  minNodeMajor: 22,
+  bin: null,
+  lockfile: "opencode-vibe-provider/package-lock.json",
+  allowlist: {
+    dependencies: new Set([
+      // Intentional local facade dependency (file:..): the provider is a
+      // source-checkout consumer of this repository's root package.
+      "opencode-acp-client",
+      // Required OpenCode v2 host packages.
+      "@opencode/client",
+      "@opencode/plugin",
+    ]),
+    devDependencies: new Set([
+      "@ai-sdk/provider",
+      "@types/node",
+      "typescript",
+      "vitest",
+    ]),
+  },
+};
+
+const MANIFESTS = [ROOT_MANIFEST, PROVIDER_MANIFEST];
+
+function toDisplayPath(absolutePath, root = PROJECT_ROOT) {
+  return relative(root, absolutePath).split(sep).join("/");
 }
 
 function collectFiles(absoluteDir, output) {
@@ -141,10 +179,10 @@ function collectFiles(absoluteDir, output) {
   }
 }
 
-function scanSources() {
+function scanSources(root) {
   const files = [];
   for (const dir of SCAN_DIRS) {
-    collectFiles(join(PROJECT_ROOT, dir), files);
+    collectFiles(join(root, dir), files);
   }
   files.sort();
 
@@ -158,6 +196,7 @@ function scanSources() {
       continue;
     }
     scannedBytes += text.length;
+    const displayPath = toDisplayPath(file, root);
     const lines = text.split(/\r?\n/);
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index];
@@ -167,13 +206,13 @@ function scanSources() {
           (pattern.id === "network-module" ||
             pattern.id === "network-listen" ||
             pattern.id === "network-import") &&
-          BRIDGE_FILES.has(toDisplayPath(file))
+          BRIDGE_FILES.has(displayPath)
         ) {
           continue;
         }
         if (!pattern.re.test(line)) continue;
         hits.push({
-          file: toDisplayPath(file),
+          file: displayPath,
           line: index + 1,
           id: pattern.id,
           message: pattern.message,
@@ -182,10 +221,10 @@ function scanSources() {
       }
       if (
         BILLING_LITERAL_RE.test(line) &&
-        !BILLING_ALLOWED_RE.test(toDisplayPath(file))
+        !BILLING_ALLOWED_RE.test(displayPath)
       ) {
         hits.push({
-          file: toDisplayPath(file),
+          file: displayPath,
           line: index + 1,
           id: "billing-read-outside-allowlist",
           message:
@@ -198,52 +237,70 @@ function scanSources() {
   return { files, hits, scannedBytes };
 }
 
-function readManifest() {
-  const manifestPath = join(PROJECT_ROOT, "package.json");
+function readManifest(root, config) {
+  const manifestPath = join(root, config.path);
   if (!existsSync(manifestPath)) {
-    throw new Error("package.json not found");
+    throw new Error(`${config.path} not found`);
   }
   return JSON.parse(readFileSync(manifestPath, "utf8"));
 }
 
-function checkManifest(manifest) {
+function checkManifest(manifest, config, root) {
   const failures = [];
+  const label = config.path;
 
   if (manifest.type !== "module") {
-    failures.push('package.json: "type" must be "module" (ESM runtime is locked)');
+    failures.push(`${label}: "type" must be "module" (ESM runtime is locked)`);
   }
 
   const nodeRange = typeof manifest.engines?.node === "string" ? manifest.engines.node : "";
   const nodeMajor = /^>=\s*(\d+)/.exec(nodeRange);
-  if (nodeMajor === null || Number(nodeMajor[1]) < 20) {
-    failures.push(`package.json: engines.node must require >=20 (found "${nodeRange}")`);
+  if (nodeMajor === null || Number(nodeMajor[1]) < config.minNodeMajor) {
+    failures.push(
+      `${label}: engines.node must require >=${config.minNodeMajor} (found "${nodeRange}")`,
+    );
   }
 
-  const binTarget = manifest.bin?.["opencode-acp-client"];
-  if (typeof binTarget !== "string" || !binTarget.startsWith("dist/")) {
-    failures.push("package.json: bin.opencode-acp-client must point into dist/");
+  if (config.bin !== null) {
+    const binTarget = manifest.bin?.[config.bin];
+    if (typeof binTarget !== "string" || !binTarget.startsWith("dist/")) {
+      failures.push(`${label}: bin.${config.bin} must point into dist/`);
+    }
   }
 
-  for (const field of Object.keys(DEPENDENCY_ALLOWLIST)) {
-    const allowed = DEPENDENCY_ALLOWLIST[field];
+  for (const field of Object.keys(config.allowlist)) {
+    const allowed = config.allowlist[field];
     const declared = manifest[field] ?? {};
     for (const name of Object.keys(declared)) {
       if (!allowed.has(name)) {
-        failures.push(`package.json: ${field}.${name} is not on the T07 dependency allowlist`);
+        failures.push(`${label}: ${field}.${name} is not on the dependency allowlist`);
       }
     }
   }
 
-  if (!existsSync(join(PROJECT_ROOT, "package-lock.json"))) {
-    failures.push("package-lock.json is missing; exact pins must be committed");
+  if (!existsSync(join(root, config.lockfile))) {
+    failures.push(`${config.lockfile} is missing; exact pins must be committed`);
   }
 
   return failures;
 }
 
-function main() {
-  const { files, hits, scannedBytes } = scanSources();
-  const manifestFailures = checkManifest(readManifest());
+function rootFromArgv(argv) {
+  const index = argv.indexOf("--root");
+  if (index === -1) return PROJECT_ROOT;
+  const value = argv[index + 1];
+  if (value === undefined || value.length === 0 || value.startsWith("--")) {
+    throw new Error("--root requires a directory path");
+  }
+  return resolve(value);
+}
+
+function main(root = PROJECT_ROOT) {
+  const { files, hits, scannedBytes } = scanSources(root);
+  const manifestFailures = [];
+  for (const config of MANIFESTS) {
+    manifestFailures.push(...checkManifest(readManifest(root, config), config, root));
+  }
 
   if (hits.length > 0) {
     for (const hit of hits) {
@@ -267,15 +324,21 @@ function main() {
 
   process.stdout.write(
     `mandate audit clean: ${files.length} file(s), ${scannedBytes} bytes scanned; ` +
-      "dependency allowlist, ESM, engines.node >= 20 and package-lock.json verified\n",
+      "dependency allowlists, ESM, engines.node, bin and package-lock.json verified\n",
   );
 }
 
-try {
-  main();
-} catch (error) {
-  process.stderr.write(
-    `mandate audit internal error: ${error instanceof Error ? error.message : String(error)}\n`,
-  );
-  process.exitCode = 2;
+const invokedDirectly =
+  process.argv[1] !== undefined &&
+  import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+
+if (invokedDirectly) {
+  try {
+    main(rootFromArgv(process.argv.slice(2)));
+  } catch (error) {
+    process.stderr.write(
+      `mandate audit internal error: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    process.exitCode = 2;
+  }
 }

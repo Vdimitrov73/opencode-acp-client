@@ -59,7 +59,7 @@ export const MAX_MODEL_ALIAS_CHARS = 200;
 
 /** Shown on every auth failure; the fix lives in the official CLI, not here. */
 export const AUTH_SETUP_HINT =
-  "Run 'vibe auth login' and see docs.mistral.ai/vibe/code/cli/install-setup " +
+  "Run 'vibe --setup' and see docs.mistral.ai/vibe/code/cli/install-setup " +
   "for the official Vibe CLI setup. This client never reads, copies or stores " +
   "Vibe credentials.";
 
