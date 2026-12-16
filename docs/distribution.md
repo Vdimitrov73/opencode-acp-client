@@ -26,9 +26,10 @@ here.
 | Shared facade | `src/vibe/` | Imported as `opencode-acp-client/vibe` by the provider | Root package; consumed from the checkout through `file:..` |
 | OpenCode provider | `opencode-vibe-provider/` | OpenCode v2, registered by absolute checkout path | Private package; paired with the root checkout, not independently installable from its tarball |
 
-The provider's `npm ci --install-links=true` step copies the built root facade
-into `opencode-vibe-provider/node_modules/opencode-acp-client`. The copy, not
-a symlink, is the supported cross-platform result and includes the root
+The provider's `npm ci` copies the built root facade into
+`opencode-vibe-provider/node_modules/opencode-acp-client` because the
+committed `opencode-vibe-provider/.npmrc` sets `install-links=true`. The copy,
+not a symlink, is the supported cross-platform result and includes the root
 `dist/` directory.
 
 ## Package identity and registry checks
@@ -65,7 +66,7 @@ Tested in disposable copies before and after adding `"private": true`:
 | `npm install -g .` (temporary prefix) | exit 0, global bin works | exit 0, global bin works |
 | installed bin `--check --vibe-acp <fake-agent>` | `result: ok` | `result: ok` |
 | `npm pack` and install of the root tarball | not changed | exit 0, installed CLI `result: ok` |
-| provider `npm ci --install-links=true` with root build | not changed | exit 0, copy with `dist/`, facade imports |
+| provider `npm ci` with root build | not changed | exit 0, copy with `dist/`, facade imports |
 
 No actual `npm publish` was run. npm 9.2.0 `npm publish --dry-run` still
 rendered a tarball even for a private package; real publication is the
@@ -144,7 +145,7 @@ the root tarball and runs `--check` against the fake agent, checks tarball
 contents (`LICENSE` and `NOTICE`), and verifies the provider tarball only in the
 supported paired layout with its original `file:..` dependency and
 `"private": true` intact. The paired step uses the committed provider lockfile
-and `npm ci --install-links=true`.
+and `.npmrc` and runs a plain `npm ci`.
 
 The raw provider tarball is not independently installable. It is not offered
 for `npm install` and the smoke test does not rewrite its dependency to claim

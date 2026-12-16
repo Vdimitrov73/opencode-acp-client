@@ -89,7 +89,7 @@ verify:
     # + real-server loading when an opencode binary is available).
     - cd opencode-vibe-provider
     - 'echo "=== timing: provider npm ci start @ $(date -u +%FT%TZ) ==="'
-    - npm ci --install-links=true --cache .npm --prefer-offline
+    - npm ci --cache .npm --prefer-offline
     - 'echo "=== timing: provider npm ci end @ $(date -u +%FT%TZ) ==="'
     - 'echo "=== timing: provider build/typecheck start @ $(date -u +%FT%TZ) ==="'
     - npm run build
@@ -174,7 +174,7 @@ verify-windows:
     # typecheck, unit tests.
     - cd opencode-vibe-provider
     - 'Write-Host "=== timing: provider npm ci start $(Get-Date -Format o) ==="'
-    - npm ci --install-links=true --cache .npm --prefer-offline
+    - npm ci --cache .npm --prefer-offline
     - 'Write-Host "=== timing: provider npm ci end $(Get-Date -Format o) ==="'
     - 'Write-Host "=== timing: provider build/typecheck start $(Get-Date -Format o) ==="'
     - npm run build

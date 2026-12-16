@@ -86,10 +86,10 @@ node dist/cli/main.js --check
 ```
 
 `npm run setup` runs `npm ci` and `npm run build` at the root, then the same
-install and build in `opencode-vibe-provider/`, using
-`npm ci --install-links=true` so the provider gets a copy of the built facade
-instead of a symlink. The two-package layout is intentional; there are no npm
-workspaces.
+install and build in `opencode-vibe-provider/`. The committed
+`opencode-vibe-provider/.npmrc` sets `install-links=true`, so a plain
+`npm ci` copies the built facade instead of linking to the checkout. The
+two-package layout is intentional; there are no npm workspaces.
 
 The individual commands are:
 
@@ -219,16 +219,17 @@ best-effort, see Limitations). Installing it is a user action:
 ```sh
 npm ci && npm run build                              # root facade
 cd opencode-vibe-provider
-npm ci --install-links=true && npm run build         # provider plugin
+npm ci && npm run build                              # provider plugin
 ```
 
-`--install-links=true` makes npm copy the `file:..` facade into the provider's
-`node_modules` instead of linking to the checkout. npm 9 defaults to a copy;
-npm 10 and 11 default to a symlink. Use the explicit flag for the same result
-on every npm version. The copy includes the built `dist/` directory, so build
-the root first, and re-run the provider install after every root rebuild. On
+The committed `opencode-vibe-provider/.npmrc` sets `install-links=true`, so
+npm copies the `file:..` facade into the provider's `node_modules` instead of
+linking to the checkout on every npm version (npm 10 and 11 otherwise default
+to a symlink). The copy includes the built `dist/` directory, so build the
+root first, and re-run the provider install after every root rebuild. On
 Windows and WSL the copy (or an absolute junction) is required because a Linux
-symlink created from WSL is not resolvable by Windows Node/Bun.
+symlink created from WSL is not resolvable by Windows Node/Bun; see
+[docs/troubleshooting.md](docs/troubleshooting.md), "Windows notes".
 
 Then back up `~/.config/opencode/opencode.json`, add one `plugins` entry
 pointing at the absolute path of `opencode-vibe-provider/` (full snippet in

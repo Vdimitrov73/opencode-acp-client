@@ -37,17 +37,17 @@ that floor).
 ```sh
 npm ci && npm run build                              # root facade + CLI
 cd opencode-vibe-provider
-npm ci --install-links=true && npm run build         # provider plugin
+npm ci && npm run build                              # provider plugin
 npm test                                             # headless verification
 ```
 
-`--install-links=true` makes npm copy the `file:..` facade into the provider's
-`node_modules` instead of linking to the checkout. npm 9 defaults to a copy;
-npm 10 and 11 default to a symlink. Use the explicit flag for the same result
-on every npm version. The copy includes the built `dist/` directory, so build
-the root first, and re-run the provider install after every root rebuild. On
-Windows and WSL the copy (or an absolute junction) is required because a
-Linux symlink created from WSL is not resolvable by Windows Node/Bun.
+The committed `opencode-vibe-provider/.npmrc` sets `install-links=true`, so
+npm copies the `file:..` facade into the provider's `node_modules` instead of
+linking to the checkout on every npm version (npm 10 and 11 otherwise default
+to a symlink). The copy includes the built `dist/` directory, so build the root
+first, and re-run the provider install after every root rebuild. On Windows and
+WSL the copy (or an absolute junction) is required because a Linux symlink
+created from WSL is not resolvable by Windows Node/Bun.
 
 Then back up `~/.config/opencode/opencode.json`, add a
 `plugins` entry next to any existing entries, and restart OpenCode:
@@ -326,7 +326,7 @@ core and the provider plugin are in [../SECURITY.md](../SECURITY.md).
 
 ```sh
 cd opencode-vibe-provider
-npm ci --install-links=true
+npm ci
 npm run build
 npm run typecheck
 npm test   # unit, fake-agent provider integration, real-server loading

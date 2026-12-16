@@ -87,7 +87,7 @@ jobs:
 
       - name: Install provider dependencies
         working-directory: opencode-vibe-provider
-        run: npm ci --install-links=true
+        run: npm ci
 
       - name: Build provider (includes host-tools bridge script)
         working-directory: opencode-vibe-provider
@@ -162,7 +162,7 @@ jobs:
 
       - name: Install provider dependencies
         working-directory: opencode-vibe-provider
-        run: npm ci --install-links=true
+        run: npm ci
 
       - name: Build provider (includes host-tools bridge script)
         working-directory: opencode-vibe-provider

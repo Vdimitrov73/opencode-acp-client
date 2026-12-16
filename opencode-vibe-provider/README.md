@@ -31,14 +31,14 @@ npm ci && npm run build
 
 # 2. Provider package
 cd opencode-vibe-provider
-npm ci --install-links=true && npm run build && npm test
+npm ci && npm run build && npm test
 ```
 
-`--install-links=true` makes npm copy the `file:..` facade into the provider's
-`node_modules` instead of linking to the checkout. npm 9 defaults to a copy;
-npm 10 and 11 default to a symlink. Use the explicit flag for the same result
-on every npm version. The copy includes the built `dist/` directory, so build
-the root first, and re-run the provider install after every root rebuild.
+The committed `.npmrc` in this package sets `install-links=true`, so npm copies
+the `file:..` facade into the provider's `node_modules` instead of linking to
+the checkout on every npm version (npm 10 and 11 otherwise default to a
+symlink). The copy includes the built `dist/` directory, so build the root
+first, and re-run the provider install after every root rebuild.
 
 Then register it in your OpenCode config (`~/.config/opencode/opencode.json`;
 back up the file first and keep any existing `plugins` entries):
@@ -58,12 +58,13 @@ Restart OpenCode. `vibe-agent/<alias>` models appear in the model picker.
 If the harness is missing or too old, the plugin publishes a placeholder
 model that streams the install/upgrade command instead of failing to load.
 
-> **Windows + WSL caveat:** npm 10 and 11 default to a symlink for `file:..`
-> dependencies. A symlink created from WSL is a Linux LX_SYMLINK that Windows
-> Node/Bun cannot follow, so the plugin fails to load. Install with
-> `npm ci --install-links=true` to create a real package copy, or replace an
-> existing symlink with an absolute junction. Details:
-> [`docs/troubleshooting.md`](../docs/troubleshooting.md), "Windows notes".
+> **Windows + WSL caveat:** the committed `.npmrc` makes a plain `npm ci`
+> create a real package copy, but a tree installed before that (or with
+> `install-links` disabled) may still hold a symlink, which Windows Node/Bun
+> cannot follow, so the plugin fails to load. Re-run `npm ci` to replace it
+> with a copy, or replace an existing symlink with an absolute junction.
+> Details: [`docs/troubleshooting.md`](../docs/troubleshooting.md), "Windows
+> notes".
 
 ## Options (summary)
 

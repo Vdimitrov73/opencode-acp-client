@@ -126,16 +126,17 @@ Provider package (own `package.json`, own lockfile, Node >= 22.19.0):
 
 ```sh
 cd opencode-vibe-provider
-npm ci --install-links=true
+npm ci
 npm run build
 npm run typecheck
 npm test                 # unit, fake-agent integration and loading suites
 ```
 
-It resolves the root through `file:..`. `--install-links=true` copies the
-built root facade into the provider's `node_modules`; npm 9 defaults to a copy,
-npm 10 and 11 default to a symlink. Windows warning: a symlink created from
-WSL is a Linux LX_SYMLINK that Windows cannot follow (plugin load fails with
+It resolves the root through `file:..`. The committed `.npmrc` sets
+`install-links=true`, so `npm ci` copies the built root facade into the
+provider's `node_modules`; npm 10 and 11 otherwise default to a symlink.
+Windows warning: a symlink created from WSL is a Linux LX_SYMLINK that Windows
+cannot follow (plugin load fails with
 `Cannot find package 'opencode-acp-client'`); use the copy or replace it with
 an absolute junction - see `docs/troubleshooting.md`. Re-run the provider
 install after every root rebuild so the copy includes the fresh `dist/`.
