@@ -215,15 +215,19 @@ from stdin.
   `failed to load plugin` / `Cannot find package 'opencode-acp-client'` and
   provider `vibe-agent` never appears (a catalogue cache under
   `.config/opencode` does not prove the Windows loader worked; it may have
-  been written from the WSL side). Use `npm ci --install-links=true` in the
-  provider directory to create a real package copy, or replace the link with
-  an absolute junction, which WSL also follows:
+  been written from the WSL side). The committed
+  `opencode-vibe-provider/.npmrc` sets `install-links=true`, so `npm ci` in
+  the provider directory creates a real package copy; a tree installed before
+  that, or with `install-links` disabled, can still hold a symlink. Re-run
+  `npm ci`, or replace the link with an absolute junction, which WSL also
+  follows:
   `mklink /J <plugin>\node_modules\opencode-acp-client C:\path\to\opencode-acp-client`
   (adjust the target to the repo path). The copy contains the built facade,
   so build the root first and re-run the provider install after every root
-  rebuild. Do not use `--install-links=false`: it forces the symlink. Delete
-  an old `node_modules/opencode-acp-client` link before reinstalling. Restart
-  the OpenCode desktop app/serve afterwards.
+  rebuild. Do not set `install-links=false` (in `.npmrc` or on the command
+  line): it forces the symlink. Delete an old
+  `node_modules/opencode-acp-client` link before reinstalling. Restart the
+  OpenCode desktop app/serve afterwards.
 - If `--check` output looks garbled, check whether a wrapper is injecting text
   on stdout: the ACP channel must carry NDJSON only, and `--check` prints
   plain text lines.

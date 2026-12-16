@@ -4,11 +4,10 @@ How to build, test and change opencode-acp-client.
 
 ## Setup
 
-Requirements: Node.js >= 20 for the root CLI/facade (verified 20.19.2 and
-22.24.0), Node.js >= 22.19.0 for `opencode-vibe-provider/` (verified 22.24.0),
-and npm (verified 9.2.0, 10.8.2 and 11.21.3). Bun is not required and not
-supported as the runtime. The real Vibe harness is not needed for development
-or tests.
+Requirements: Node.js >= 22.19.0 for the root CLI/facade and
+`opencode-vibe-provider/` (verified 22.24.0), and npm (verified 9.2.0, 10.8.2
+and 11.21.3). Bun is not required and not supported as the runtime. The real
+Vibe harness is not needed for development or tests.
 
 ```sh
 npm run setup     # root + provider: npm ci, build (provider copies the facade)
@@ -20,9 +19,10 @@ npm run audit:mandate
 ```
 
 `npm run setup` runs `npm ci` and `npm run build` at the root, then
-`npm ci --install-links=true` and `npm run build` in `opencode-vibe-provider/`.
-The explicit `--install-links=true` copies the `file:..` facade on every npm
-version (npm 9 defaults to a copy; npm 10 and 11 default to a symlink).
+`npm ci` and `npm run build` in `opencode-vibe-provider/`. The committed
+`opencode-vibe-provider/.npmrc` sets `install-links=true`, so a plain `npm ci`
+copies the `file:..` facade on every npm version (npm 10 and 11 otherwise
+default to a symlink).
 
 `npm install` works too when you intend to update a lockfile.
 
@@ -38,7 +38,7 @@ version (npm 9 defaults to a copy; npm 10 and 11 default to a symlink).
 | `npm test` | `npm run unit && npm run integration` | both, sequentially |
 | `npm run diagnostics` | `node dist/cli/main.js --check` | real harness diagnostic (needs vibe-acp) |
 | `npm run audit:mandate` | `node scripts/audit-mandate.mjs` | source scan + manifest/allowlist/ESM/engines audit for both packages |
-| `npm run setup` | root `npm ci` + build, provider `npm ci --install-links=true` + build | install and build both packages reproducibly |
+| `npm run setup` | root `npm ci` + build, provider `npm ci` + build | install and build both packages reproducibly |
 | `npm run dev` | `npm run build && node dist/cli/main.js --check` | build and run the diagnostic entry |
 | `npm run clean` | `rm -rf dist` | remove build output |
 
@@ -170,8 +170,10 @@ explicitly authorized. Never send a model prompt in tests or automation.
   investigating; a reproducible failure is a real bug.
 - Installing `opencode-vibe-provider/` from WSL with npm 10 or 11 defaults to
   a symlink (`node_modules/opencode-acp-client -> ../..`), a Linux LX_SYMLINK
-  that Windows cannot follow. Use `npm ci --install-links=true` to get a real
-  package copy, or replace it with an absolute junction (see
+  that Windows cannot follow. The committed provider `.npmrc` sets
+  `install-links=true`, so `npm ci` yields a real package copy; a tree
+  installed before that, or with `install-links` disabled, can still hold a
+  symlink - re-run `npm ci` or replace it with an absolute junction (see
   `docs/troubleshooting.md`, "Windows notes"). Re-run the provider install
   after every root rebuild so the copy contains the latest `dist/`.
 - `dist/cli/main.js` keeps the `#!/usr/bin/env node` line from

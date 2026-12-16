@@ -83,8 +83,8 @@ export function createStateStore(
   // flushing trailing `session/update` notifications afterwards (text, usage,
   // tool_call_update). Applying them would reopen a streaming tail that nothing
   // finalizes, so the view model would never return to idle
-  // (docs/review/live-phase3.json step 5). The aborted remainder is dropped
-  // until the next prompt calls `beginTurn()`.
+  // (archived live phase-3 record step 5, tag `archive/process-docs-pre-v0.2.0`).
+  // The aborted remainder is dropped until the next prompt calls `beginTurn()`.
   let turnClosed = false;
   const listeners = new Set<(state: ViewState) => void>();
 

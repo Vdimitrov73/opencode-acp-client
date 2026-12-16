@@ -3,7 +3,8 @@
 Final version (T20), matching the implemented tree. Initial draft: T05.
 Sources consolidated: `docs/research/vibe-harness.md` (T01),
 `docs/research/acp-protocol.md` (T02),
-`docs/research/community-implementations.md` (T03),
+cross-source gotchas (T03; archived at tag
+`archive/process-docs-pre-v0.2.0`),
 `docs/research/tui-stack.md` (T04), plus the source files cited below.
 
 > **Removal note (2026-12-12):** the standalone Ink TUI (former component 9,
@@ -12,9 +13,9 @@ Sources consolidated: `docs/research/vibe-harness.md` (T01),
 > panel), and the facade activity layer (`src/vibe/activity.ts`,
 > `onActivity`) were removed. What remains: the shared ACP core and facade
 > (`src/vibe/index.ts`), the headless diagnostic CLI (`--check`), and the
-> `opencode-vibe-provider` plugin. Historical material is archived in
-> `docs/archive/removed-tui-and-delegate.md` and `docs/qa/`; current provider
-> details live in `docs/vibe-provider.md`.
+> `opencode-vibe-provider` plugin. Historical material is archived at tag
+> `archive/process-docs-pre-v0.2.0` (file `removed-tui-and-delegate.md`) and in
+> `docs/qa/`; current provider details live in `docs/vibe-provider.md`.
 
 ## 1. What this program is
 
@@ -62,11 +63,12 @@ The ACP core is consumed through one headless facade, `src/vibe/index.ts`
 | Consumer | Entry point | Uses the facade for |
 |---|---|---|
 | A. Standalone diagnostic CLI | `src/cli/main.ts` (`--check`) | process discovery/spawn and the `initialize` handshake only |
-| C. OpenCode provider plugin | `opencode-vibe-provider/src/index.ts`, provider `vibe-agent` | throwaway discovery session (model/thinking choices, 6 h catalogue cache, `_meta.thinking_levels`, models.dev output limits), then persistent subprocess plus ACP session per OpenCode session with incremental delivery, `/compact` mirroring of host checkpoints, title hook, idle retirement + `session/load` resume, reasoning/tool/plan streaming, occupancy usage + spend tracking, generation routing across plugin reloads, a permission bridge, `vibe-agent.json` settings with file-only security keys, durable session rows with inflight/replay recovery, allowance gate, elicitation forms, an off-by-default host-tools MCP bridge with parks/wakes/steer, native fork/rewind lineage with foreign catch-up, a prestart spare, and diagnostics RPC/log; see `docs/vibe-provider.md` and `docs/implementation-roadmap.md` |
+| C. OpenCode provider plugin | `opencode-vibe-provider/src/index.ts`, provider `vibe-agent` | throwaway discovery session (model/thinking choices, 6 h catalogue cache, `_meta.thinking_levels`, models.dev output limits), then persistent subprocess plus ACP session per OpenCode session with incremental delivery, `/compact` mirroring of host checkpoints, title hook, idle retirement + `session/load` resume, reasoning/tool/plan streaming, occupancy usage + spend tracking, generation routing across plugin reloads, a permission bridge, `vibe-agent.json` settings with file-only security keys, durable session rows with inflight/replay recovery, allowance gate, elicitation forms, an off-by-default host-tools MCP bridge with parks/wakes/steer, native fork/rewind lineage with foreign catch-up, a prestart spare, and diagnostics RPC/log; see `docs/vibe-provider.md` |
 
 The former `opencode-plugin/` delegate package was removed on 2026-12-12;
-its historical design record is archived in
-`docs/archive/removed-tui-and-delegate.md`, with QA evidence under `docs/qa/`.
+its historical design record is archived at tag
+`archive/process-docs-pre-v0.2.0` (file `removed-tui-and-delegate.md`), with QA
+evidence under `docs/qa/`.
 `opencode-vibe-provider/` is a second separate private package
 (`opencode-vibe-provider`, provider id `vibe-agent`) with the same shape,
 consuming the facade for model discovery and per-call language-model
@@ -90,8 +92,8 @@ plugin unloads. No plugin code registers a signal handler or writes
 ### 2.2 Removed live activity and delegate plugin (archived)
 
 The removed `opencode-plugin/` delegate package, its TUI/activity pipeline and
-their historical design notes are archived in
-[docs/archive/removed-tui-and-delegate.md](archive/removed-tui-and-delegate.md).
+their historical design notes are archived at tag
+`archive/process-docs-pre-v0.2.0` (file `removed-tui-and-delegate.md`).
 Nothing in that archive describes current shipped code.
 
 ## 3. Architecture diagram
@@ -215,8 +217,8 @@ up to (3) through the SDK handler promise; there is no second channel.
 ### 4.1 Interactive startup (removed and archived)
 
 The former interactive TUI composition root was removed on 2026-12-12; its
-historical description is in
-[docs/archive/removed-tui-and-delegate.md](archive/removed-tui-and-delegate.md).
+historical description is at tag `archive/process-docs-pre-v0.2.0` (file
+`removed-tui-and-delegate.md`).
 The diagnostic path in 4.2 and the provider facade in 4.3 are the current
 startup flows.
 
@@ -278,7 +280,7 @@ idempotent and bounded.
 
 | Decision | Locked value | Justification |
 |---|---|---|
-| Runtime | Root CLI/facade Node >= 20; provider Node >= 22.19.0; ESM (`"type":"module"`, tsconfig `NodeNext`) | root verified on Node 20.19.2; the provider's OpenCode host SDK (`@effect/platform-node`/`undici` 8) declares >=22.19.0; all runtime dependencies are ESM |
+| Runtime | Root CLI/facade and provider Node >= 22.19.0 (one floor); ESM (`"type":"module"`, tsconfig `NodeNext`) | both packages verified on Node 22.24.0; the provider's OpenCode host SDK (`@effect/platform-node`/`undici` 8) declares >=22.19.0, which the root now matches; all runtime dependencies are ESM |
 | Distribution | Git source checkout only; both packages private; npm `bin` -> `dist/cli/main.js` plus `bin/opencode-acp-client.js` launcher (exit 3 when build is missing) | unscoped `opencode-acp-client` npm name belongs to an unrelated project; provider uses local `file:..`; see `docs/distribution.md` |
 | ACP SDK | `@agentclientprotocol/sdk@^2.9.1` + root `zod@^4.6.7` (SDK peer allows `^3.25.76 || ^4.0.0`) | published 2026-11-21; `client()` API; connection classes removed in 2.x |
 | Transport | `acp.ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout))` | no `StdioClientTransport` in 2.x; matches the SDK examples |
@@ -549,7 +551,8 @@ Turn-closed gate. `cancel()` finalizes the tail as `cancelled` and closes the
 turn. Real vibe 3.1.2 keeps flushing trailing `session/update` notifications
 after `session/cancel` (text, `usage_update`, `tool_call_update`); applying them
 would reopen a streaming tail that nothing finalizes, so the view model would
-never return to idle (`docs/review/live-phase3.json` step 5). While the turn is
+never return to idle (archived live phase-3 record, `live-phase3.json` step 5,
+tag `archive/process-docs-pre-v0.2.0`). While the turn is
 closed, `applyUpdate` and `applyNotification` drop `session/update` payloads
 without touching state; unknown notification methods are still audited.
 `SessionManager.prompt` calls `beginTurn()` before it sends
@@ -691,8 +694,8 @@ variables (held in memory only for scrubbing).
 ### 7.10 Removed TUI boundary (archived)
 
 The former Ink/plain TUI interfaces and key bindings were removed with
-`src/tui/`; their historical record is in
-[docs/archive/removed-tui-and-delegate.md](archive/removed-tui-and-delegate.md).
+`src/tui/`; their historical record is at tag
+`archive/process-docs-pre-v0.2.0` (file `removed-tui-and-delegate.md`).
 The view-model contract in section 8 remains implemented in `src/state/`.
 
 ### 7.11 CLI entry (component 1)
@@ -917,8 +920,8 @@ reaches a shell. Consumers render the capped plain-text view model as text.
 ### 9.6 Removed live activity surface (archived)
 
 The delegate plugin and Live Activity panel were removed on 2026-12-12; their
-security and retention record is archived in
-[docs/archive/removed-tui-and-delegate.md](archive/removed-tui-and-delegate.md).
+security and retention record is archived at tag
+`archive/process-docs-pre-v0.2.0` (file `removed-tui-and-delegate.md`).
 The current provider security boundary is described by
 [SECURITY.md](../SECURITY.md) and `docs/vibe-provider.md`.
 
@@ -985,8 +988,8 @@ channel (for example `bun build --compile`) that leaves `src/` untouched.
 |---|---|---|
 | Does vibe-acp need a TTY? | No; ACP on piped stdout, logs to files | T01 section 3 |
 | Which protocol version? | 1, always | T01 section 6; `src/acp/client.ts` |
-| Which TUI library on Node 20? | N/A: TUI removed 2026-12-12; historical choice archived | `docs/archive/removed-tui-and-delegate.md`, T04 section 8 |
+| Which TUI library on Node 20? | N/A: TUI removed 2026-12-12; historical choice archived | `removed-tui-and-delegate.md` at tag `archive/process-docs-pre-v0.2.0`, T04 section 8 |
 | Which SDK API? | `client()` + `ndJsonStream` | T02 section 2 |
 | Where do sessions live? | Vibe's own store; load/list, no local DB | T01 section 11 |
-| Why not OpenCode internals? | Historical standalone-client rationale; superseded by the provider plugin | `docs/archive/removed-tui-and-delegate.md`, T03 section 4.2 |
+| Why not OpenCode internals? | Historical standalone-client rationale; superseded by the provider plugin | `removed-tui-and-delegate.md` at tag `archive/process-docs-pre-v0.2.0`, T03 section 4.2 |
 | Is vibe-acp installed here? | Yes, 3.1.2; `--check` passed on 2026-11-23 | `docs/research/vibe-check-output.md` |

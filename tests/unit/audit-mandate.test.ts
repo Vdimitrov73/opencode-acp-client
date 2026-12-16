@@ -34,7 +34,7 @@ function rootManifest(): Record<string, unknown> {
     version: "0.0.0",
     type: "module",
     bin: { "opencode-acp-client": "dist/cli/main.js" },
-    engines: { node: ">=20" },
+    engines: { node: ">=22.19.0" },
     dependencies: {},
     devDependencies: {},
   };

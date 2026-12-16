@@ -894,7 +894,7 @@ describe("process-tree containment (N11)", () => {
         // KNOWN LIMITATION (verified expectation, not a pass): taskkill /T
         // walks the live parent chain, and the reparented grandchild is
         // outside it, so it survives the root's shutdown. Recorded in
-        // docs/research/pvlpm-comparison.md (N11) and roadmap sec. 16; do
+        // the PVLPM comparison research (N11) and roadmap sec. 16; do
         // not flip this without a containment change (e.g. Job Objects).
         expect(grandchildDead).toBe(false);
       } else {

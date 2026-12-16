@@ -87,11 +87,12 @@ routes through this client. They do not constrain the agent's own tools.
 - `src/acp/path-guard.ts` and `src/acp/terminal.ts` apply only to ACP reverse
   requests: `fs/read_text_file`, `fs/write_text_file` and `terminal/*`. In vibe
   3.1.2 local mode the harness does not send those requests for its builtin
-  tools. Live evidence: in `docs/review/live-phase2.json` the model edited
+  tools. Live evidence: in the archived phase-2 live record (tag
+  `archive/process-docs-pre-v0.2.0`, file `live-phase2.json`) the model edited
   `hello.txt` and ran a command while `fsWrites=[]` and `terminalCreates=0`;
   vibe's session log for that turn names `file_system.read_file`,
   `file_system.edit` and `file_system.bash`. On win32 the same run recorded
-  `acpTerminalObserved=false` (`docs/review/live-phase4.json`).
+  `acpTerminalObserved=false` (`live-phase4.json` in the same archive).
 - Therefore the client's path jail does not constrain Vibe's own tool
   execution. The control point for agent-side operations is Vibe's own
   permission system (`session/request_permission`), which the consumer
@@ -107,9 +108,10 @@ routes through this client. They do not constrain the agent's own tools.
   filesystem permissions, Vibe's own configuration and allow/deny settings, and
   running in a container or VM if needed - is the user's responsibility, not
   this client's.
-- Details: `docs/review/real-vibe-compatibility-audit.md` finding F2 and the
-  security observations in section 7; evidence
-  `docs/review/live-phase2.json` and `docs/review/live-phase4.json`.
+- Details: finding F2 in the archived real-vibe compatibility audit plus its
+  section 7 security observations, and the archived live evidence
+  `live-phase2.json` / `live-phase4.json` (all at tag
+  `archive/process-docs-pre-v0.2.0`).
 
 ## Credential isolation
 
@@ -244,3 +246,80 @@ Never include API keys, tokens or the contents of `~/.vibe`.
 - Approval decisions and Vibe's own allow/deny configuration remain the
   user's responsibility. The provider does not sandbox the agent, does not
   store credentials and does not bypass approvals.
+
+## B1: advisory reachability in provider production dependencies
+
+Origin: the independent audit, B1 (lines 34-39), archived at tag
+`archive/process-docs-pre-v0.2.0`.
+Full trace: `docs/plan/20261216-v020-source-release/research/b1-reachability.md`
+(plan 20261216-v020-source-release, task T03).
+
+`npm audit --omit=dev` in `opencode-vibe-provider/` reports **16
+vulnerabilities: 15 moderate, 1 high (tar)**, all hanging off
+`@opencode/plugin` (lock-resolved **2.5.1**, satisfies `^2.0.0`) ->
+`@opencode/util` -> {`@npmcli/arborist`, `@npmcli/config`, `glob`,
+`minimatch`, `pacote`} -> {`@npmcli/map-workspaces`,
+`@npmcli/metavuln-calculator`, `npm-packlist`, `ignore-walk`, `sigstore` ->
+`@sigstore/tuf` -> `tuf-js` -> `@tufjs/models`, `tar` (via pacote)}. The
+high one is `tar <=8.0.1` (lock-resolved 7.5.24); `glob` and `minimatch`
+have no fix available. The root package reports 0 vulnerabilities.
+
+### Verdict (three-state: confirmed unreachable / unproven / reachable)
+
+**Confirmed unreachable.** No reachable path exists from
+`opencode-vibe-provider/src` into any of the 16 flagged packages. The
+vulnerable modules are installed under `node_modules/` but are never
+imported by any module the provider executes, so their vulnerable functions
+cannot run with provider-driven input. Evidence (file:line):
+
+- Every bare import specifier in `opencode-vibe-provider/src/**` is one of
+  `@opencode/plugin` (`src/index.ts:26`, `src/publish.ts:8`),
+  `@opencode/client` / `@opencode/client/service`
+  (`src/form-service.ts:21-22`), `opencode-acp-client/vibe`, and
+  type-only `@ai-sdk/provider` (elided by tsc; zero runtime references in
+  `dist/`). A scan for `@npmcli/*`, `tar`, `glob`, `minimatch`,
+  `@opencode/util` over `src/**` returns no matches.
+- `@opencode/plugin@2.5.1` root `.` export -> `dist/promise/index.js`,
+  whose transitive closure is `{dist/promise/index.js,
+  dist/promise/plugin.js}` with `plugin.js:1-3` an identity `define()`;
+  bare imports only `@opencode/schema/*`. The only files referencing
+  `@opencode/util` are `dist/host.js:5` and `dist/source.js:4`, exposed
+  via the `./host` subpath, which the provider never imports.
+- `@opencode/client@2.5.1`, `@opencode/protocol@2.5.1` and
+  `@opencode/schema@2.5.1` dist contain no reference to `@opencode/util`,
+  `@npmcli/*`, `tar`, `glob`, `minimatch` or `pacote`.
+- Built `dist/index.js` transitive closure (28 files) has bare specifiers
+  exactly `{"@opencode/client", "@opencode/client/service",
+  "@opencode/plugin", "opencode-acp-client/vibe"}`; `src/bridge.mjs:34-36`
+  imports only `node:fs`, `node:net`, `node:process`; no `createRequire`
+  anywhere in src/dist.
+
+### Commands and versions used
+
+Re-run 2026-12-16 in the release clone (Linux): `node --version` ->
+**v22.24.0**, `npm --version` -> **9.2.0**;
+`cd opencode-vibe-provider && npm audit --omit=dev` -> exit 1,
+`metadata.vulnerabilities` = `{info:0, low:0, moderate:15, high:1,
+critical:0, total:16}`; `--json` advisory list inspected;
+`package-lock.json` read-only for resolved versions
+(`@opencode/plugin` 2.5.1, `tar` 7.5.24). The original T03 trace ran on
+Node v20.19.2 / npm 9.2.0 and resolved the same lockfile and counts.
+
+### No dependency change; audit re-run policy
+
+No dependency, lockfile or source change was made for B1, and
+`npm audit fix` / `npm audit fix --force` was **not** run and must not
+be. `npm audit --omit=dev` in `opencode-vibe-provider/` must be re-run
+whenever `@opencode/plugin` updates (the `^2.0.0` caret range pulls new
+copies) and the verdict re-evaluated.
+
+### Boundary of this verdict
+
+The verdict covers `opencode-vibe-provider` production code only
+(`src/**`, built `dist/**`, `package.json`, `package-lock.json`) plus the
+root facade package. The OpenCode host process may load
+`@opencode/plugin/host` -> `@opencode/util` from its own `node_modules`
+when running host-side plugin plumbing; that host-side copy is outside
+the provider package and was **not** audited here. If the threat model is
+widened to the whole OpenCode process, this must be re-audited against
+the host's lockfile. This section narrows no existing guarantee above.

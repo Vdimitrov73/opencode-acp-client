@@ -12,7 +12,7 @@
  *      fake agent;
  *   3. the packed provider tarball installs with its original file:.. dependency
  *      inside the paired root layout (provider beside the unpacked root
- *      package) using the checkout lockfile and npm ci --install-links=true,
+ *      package) using the checkout lockfile and a plain npm ci,
  *      resolves the built facade as a package copy, and imports.
  *
  * An earlier version rewrote the provider's file:.. dependency to a staged
@@ -207,13 +207,15 @@ async function main() {
     }
     console.log("  ok: paired provider manifest stays private with file:.. dependency");
 
-    // Use the committed checkout lockfile so the paired layout exercises the
-    // documented reproducible install command, not a fresh resolution.
+    // Use the committed checkout lockfile and .npmrc so the paired layout
+    // exercises the documented reproducible install command, not a fresh
+    // resolution. npm never packs .npmrc, so copy it beside the lockfile.
     copyFileSync(
       join(PROVIDER_DIR, "package-lock.json"),
       join(pairedProvider, "package-lock.json"),
     );
-    await run("npm", ["ci", "--install-links=true"], { cwd: pairedProvider });
+    copyFileSync(join(PROVIDER_DIR, ".npmrc"), join(pairedProvider, ".npmrc"));
+    await run("npm", ["ci"], { cwd: pairedProvider });
     const pairedFacade = join(
       pairedProvider,
       "node_modules",

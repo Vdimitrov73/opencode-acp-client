@@ -5,7 +5,8 @@ Date: 2026-12-12. Independent audit of the working tree at
 modified by this audit; no live model calls were made by automation
 (the D4 live evidence is the previously recorded isolated-instance run,
 re-verified here against the code and the recorded runtime artifacts).
-Roadmap: `docs/implementation-roadmap.md`.
+Roadmap: `implementation-roadmap.md`, archived at tag
+`archive/process-docs-pre-v0.2.0`.
 
 ## 1. Executive summary and project health
 
@@ -443,7 +444,8 @@ deferred. No unresolved release-blocking issue remains.
   dispose-releases hold). No product-code change was needed: existing
   abandonment paths (`failPark` on dispose/close) proved correct.
 - **Docs:** `docs/qa/final-qa-report.md` (this addendum),
-  `docs/implementation-roadmap.md` (remediation note, section 9).
+  `implementation-roadmap.md` (remediation note, section 9), archived at tag
+  `archive/process-docs-pre-v0.2.0`.
 
 ## Final independent regression audit (2026-12-12, post-remediation)
 
@@ -937,7 +939,8 @@ unverified until observed by the user.
 
 ## Phase C verification - N4/N6/N7/N9/N10 (2026-12-13, resolved/deferred items noted)
 
-Recorded from `docs/research/pvlpm-comparison.md` Phase C. Each item
+Recorded from the PVLPM comparison research Phase C (archived at tag
+`archive/process-docs-pre-v0.2.0`). Each item
 was reproduced or investigated before correction; results below are
 the executed evidence (no live model prompts used).
 

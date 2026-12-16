@@ -12,7 +12,7 @@ Sources:
   `vibe/<file>:<line>` (repo github.com/mistralai/mistral-vibe @ 3.1.4,
   Python SDK `agent-client-protocol==0.11.0`)
 - `docs/research/acp-protocol.md` (T02) - spec v1 + TS SDK, cited as `T02 sec. N`
-- `docs/research/community-implementations.md` (T03) - cross-source gotchas
+- cross-source gotchas (T03): archived at tag `archive/process-docs-pre-v0.2.0`
 - `docs/research/vibe-check-output.md` (T19) - real `--check` transcript
 
 SDK column = export from `@agentclientprotocol/sdk@2.9.1` (root export is the v1

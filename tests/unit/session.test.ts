@@ -755,7 +755,7 @@ describe("SessionManager cancel", () => {
   });
 
   it("settles idle when the agent flushes a trailing update after cancel", async () => {
-    // Reproduces docs/review/live-phase3.json step 5: vibe keeps sending
+    // Reproduces the archived live phase-3 record step 5: vibe keeps sending
     // session/update after session/cancel. Those updates must not reopen a tail
     // that nothing finalizes.
     let releasePrompt: () => void = () => undefined;

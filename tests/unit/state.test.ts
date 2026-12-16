@@ -738,7 +738,7 @@ describe("turn completion and cancellation", () => {
     const before = store.getState();
     expect(before.conversation.tail).toBeNull();
 
-    // Live defect (docs/review/live-phase3.json step 5): vibe keeps flushing
+    // Live defect (archived live phase-3 record step 5): vibe keeps flushing
     // trailing session/update notifications after session/cancel. Each of these
     // used to reopen a tail that nothing ever finalized, so the view model never
     // returned to idle.

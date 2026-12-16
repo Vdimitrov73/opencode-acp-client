@@ -4,6 +4,49 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-16
+
+The source release that makes versions verifiable: both packages and both
+lockfiles move to 0.2.0 together and CI now proves they agree.
+
+### Added
+
+- Release version gate (C4): `scripts/check-release-versions.mjs`, run as
+  `npm run check:versions` and in both CI verify jobs right after the root
+  install. It compares the root and provider `package.json` versions, the root
+  lockfile root entry, the provider lockfile root entry, and the provider
+  lockfile's record of the local `file:..` facade; a release tag
+  (`CI_COMMIT_TAG` or argv, `^v\d+\.\d+\.\d+$`) must also equal
+  `v<version>`. Any disagreement prints the five recorded values and exits 1.
+
+### Changed
+
+- One Node.js floor for both packages (C3): `engines.node` is `>=22.19.0`,
+  verified with 22.24.0 / npm 10.8.2, so a single runtime satisfies the root
+  CLI and the provider's OpenCode host SDK. Each CI job now provisions one
+  Node 22.24.0 runtime; the Linux Node 22 download block, the `.node22` cache
+  and the second `actions/setup-node` step are gone.
+- `opencode-vibe-provider/.npmrc` commits `install-links=true`, so a plain
+  `npm ci` installs the `file:..` facade as a package copy instead of a
+  symlink, and every `--install-links=true` command-line occurrence is gone
+  from the setup script, the CI files and the docs (C2). A tree installed
+  before this change, or with links enabled, can still hold a symlink that
+  Windows cannot follow; see `docs/troubleshooting.md`.
+
+### Docs
+
+- `SECURITY.md` records the B1 advisory reachability verdict: the 16
+  `npm audit --omit=dev` findings in the provider are confirmed unreachable,
+  because no module the provider executes imports any of the flagged
+  packages. No dependency, lockfile or source change was made for it (B1).
+- README restructured around the `vibe-agent` provider as the primary
+  product, with the standalone binary as the `--check` diagnostic: unified
+  requirements, one `npm run setup` block, one plugin-registration snippet and
+  a platform support table (H, D3).
+- Pre-0.2.0 plan, review, debug and archive records are out of the tree and
+  preserved by the `archive/process-docs-pre-v0.2.0` tag, which retained docs
+  cite as provenance (F).
+
 ## [0.1.1] - 2026-12-12
 
 ### Fixed

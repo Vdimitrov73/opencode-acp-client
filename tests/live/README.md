@@ -10,8 +10,9 @@ node tests/live/live-verify.mjs --phase <1|2|3|4> [--vibe-acp <path>]
 
 - `--vibe-acp` wins over `OPENCODE_ACP_CLIENT_VIBE_ACP`; without either, the
   client's normal discovery runs (PATH, then the known install locations).
-- Evidence is written to `docs/review/live-phase<N>.json` and a PASS/FAIL line
-  is printed per step.
+- Evidence for each phase is the `live-phase<N>.json` record (pre-v0.2.0 runs
+  are archived at tag `archive/process-docs-pre-v0.2.0`); a PASS/FAIL line is
+  printed per step.
 - Exit codes: `0` every asserted step passed, `1` a step failed, `2` usage
   error or an uncaught harness failure.
 
@@ -61,7 +62,7 @@ command it is running?
 2. The runner connects, calls `session/new`, and writes
    `{clientPid, vibePid, stage: "session"}` to the pid file **immediately**, so
    the parent can never read a null pid file (a null file was the phase-4
-   failure recorded in `docs/review/live-phase4.json`).
+   failure recorded in the archived `live-phase4.json`).
 3. The runner sends the phase-3 prompt and watches the store for a tool call
    with `toolKind: "execute"` (or a `terminal/create` record) for up to 90 s -
    the same signal phase 3 uses - then rewrites the file as
@@ -137,7 +138,7 @@ Notes for Windows:
 
 ## Reading the evidence
 
-`docs/review/live-phase<N>.json` contains: the discovery record (probes,
+The `live-phase<N>.json` evidence record contains: the discovery record (probes,
 source), the initialize ledger (protocol version, agent info, capabilities,
 supported features), the wire log (method, ok/error code), raw `session/update`
 variant counts, a store snapshot (segments, diffs, tool calls, commands, usage),
@@ -165,7 +166,7 @@ client):
   step 4 as a pass with `acpTerminalUsed=false` when no `terminal/create` was
   observed; the ACP terminal handlers remain verified by the fake-agent
   integration tests. This is finding `F2` in
-  `docs/review/real-vibe-compatibility-audit.md`.
+  the archived real-vibe compatibility audit.
 - Phase 4 originally waited for a `terminal/create` reverse request before
   writing its pid file. Because of F2 that request never arrives, so the runner
   timed out after 180 s with `terminalPid: null` and the parent's pid-file wait
@@ -178,7 +179,7 @@ client):
 - After `session/cancel`, vibe keeps flushing trailing `session/update`
   notifications (text, `usage_update`, `tool_call_update`). The store closes the
   cancelled turn so those updates cannot reopen a streaming tail
-  (fix for `docs/review/live-phase3.json` step 5, commit d18b70b); the next
+  (fix for the archived phase-3 live record step 5, commit d18b70b); the next
   prompt reopens it through `StateStore.beginTurn()`.
 
 The committed evidence files are the original runs, not reruns:
