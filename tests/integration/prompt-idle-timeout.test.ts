@@ -71,7 +71,7 @@ async function startHarness(
 
   const client = new AcpClient({
     process: handle,
-    clientInfo: { name: "opencode-acp-client-test", version: "0.0.0" },
+    clientInfo: { name: "vibe-acp-client-test", version: "0.0.0" },
     projectRoot: project,
     requestTimeoutMs: options.requestTimeoutMs,
   });

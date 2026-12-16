@@ -46,7 +46,7 @@ try {
       FAKE_AGENT_LOG: join(projectDir, ".fake-requests.jsonl"),
       FAKE_AGENT_LOG_RESET: "1",
     },
-    clientInfo: { name: "opencode-acp-client", version: "0.0.0-client-runner" },
+    clientInfo: { name: "vibe-acp-client", version: "0.0.0-client-runner" },
     config: {
       startupTimeoutMs: 10_000,
       requestTimeoutMs: 10_000,

@@ -7,7 +7,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import type { DiscoveryProbe } from "opencode-acp-client/vibe";
+import type { DiscoveryProbe } from "vibe-acp-client/vibe";
 import {
   BRIDGE_BINARY_ENV,
   resolveBridgeBinary,

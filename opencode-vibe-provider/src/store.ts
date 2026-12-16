@@ -28,7 +28,7 @@ import { join } from "node:path";
 import type { ImageRef } from "./attachments.js";
 import type { Spend } from "./cost.js";
 import type { Counts } from "./usage.js";
-import type { WorkspaceTrust } from "opencode-acp-client/vibe";
+import type { WorkspaceTrust } from "vibe-acp-client/vibe";
 
 export const SESSION_STORE_VERSION = 1;
 export const MAX_SESSION_ROWS = 50;

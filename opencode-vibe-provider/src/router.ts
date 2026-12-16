@@ -18,7 +18,7 @@ import type { SessionRegistry } from "./sessions.js";
 /** Header the model.request hook stamps with the serving generation id. */
 export const GENERATION_HEADER = "x-vibe-agent-generation";
 
-const REGISTRY_KEY = Symbol.for("opencode-acp-client.vibe-generations");
+const REGISTRY_KEY = Symbol.for("vibe-acp-client.vibe-generations");
 
 type GenerationMap = Map<string, SessionRegistry>;
 

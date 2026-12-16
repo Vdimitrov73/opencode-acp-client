@@ -1,14 +1,31 @@
 {
-  "name": "opencode-acp-client",
-  "version": "0.2.0",
-  "private": true,
+  "name": "vibe-acp-client",
+  "version": "0.3.0",
   "description": "Headless diagnostic client and shared ACP facade for the official Mistral Vibe harness (vibe-acp); interactive sessions via the opencode-vibe-provider plugin.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://gitlab.com/vdimitrov_73/vibe-acp-client.git"
+  },
+  "homepage": "https://gitlab.com/vdimitrov_73/vibe-acp-client#readme",
+  "bugs": {
+    "url": "https://gitlab.com/vdimitrov_73/vibe-acp-client/-/issues"
+  },
+  "author": "vdimitrov73",
+  "keywords": [
+    "opencode",
+    "mistral",
+    "vibe",
+    "agent-client-protocol",
+    "acp",
+    "diagnostics",
+    "cli"
+  ],
   "type": "module",
   "exports": {
     "./vibe": "./dist/vibe/index.js"
   },
   "bin": {
-    "opencode-acp-client": "dist/cli/main.js"
+    "vibe-acp-client": "dist/cli/main.js"
   },
   "license": "MIT",
   "files": [
@@ -31,7 +48,7 @@
     "diagnostics": "node dist/cli/main.js --check",
     "audit:mandate": "node scripts/audit-mandate.mjs",
     "check:versions": "node scripts/check-release-versions.mjs",
-    "setup": "npm ci && npm run build && npm --prefix opencode-vibe-provider ci && npm --prefix opencode-vibe-provider run build",
+    "setup": "node scripts/setup-source.mjs",
     "dev": "npm run build && node dist/cli/main.js --check",
     "clean": "rm -rf dist"
   },

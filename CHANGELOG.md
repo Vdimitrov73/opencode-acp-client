@@ -4,6 +4,52 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-16
+
+The first v0.3.0 release under the `vibe-acp-client` package name, with both
+packages public on npm and dual npm/Git installation documentation.
+
+### Changed
+
+- Full project and package rename to `vibe-acp-client` (root package name,
+  CLI bin, config/state directory, environment variables
+  `VIBE_ACP_CLIENT_CONFIG_DIR` and `VIBE_ACP_CLIENT_VIBE_ACP`, facade import
+  `vibe-acp-client/vibe`, and provider router symbol) with no legacy aliases.
+- Root `package.json` is public (`"private"` removed), version `0.3.0`,
+  exposes the single `vibe-acp-client` bin, and carries GitLab repository,
+  homepage and issue URLs. The former bin launcher was removed and replaced
+  by `bin/vibe-acp-client.js`.
+- Provider manifest version stays in lockstep at `0.3.0`; the provider is
+  public (`"private"` removed), depends on `"vibe-acp-client": "^0.3.0"` from
+  the npm registry, and carries matching GitLab publication metadata.
+- Provider `opencode-vibe-provider/.npmrc` was removed and
+  `opencode-vibe-provider/package-lock.json` was regenerated cleanly under
+  Node 24.15.0 and npm 12.0.2 with `vibe-acp-client@0.3.0` resolved from
+  `https://registry.npmjs.org`.
+- Root `package-lock.json` regenerated cleanly with Node 24.15.0 and npm
+  12.0.2; both lockfiles retain the five-record version agreement.
+- CI tarball checks verify the single root bin and reject unexpected bin
+  entries, and smoke tests install each tarball with `--omit=dev
+  --ignore-scripts`: the root CLI runs `--check` against the fake agent and the
+  provider pulls `vibe-acp-client@0.3.0` from npm and imports cleanly.
+
+### Added
+
+- `scripts/setup-source.mjs` (`npm run setup`): cross-platform Node-only setup
+  that runs root and provider installs/builds and overlays a freshly packed
+  local root tarball over the provider's registry `vibe-acp-client` copy.
+- `scripts/check-release-versions.mjs` checks package identities, public
+  state, the provider's caret semver dependency on `vibe-acp-client`, the
+  registry-resolved provider lock facade tarball, and rejects unexpected facade
+  entries in the provider lockfile.
+- `scripts/audit-mandate.mjs` validates root/provider names, public state,
+  single allowed bin, packaged `LICENSE`/`NOTICE`, and the provider facade
+  caret semver dependency.
+- Root and provider READMEs document the recommended npm install alongside the
+  developer Git source checkout, prerequisites, Windows/WSL notes, verify
+  steps and uninstall steps. Provider `files` includes `README.md`, `LICENSE`
+  and `NOTICE`.
+
 ## [0.2.0] - 2026-12-16
 
 The source release that makes versions verifiable: both packages and both
@@ -67,11 +113,11 @@ First public release.
 ### Added
 
 - Shared, headless ACP v1 facade (`src/vibe/`, exported as
-  `opencode-acp-client/vibe`): process discovery/spawn with a bounded
+  `vibe-acp-client/vibe`): process discovery/spawn with a bounded
   shutdown ladder, session lifecycle, permission queue, file-only redacted
   logging, and a pure state reducer. No agent loop, no tool implementations,
   no direct Mistral API calls, no credential access.
-- Diagnostic CLI (`opencode-acp-client --check`): discovers `vibe-acp`,
+- Diagnostic CLI (`vibe-acp-client --check`): discovers `vibe-acp`,
   completes the ACP `initialize` handshake, prints protocol/agent/capability
   info, and shuts down. Never sends a prompt and never authenticates.
 - OpenCode provider plugin (`opencode-vibe-provider/`, provider id

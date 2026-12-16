@@ -1,4 +1,4 @@
-# ACP v1 compatibility matrix: opencode-acp-client <-> vibe-acp
+# ACP v1 compatibility matrix: vibe-acp-client <-> vibe-acp
 
 Final version (T20), matching the implemented client. Initial matrix: T06.
 
@@ -117,7 +117,7 @@ in the log, not in the UI.
 | `plan: {}` | no | reducer renders plan updates if an agent sends them anyway |
 | `session.notices`, `session.compaction`, `subagents` | no | not needed for the current UI |
 | `_meta` auth opt-ins | no | authentication belongs to the official CLI |
-| `clientInfo {name, version, title}` | yes (`name: opencode-acp-client`) | never uses a `JetBrains.` prefix, which would change vibe auth behavior (agent.py:515-519) |
+| `clientInfo {name, version, title}` | yes (`name: vibe-acp-client`) | never uses a `JetBrains.` prefix, which would change vibe auth behavior (agent.py:515-519) |
 
 Rule: a capability is advertised only when every method it implies has a
 registered handler. Omitting a capability is the primary tolerance mechanism.

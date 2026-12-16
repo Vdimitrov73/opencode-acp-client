@@ -23,7 +23,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
-import type { WorkspaceTrust } from "opencode-acp-client/vibe";
+import type { WorkspaceTrust } from "vibe-acp-client/vibe";
 
 const HEADER_PREFIX = "Instructions from: ";
 const MAX_INSTRUCTION_BYTES = 1024 * 1024;

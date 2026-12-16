@@ -9,7 +9,7 @@ const rootFacade = fileURLToPath(
 
 export default defineConfig({
   resolve: {
-    alias: [{ find: "opencode-acp-client/vibe", replacement: rootFacade }],
+    alias: [{ find: "vibe-acp-client/vibe", replacement: rootFacade }],
   },
   test: {
     environment: "node",

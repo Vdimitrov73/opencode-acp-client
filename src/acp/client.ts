@@ -46,7 +46,7 @@ import {
 import { ReverseRequestRegistry } from "./registry.js";
 import { createTerminalHost, type TerminalHost } from "./terminal.js";
 
-export const CLIENT_NAME = "opencode-acp-client";
+export const CLIENT_NAME = "vibe-acp-client";
 export const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 
 export type AcpClientStatus =

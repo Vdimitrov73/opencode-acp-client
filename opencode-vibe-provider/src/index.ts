@@ -2,7 +2,7 @@
  * opencode-vibe-provider: OpenCode v2 provider plugin that registers every
  * model the installed `vibe-acp` advertises (provider id `vibe-agent`) and
  * serves each model call through one ephemeral ACP session via the shared
- * facade (`opencode-acp-client/vibe`). Picking a Vibe model in OpenCode is
+ * facade (`vibe-acp-client/vibe`). Picking a Vibe model in OpenCode is
  * then all the user does: no delegation prompt, no per-model configuration.
  *
  * Registration, in order: reap guard, discovery (throwaway session/new, no
@@ -28,7 +28,7 @@ import {
   installReapOnlyGuard,
   type VibeAgent,
   type VibeCoreOptions,
-} from "opencode-acp-client/vibe";
+} from "vibe-acp-client/vibe";
 import { COMPACTION_FALLBACK, compactSummary } from "./compaction.js";
 import { readPrices, type Price } from "./cost.js";
 import { discoverModels, type Discovery } from "./discovery.js";

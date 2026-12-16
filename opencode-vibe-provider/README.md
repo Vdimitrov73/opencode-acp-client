@@ -3,49 +3,246 @@
 OpenCode v2 provider plugin that registers every model the official Mistral
 Vibe harness (`vibe-acp`) advertises as a native OpenCode model
 (`vibe-agent/<alias>`, thinking levels as `#variants`), backed by ACP v1
-over stdio through the shared `opencode-acp-client` facade. Full behavior,
+over stdio through the shared `vibe-acp-client` facade. Full behavior,
 discovery, limits, and internals: [`docs/vibe-provider.md`](../docs/vibe-provider.md).
 
 ## Requirements
 
-- Node.js >= 22.19.0 (verified with Node 22.24.0). The provider's OpenCode v2
-  host SDK (`@opencode/plugin` -> `@opencode/util` -> `@effect/platform-node`
-  -> `undici` 8) declares this floor; the root facade and CLI declare the same
-  floor in `engines`, so one Node version serves both packages.
+- Node.js >= 22.19.0 (verified with Node 22.24.0) and npm. The provider's
+  OpenCode v2 host SDK (`@opencode/plugin` -> `@opencode/util` ->
+  `@effect/platform-node` -> `undici` 8) declares this floor; the root facade
+  and CLI declare the same floor in `engines`, so one Node version serves both
+  packages.
 - OpenCode **v2** with the V2 plugin API (`@opencode/plugin@^2.0.0`). The V1
-  API and any v3+ runtime are out of scope.
-- The official Vibe CLI, installed and authenticated, providing `vibe-acp`
-  (`uv tool install mistral-vibe`, then `vibe --setup`). This plugin never
-  reads or manages Vibe credentials.
+  API and any v3+ runtime are out of scope. OpenCode 2.5.1 is the version last
+  verified by actual testing; no other V2 release is claimed as tested.
+- The official Vibe CLI, installed and authenticated, providing `vibe-acp`.
+  This plugin never reads or manages Vibe credentials.
+- A project directory you want the agent to work in.
+- Git only for the Git source-checkout install (not for the npm install).
 
-## Install (from a checkout)
-
-This package is distributed only from this Git checkout and is marked
-`private`. Do not install `opencode-vibe-provider` from npm; its packed
-tarball is not independently installable because it depends on
-`opencode-acp-client` through `file:..`.
+Check the prerequisites:
 
 ```sh
-# 1. Root facade (the provider depends on it via file:..)
-npm ci && npm run build
-
-# 2. Provider package
-cd opencode-vibe-provider
-npm ci && npm run build && npm test
+node --version      # must be >= 22.19.0
+npm --version
+opencode --version  # must be OpenCode v2.x
+vibe --version
+vibe-acp --version
+git --version       # source-checkout install only
 ```
 
-The committed `.npmrc` in this package sets `install-links=true`, so npm copies
-the `file:..` facade into the provider's `node_modules` instead of linking to
-the checkout on every npm version (npm 10 and 11 otherwise default to a
-symlink). The copy includes the built `dist/` directory, so build the root
-first, and re-run the provider install after every root rebuild.
+Install the Vibe CLI per the current official guide
+(https://docs.mistral.ai/vibe/code/cli/install-setup):
 
-Then register it in your OpenCode config (`~/.config/opencode/opencode.json`;
-back up the file first and keep any existing `plugins` entries):
+**Windows PowerShell:**
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+uv tool install --python 3.14 mistral-vibe
+```
+
+**Linux, WSL and macOS** (official installer; it installs uv if needed):
+
+```sh
+curl -LsSf https://mistral.ai/vibe/install.sh | bash
+```
+
+Or, with uv already installed:
+
+```sh
+uv tool install --python 3.14 mistral-vibe
+```
+
+Then authenticate and verify:
+
+```sh
+vibe --setup      # browser sign-in or API key
+vibe --version
+vibe-acp --version
+```
+
+`vibe --setup` opens the official setup wizard, where you can sign in through a
+browser with a Mistral account or paste an API key (including another compatible
+provider). If the installer reports that `vibe` is not on `PATH`, add the
+directory it prints to your shell profile or environment, restart the terminal,
+and retry the version checks. `vibe --setup` can be re-run at any time;
+`vibe-acp --setup` is also accepted.
+
+Windows and WSL are separate execution environments. Each OpenCode runtime must
+be able to locate and execute its own `vibe-acp`; a Windows Vibe installation is
+not automatically available to OpenCode running in WSL (or vice versa). Install
+and authenticate Vibe in the environment that runs OpenCode.
+
+Full prerequisites, platform notes, npm troubleshooting and uninstall steps:
+[`../README.md`](../README.md) and [`../docs/troubleshooting.md`](../docs/troubleshooting.md).
+
+## Install (npm, recommended)
+
+This package is published on npm as `opencode-vibe-provider` and depends on the
+published `vibe-acp-client` facade by semver. Add it to the global OpenCode
+configuration file `~/.config/opencode/opencode.json` (or `opencode.jsonc`),
+which on Windows is `%USERPROFILE%\.config\opencode\opencode.json` (or
+`opencode.jsonc`). Back it up first.
+
+Add one entry to the existing `plugins` array; keep every existing key and
+plugin entry. Only the object below belongs in `plugins`:
 
 ```json
 {
   "plugins": [
+    {
+      "package": "opencode-vibe-provider",
+      "options": { "concurrency": 2 }
+    }
+  ]
+}
+```
+
+Merged into a config that already has settings and plugins:
+
+```json
+{
+  "model": "existing/provider-model",
+  "plugins": [
+    "an-existing-plugin",
+    {
+      "package": "opencode-vibe-provider",
+      "options": { "concurrency": 2 }
+    }
+  ]
+}
+```
+
+Restart OpenCode. OpenCode v2 resolves `opencode-vibe-provider` from the npm
+registry and installs it together with `vibe-acp-client` in its own plugin
+cache, with lifecycle scripts disabled. No checkout or absolute path is
+needed. This npm configuration is verified on both Windows native and
+Linux/WSL without cloning the repository. `vibe-agent/<alias>` models appear
+in the model picker. If the harness
+is missing or too old, the plugin publishes a placeholder model that streams
+the install/upgrade command instead of failing to load. Each OpenCode runtime
+must still be able to locate and execute its own `vibe-acp`; if discovery
+misses it, set `"binary"` in the plugin options to that environment's absolute
+`vibe-acp` path. No command in this repository writes your OpenCode
+configuration.
+
+## Developer / Source Installation
+
+Clone the `v0.3.0` tag. GitLab is the primary repository:
+
+```sh
+git clone --branch v0.3.0 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
+cd vibe-acp-client
+```
+
+GitHub is an alternative mirror:
+
+```sh
+git clone --branch v0.3.0 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
+cd vibe-acp-client
+```
+
+From the repository root, install and build both packages in the required
+order:
+
+```sh
+npm run setup
+```
+
+`npm run setup` runs the cross-platform Node setup script
+(`scripts/setup-source.mjs`):
+
+1. Root: `npm ci` and `npm run build` (installs dependencies, builds the shared
+   facade and diagnostic CLI).
+2. Packs the freshly built root package into a temporary directory.
+3. Provider: `npm ci` and `npm run build` (installs dependencies, including the
+   published `vibe-acp-client@^0.3.0` semver dependency from the npm registry).
+4. Installs the freshly packed local root tarball over the provider's
+   `node_modules/vibe-acp-client` copy with
+   `--no-save --no-package-lock --ignore-scripts`, so the checkout always runs
+   its own root code without modifying manifests or lockfiles.
+
+Always build the root first so the local tarball overlay contains the latest
+`dist/`.
+
+If `npm run setup` fails with `EALLOWSCRIPTS`, a restrictive user-level npm
+configuration (for example `allow-scripts`) is interfering with the nested
+install command. Do not disable npm script security or globally approve all
+scripts; run the equivalent individual commands instead:
+
+```sh
+# root first
+npm ci
+npm run build
+
+# then provider
+cd opencode-vibe-provider
+npm ci
+npm run build
+```
+
+> **Windows + WSL caveat:** run setup with the Node/npm of the OpenCode runtime
+> that will load the plugin. OpenCode must be able to resolve the provider's
+> `vibe-acp-client` dependency from its own environment. If an older checkout
+> still contains a `node_modules` link or a stale local copy, re-run setup or
+> `npm ci` so the installed dependency is a real package directory. Details:
+> [`docs/troubleshooting.md`](../docs/troubleshooting.md), "Windows notes".
+
+### Configure OpenCode for a source installation
+
+The global OpenCode configuration file is `~/.config/opencode/opencode.json`
+(or `opencode.jsonc`), which on Windows is
+`%USERPROFILE%\.config\opencode\opencode.json` (or `opencode.jsonc`). Back it up
+first. Merge one entry into the existing `plugins` array; do not replace other
+configuration or plugins.
+
+**Windows native** (absolute path; backslashes JSON-escaped):
+
+```json
+{
+  "plugins": [
+    {
+      "package": "C:\\Users\\you\\vibe-acp-client\\opencode-vibe-provider",
+      "options": { "concurrency": 2 }
+    }
+  ]
+}
+```
+
+**Linux/WSL** (absolute path):
+
+```json
+{
+  "plugins": [
+    {
+      "package": "/home/you/vibe-acp-client/opencode-vibe-provider",
+      "options": { "concurrency": 2 }
+    }
+  ]
+}
+```
+
+**WSL using a Windows checkout through `/mnt/c`:**
+
+```json
+{
+  "plugins": [
+    {
+      "package": "/mnt/c/Users/you/vibe-acp-client/opencode-vibe-provider",
+      "options": { "concurrency": 2 }
+    }
+  ]
+}
+```
+
+Merged into a config that already has settings and plugins:
+
+```json
+{
+  "model": "existing/provider-model",
+  "plugins": [
+    "an-existing-plugin",
     {
       "package": "/absolute/path/to/opencode-vibe-provider",
       "options": { "concurrency": 2 }
@@ -54,17 +251,14 @@ back up the file first and keep any existing `plugins` entries):
 }
 ```
 
-Restart OpenCode. `vibe-agent/<alias>` models appear in the model picker.
-If the harness is missing or too old, the plugin publishes a placeholder
-model that streams the install/upgrade command instead of failing to load.
-
-> **Windows + WSL caveat:** the committed `.npmrc` makes a plain `npm ci`
-> create a real package copy, but a tree installed before that (or with
-> `install-links` disabled) may still hold a symlink, which Windows Node/Bun
-> cannot follow, so the plugin fails to load. Re-run `npm ci` to replace it
-> with a copy, or replace an existing symlink with an absolute junction.
-> Details: [`docs/troubleshooting.md`](../docs/troubleshooting.md), "Windows
-> notes".
+Replace the placeholder path with the actual absolute checkout path. Each
+OpenCode runtime must be able to locate and execute its own `vibe-acp`; if
+discovery misses it, set `"binary"` in the plugin options to that
+environment's absolute `vibe-acp` path. Restart OpenCode. `vibe-agent/<alias>`
+models appear in the model picker. If the harness is missing or too old, the
+plugin publishes a placeholder model that streams the install/upgrade command
+instead of failing to load. No command in this repository writes your OpenCode
+configuration.
 
 ## Options (summary)
 
@@ -73,10 +267,10 @@ Plugin options: `binary`, `args`, `minVersion`, `idleTimeoutMinutes`,
 default 300 s), `elicitationUnseenGraceMs` (unanswered-question grace,
 default 120 s). The file-only settings in `vibe-agent.json` (global OpenCode
 config directory) win over plugin options for shared keys and include the
-security-sensitive ones — `containment`, `allowPayg`, `thinking`,
-`thinkingByModel`, and `hostTools` — which are refused when passed as plugin
-options. **`hostTools` is disabled by default**; enable individual host
-tools for Vibe only by listing them in `vibe-agent.json`. See
+security-sensitive ones - `containment`, `allowPayg`, `thinking`,
+`thinkingByModel`, and `hostTools` - which are refused when passed as plugin
+options. **`hostTools` is disabled by default**; enable individual host tools
+for Vibe only by listing them in `vibe-agent.json`. See
 [`docs/vibe-provider.md`](../docs/vibe-provider.md) for the full table.
 
 ## Security in one paragraph
@@ -90,14 +284,58 @@ local IPC socket under the temp directory, no TCP).
 
 ## Verify
 
+With the npm install, run the optional non-billable diagnostic:
+
 ```sh
-cd opencode-vibe-provider && npm test   # unit + fake-agent integration +
-                                        # real-server loading (skips without
-                                        # an opencode binary)
-node ../dist/cli/main.js --check        # root diagnostic against real vibe-acp
+npx vibe-acp-client --check   # or: vibe-acp-client --check (global CLI)
 ```
 
+You can also install the diagnostic CLI globally with
+`npm install -g vibe-acp-client` (append `@0.3.0` to pin this release). From a
+source checkout root, run the non-billable diagnostic:
+
+```sh
+node dist/cli/main.js --check        # root diagnostic against real vibe-acp
+```
+
+From this package directory, the equivalent entry is
+`node ../dist/cli/main.js --check`. `--check` performs only discovery and the
+ACP handshake; it never sends a model prompt and is never billable.
+
+Then open OpenCode in a project directory, select a `vibe-agent/<alias>` model,
+and send a simple first prompt, for example:
+
+```
+Reply with OK and name the current directory.
+```
+
+Testing is optional contributor verification, not required for installation:
+
+```sh
+cd opencode-vibe-provider && npm test
+```
+
+The suite includes unit and fake-agent integration tests plus real-host suites
+(`loading`, `form-visibility`, `elicitation-e2e`) that skip unless
+`OPENCODE_TEST_BIN` points at an OpenCode executable or `opencode` is on
+`PATH`. OpenCode 2.5.1 is the version last verified by actual testing; no other
+OpenCode V2 release is claimed as tested. No test sends a prompt to the real
+harness.
+
 Both packages need Node.js >= 22.19.0.
+
+## Uninstall
+
+1. Back up the global OpenCode configuration and remove only the
+   `opencode-vibe-provider` entry from its `plugins` array. Keep other keys and
+   other OpenCode plugins, then restart OpenCode.
+2. For a source checkout, remove the local checkout if no longer needed:
+   - POSIX/WSL: `rm -rf /absolute/path/to/vibe-acp-client`
+   - Windows PowerShell:
+     `Remove-Item -Recurse -Force C:\path\to\vibe-acp-client`
+
+This does not remove Vibe credentials or configuration (`~/.vibe` and the OS
+keyring) or other OpenCode plugins.
 
 ## License
 

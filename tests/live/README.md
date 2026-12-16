@@ -8,7 +8,7 @@ an installed, authenticated `vibe-acp`, and phases 2-3 spend model quota.
 node tests/live/live-verify.mjs --phase <1|2|3|4> [--vibe-acp <path>]
 ```
 
-- `--vibe-acp` wins over `OPENCODE_ACP_CLIENT_VIBE_ACP`; without either, the
+- `--vibe-acp` wins over `VIBE_ACP_CLIENT_VIBE_ACP`; without either, the
   client's normal discovery runs (PATH, then the known install locations).
 - Evidence for each phase is the `live-phase<N>.json` record (pre-v0.2.0 runs
   are archived at tag `archive/process-docs-pre-v0.2.0`); a PASS/FAIL line is

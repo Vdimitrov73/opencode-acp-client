@@ -138,7 +138,7 @@ function createScenario(scenario: string, options: ScenarioOptions = {}): Scenar
           ...(options.spawnEnv ?? {}),
         },
         logger: NULL_LOGGER,
-        clientInfo: { name: "opencode-acp-client", version: "0.0.0-e2e" },
+        clientInfo: { name: "vibe-acp-client", version: "0.0.0-e2e" },
         config: {
           startupTimeoutMs: TIMEOUT_MS,
           requestTimeoutMs: TIMEOUT_MS,

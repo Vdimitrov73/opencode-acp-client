@@ -7,7 +7,7 @@ import type {
   SessionHandle,
   VibeAgent,
   VibeCoreOptions,
-} from "opencode-acp-client/vibe";
+} from "vibe-acp-client/vibe";
 
 export interface StubConfig {
   readonly version?: string;

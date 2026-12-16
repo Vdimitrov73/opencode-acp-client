@@ -17,7 +17,7 @@ import type {
   LanguageModelV3Content,
   LanguageModelV3StreamPart,
 } from "@ai-sdk/provider";
-import type { SessionUpdateEvent } from "opencode-acp-client/vibe";
+import type { SessionUpdateEvent } from "vibe-acp-client/vibe";
 
 const MAX_RESULT_CHARS = 100_000;
 

@@ -7,8 +7,8 @@
  * guarantee.
  *
  * Manual invocations:
- *   node bin/opencode-acp-client.js --check
- *   node bin/opencode-acp-client.js --check --vibe-acp node -- \
+ *   node bin/vibe-acp-client.js --check
+ *   node bin/vibe-acp-client.js --check --vibe-acp node -- \
  *     "$PWD/tests/fake-agent/fake-agent.mjs" --scenario log-requests
  * The CLI invocation prints the handshake report. The zero-prompt assertion
  * needs FAKE_AGENT_LOG, which is injected through spawnEnv here: the agent
@@ -166,7 +166,7 @@ describe("facade composition (headless)", () => {
         FAKE_AGENT_EVENTS: eventsPath,
       },
       logger: NULL_LOGGER,
-      clientInfo: { name: "opencode-acp-client", version: "0.0.0-test" },
+      clientInfo: { name: "vibe-acp-client", version: "0.0.0-test" },
       config: {
         startupTimeoutMs: STABLE_TIMEOUT_MS,
         requestTimeoutMs: STABLE_TIMEOUT_MS,
