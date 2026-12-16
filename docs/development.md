@@ -4,11 +4,10 @@ How to build, test and change opencode-acp-client.
 
 ## Setup
 
-Requirements: Node.js >= 20 for the root CLI/facade (verified 20.19.2 and
-22.24.0), Node.js >= 22.19.0 for `opencode-vibe-provider/` (verified 22.24.0),
-and npm (verified 9.2.0, 10.8.2 and 11.21.3). Bun is not required and not
-supported as the runtime. The real Vibe harness is not needed for development
-or tests.
+Requirements: Node.js >= 22.19.0 for the root CLI/facade and
+`opencode-vibe-provider/` (verified 22.24.0), and npm (verified 9.2.0, 10.8.2
+and 11.21.3). Bun is not required and not supported as the runtime. The real
+Vibe harness is not needed for development or tests.
 
 ```sh
 npm run setup     # root + provider: npm ci, build (provider copies the facade)

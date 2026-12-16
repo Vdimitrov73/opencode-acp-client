@@ -83,7 +83,7 @@ never publishes.
 | Artifacts | Git tags and source archives; internal tarballs for smoke only | Registry tarballs, checksums, provenance, and release notes |
 | Versioning | One repository tag covers both packages | Decide independent versions or release both together |
 | Release automation | Tag triggers existing verification; no secrets | Tag-only publish order (root before provider), registry auth, provenance, rollback |
-| Node requirements | README states root `>=20`, provider `>=22.19.0` | Same split must be clear per published package |
+| Node requirements | Root and provider both declare `>=22.19.0` (one floor) | Same floor must be clear per published package |
 | OpenCode configuration | Provider registered by absolute checkout path | Verify OpenCode plugin resolution of a registry package spec, or keep a path install |
 | Smoke test | Internal paired packed smoke (`scripts/smoke-packed.mjs`) | Add a clean-directory install test of each raw published tarball |
 
@@ -159,14 +159,15 @@ Current state:
   (`$CI_PIPELINE_SOURCE == "merge_request_event"`), without a duplicate
   feature-branch pipeline while an MR is open, and also runs on `main`,
   matching tags `vX.Y.Z`, and manual web pipelines. It runs full Linux
-  verification and a Windows subset; root checks stay on Node 20, while
-  provider install/build/typecheck/tests and the Linux packed smoke use pinned
-  Node 22.24.0 (satisfying the provider's `>=22.19.0` floor). It packs tarballs
-  to `/tmp/packs` for checks and runs the paired smoke test. There is no
-  release job, artifact upload, or publish job.
-- GitHub Actions runs the same split on pushes to `main`, pull requests, and
-  manual dispatch: root steps on Node 20, provider steps and the packed smoke
-  on Node 22.24.0. It has no release trigger or release job.
+  verification and a Windows subset; every job runs on one Node 22.24.0
+  runtime (container image on Linux, portable install on Windows) that
+  satisfies the `>=22.19.0` floor of both packages, so no job switches Node
+  mid-way. It packs tarballs to `/tmp/packs` for checks and runs the paired
+  smoke test. There is no release job, artifact upload, or publish job.
+- GitHub Actions runs the same verification on pushes to `main`, pull requests,
+  and manual dispatch: each job sets up Node 22.24.0 once with
+  `actions/setup-node` and keeps it for the root, provider and packed-smoke
+  steps. It has no release trigger or release job.
 - No npm publication, GitHub Release automation, provenance secrets, or
   multi-registry publishing exists.
 

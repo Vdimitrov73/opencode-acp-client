@@ -10,10 +10,11 @@
 # with pty requirements and is not part of the repository dependency graph.
 #
 # Structure mirrors the GitHub workflow:
-#   verify         Linux (root node:20; provider + packed smoke pinned
-#                  Node 22.24.0): full gates + pack checks + smokes
-#   verify-windows SaaS Windows runner: root Node 20.19.2 build + process tests,
-#                  provider Node 22.24.0 build/typecheck/unit (incl. N11 tree cases)
+#   verify         Linux (single pinned Node 22.24.0 runtime for root,
+#                  provider and packed smokes): full gates + pack checks + smokes
+#   verify-windows SaaS Windows runner: single portable Node 22.24.0 runtime,
+#                  root build + process tests, provider build/typecheck/unit
+#                  (incl. N11 tree cases)
 # The full suite stays on Linux: active harnesses now use native tmpdir()
 # paths, but several root suites still depend on host features the Windows
 # runner does not provide (symlink privileges, 8.3-path/realpath equality,
@@ -35,18 +36,17 @@ stages:
 
 verify:
   stage: verify
-  image: node:20-bookworm-slim
+  image: node:22.24.0-bookworm-slim
   timeout: 30m
   cache:
     key:
-      prefix: "linux-node20-node22"
+      prefix: "linux-node22.24.0"
       files:
         - package-lock.json
         - opencode-vibe-provider/package-lock.json
     paths:
       - .npm/
       - opencode-vibe-provider/.npm/
-      - .node22/
     policy: pull-push
   script:
     - 'echo "=== timing: runtime versions @ $(date -u +%FT%TZ) ==="'
@@ -78,47 +78,12 @@ verify:
     - 'grep -qx "package/NOTICE" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz)'
     - 'if grep -qE "^package/(tests|src|docs|opencode-vibe-provider)/" <(tar -tzf /tmp/packs/opencode-acp-client-*.tgz); then echo "leak in root tarball"; exit 1; fi'
     - 'echo "=== timing: root packaging end @ $(date -u +%FT%TZ) ==="'
-    # Provider manifest requires Node >=22.19.0 and the packed smoke uses the
-    # provider tree: keep root gates on Node 20, switch to pinned Node 22.24.0.
-    - 'echo "=== timing: node22 setup start @ $(date -u +%FT%TZ) ==="'
-    - 'node22_root="$PWD/.node22"'
-    - 'node22_bin="$node22_root/node-v22.24.0-linux-x64/bin"'
-    - |
-      if [ ! -x "$node22_bin/node" ] || [ "$("$node22_bin/node" --version)" != "v22.24.0" ]; then
-        if ! command -v curl >/dev/null 2>&1; then
-          echo "=== timing: installing curl and ca-certificates for Node 22 download ==="
-          apt-get update || { echo "ERROR: apt-get update failed while preparing Node 22.24.0 download" >&2; exit 1; }
-          apt-get install -y --no-install-recommends curl ca-certificates || { echo "ERROR: installing curl and ca-certificates failed" >&2; exit 1; }
-          if ! command -v curl >/dev/null 2>&1; then
-            echo "ERROR: curl is still unavailable after package installation" >&2
-            exit 1
-          fi
-        fi
-        mkdir -p "$node22_root" || { echo "ERROR: could not create $node22_root" >&2; exit 1; }
-        node22_tarball="$node22_root/node-v22.24.0-linux-x64.tar.gz"
-        node22_url="https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.gz"
-        echo "=== timing: downloading Node 22.24.0 from $node22_url ==="
-        if ! curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$node22_tarball" "$node22_url"; then
-          echo "ERROR: failed to download Node 22.24.0 from $node22_url" >&2
-          rm -f "$node22_tarball"
-          exit 1
-        fi
-        if ! tar -xzf "$node22_tarball" -C "$node22_root"; then
-          echo "ERROR: failed to extract Node 22.24.0 tarball $node22_tarball" >&2
-          rm -f "$node22_tarball"
-          exit 1
-        fi
-        rm -f "$node22_tarball"
-        if [ ! -x "$node22_bin/node" ] || [ "$("$node22_bin/node" --version)" != "v22.24.0" ]; then
-          echo "ERROR: Node 22.24.0 setup did not produce expected binary at $node22_bin/node" >&2
-          exit 1
-        fi
-      fi
-    - 'export PATH="$node22_bin:$PATH"'
+    # Single runtime: the image already provides Node 22.24.0, which
+    # satisfies both manifests' >=22.19.0 floor, so the provider and the
+    # packed smoke reuse it without a second install.
     - 'echo "=== timing: provider runtime versions ==="'
     - node --version
     - npm --version
-    - 'echo "=== timing: node22 setup end @ $(date -u +%FT%TZ) ==="'
     # Provider: install, build (includes host-tools bridge script),
     # typecheck, and the full test suite (unit + fake-agent integration
     # + real-server loading when an opencode binary is available).
@@ -159,31 +124,32 @@ verify-windows:
   timeout: 30m
   cache:
     key:
-      prefix: "windows-node20-20.19.2-node22-22.24.0"
+      prefix: "windows-node22.24.0"
       files:
         - package-lock.json
         - opencode-vibe-provider/package-lock.json
     paths:
       - .npm/
       - opencode-vibe-provider/.npm/
-      - .node20/
       - .node22/
     policy: pull-push
-  # SaaS Windows runners execute PowerShell. Ensure Node 20 for the root
-  # steps: use the runner's own Node when it already is major 20, otherwise
-  # unpack portable Node 20.19.2 (the version this repo is verified with)
-  # into the (cached) project directory and prepend it to PATH. Provider
-  # steps later switch to portable Node 22.24.0 (provider requires >=22.19.0).
-  # Reuse a valid cached portable installation instead of downloading again.
+  # SaaS Windows runners execute PowerShell. Every step runs on one runtime:
+  # use the runner's own Node when it already is v22.24.0, otherwise unpack
+  # portable Node 22.24.0 into the (cached) project directory and prepend it
+  # to PATH. Reuse a valid cached portable installation instead of
+  # downloading again. The job fails if the resolved runtime is not v22.24.0,
+  # which satisfies the single >=22.19.0 floor of both packages.
   before_script:
     - '$ErrorActionPreference = "Stop"'
     - 'Write-Host "=== timing: windows node setup start $(Get-Date -Format o) ==="'
-    - '$nodeMajor = 0'
-    - 'if (Get-Command node -ErrorAction SilentlyContinue) { $nodeMajor = [int](((node --version) -replace "^v", "").Split(".")[0]) }'
-    - '$portableRoot = Join-Path $env:CI_PROJECT_DIR ".node20"'
-    - '$portableNode = Join-Path $portableRoot "node-v20.19.2-win-x64\node.exe"'
-    - '$portableReady = (Test-Path $portableNode) -and ((& $portableNode --version) -eq "v20.19.2")'
-    - 'if ($nodeMajor -ne 20) { if (-not $portableReady) { $zip = Join-Path $env:TEMP "node-v20.19.2-win-x64.zip"; Invoke-WebRequest -Uri "https://nodejs.org/dist/v20.19.2/node-v20.19.2-win-x64.zip" -OutFile $zip; Expand-Archive -Path $zip -DestinationPath $portableRoot -Force; Remove-Item $zip -Force }; $env:PATH = "$(Split-Path $portableNode);$env:PATH" }'
+    - '$nodeVersion = ""'
+    - 'if (Get-Command node -ErrorAction SilentlyContinue) { $nodeVersion = (node --version) }'
+    - '$portableRoot = Join-Path $env:CI_PROJECT_DIR ".node22"'
+    - '$portableNode = Join-Path $portableRoot "node-v22.24.0-win-x64\node.exe"'
+    - '$portableReady = (Test-Path $portableNode) -and ((& $portableNode --version) -eq "v22.24.0")'
+    - 'if ($nodeVersion -ne "v22.24.0") { if (-not $portableReady) { $zip = Join-Path $env:TEMP "node-v22.24.0-win-x64.zip"; Invoke-WebRequest -Uri "https://nodejs.org/dist/v22.24.0/node-v22.24.0-win-x64.zip" -OutFile $zip; Expand-Archive -Path $zip -DestinationPath $portableRoot -Force; Remove-Item $zip -Force }; $env:PATH = "$(Split-Path $portableNode);$env:PATH" }'
+    - '$resolved = (node --version)'
+    - 'if ($resolved -ne "v22.24.0") { Write-Host "ERROR: Windows job requires Node v22.24.0 (found $resolved)" -ForegroundColor Red; exit 1 }'
     - 'Write-Host "=== timing: windows node setup end $(Get-Date -Format o) ==="'
     - 'Write-Host "=== timing: runtime versions ==="'
     - node --version
@@ -202,19 +168,8 @@ verify-windows:
     - 'Write-Host "=== timing: root process tests start $(Get-Date -Format o) ==="'
     - npx vitest run tests/unit/process.test.ts
     - 'Write-Host "=== timing: root process tests end $(Get-Date -Format o) ==="'
-    # Provider manifest requires Node >=22.19.0: switch to pinned portable
-    # Node 22.24.0 before provider install/build/typecheck/unit tests.
-    - '$ErrorActionPreference = "Stop"'
-    - 'Write-Host "=== timing: windows node22 setup start $(Get-Date -Format o) ==="'
-    - '$portable22Root = Join-Path $env:CI_PROJECT_DIR ".node22"'
-    - '$portable22Node = Join-Path $portable22Root "node-v22.24.0-win-x64\node.exe"'
-    - '$portable22Ready = (Test-Path $portable22Node) -and ((& $portable22Node --version) -eq "v22.24.0")'
-    - 'if (-not $portable22Ready) { $zip = Join-Path $env:TEMP "node-v22.24.0-win-x64.zip"; Invoke-WebRequest -Uri "https://nodejs.org/dist/v22.24.0/node-v22.24.0-win-x64.zip" -OutFile $zip; Expand-Archive -Path $zip -DestinationPath $portable22Root -Force; Remove-Item $zip -Force }'
-    - '$env:PATH = "$(Split-Path $portable22Node);$env:PATH"'
-    - 'Write-Host "=== timing: provider runtime versions ==="'
-    - node --version
-    - npm --version
-    - 'Write-Host "=== timing: windows node22 setup end $(Get-Date -Format o) ==="'
+    # Same runtime as the root steps: the before_script already resolved
+    # Node 22.24.0, so provider install/build/typecheck/tests need no switch.
     # Provider: install, build (includes host-tools bridge script),
     # typecheck, unit tests.
     - cd opencode-vibe-provider

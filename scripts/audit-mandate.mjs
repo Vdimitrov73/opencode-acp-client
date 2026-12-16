@@ -109,7 +109,7 @@ const FORBIDDEN_PATTERNS = [
  */
 const ROOT_MANIFEST = {
   path: "package.json",
-  minNodeMajor: 20,
+  minNodeMajor: 22,
   bin: "opencode-acp-client",
   lockfile: "package-lock.json",
   allowlist: {

@@ -31,10 +31,10 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22.24.0
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22.24.0
           cache: npm
           cache-dependency-path: |
             package-lock.json
@@ -84,16 +84,6 @@ jobs:
             cat /tmp/root-pack.txt >&2
             exit 1
           fi
-
-      - name: Set up Node.js 22.24.0 for provider
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22.24.0
-
-      - name: Report provider runtime versions
-        run: |
-          node --version
-          npm --version
 
       - name: Install provider dependencies
         working-directory: opencode-vibe-provider
@@ -148,10 +138,10 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22.24.0
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22.24.0
           cache: npm
           cache-dependency-path: |
             package-lock.json
@@ -169,16 +159,6 @@ jobs:
 
       - name: Root process unit tests (incl. N11 tree containment)
         run: npx vitest run tests/unit/process.test.ts
-
-      - name: Set up Node.js 22.24.0 for provider
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22.24.0
-
-      - name: Report provider runtime versions
-        run: |
-          node --version
-          npm --version
 
       - name: Install provider dependencies
         working-directory: opencode-vibe-provider

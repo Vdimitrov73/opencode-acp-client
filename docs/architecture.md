@@ -278,7 +278,7 @@ idempotent and bounded.
 
 | Decision | Locked value | Justification |
 |---|---|---|
-| Runtime | Root CLI/facade Node >= 20; provider Node >= 22.19.0; ESM (`"type":"module"`, tsconfig `NodeNext`) | root verified on Node 20.19.2; the provider's OpenCode host SDK (`@effect/platform-node`/`undici` 8) declares >=22.19.0; all runtime dependencies are ESM |
+| Runtime | Root CLI/facade and provider Node >= 22.19.0 (one floor); ESM (`"type":"module"`, tsconfig `NodeNext`) | both packages verified on Node 22.24.0; the provider's OpenCode host SDK (`@effect/platform-node`/`undici` 8) declares >=22.19.0, which the root now matches; all runtime dependencies are ESM |
 | Distribution | Git source checkout only; both packages private; npm `bin` -> `dist/cli/main.js` plus `bin/opencode-acp-client.js` launcher (exit 3 when build is missing) | unscoped `opencode-acp-client` npm name belongs to an unrelated project; provider uses local `file:..`; see `docs/distribution.md` |
 | ACP SDK | `@agentclientprotocol/sdk@^2.9.1` + root `zod@^4.6.7` (SDK peer allows `^3.25.76 || ^4.0.0`) | published 2026-11-21; `client()` API; connection classes removed in 2.x |
 | Transport | `acp.ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout))` | no `StdioClientTransport` in 2.x; matches the SDK examples |
