@@ -83,7 +83,37 @@ verify:
     - 'echo "=== timing: node22 setup start @ $(date -u +%FT%TZ) ==="'
     - 'node22_root="$PWD/.node22"'
     - 'node22_bin="$node22_root/node-v22.24.0-linux-x64/bin"'
-    - 'if [ ! -x "$node22_bin/node" ] || [ "$("$node22_bin/node" --version)" != "v22.24.0" ]; then mkdir -p "$node22_root"; curl -fsSL https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.gz | tar -xzf - -C "$node22_root"; fi'
+    - |
+      if [ ! -x "$node22_bin/node" ] || [ "$("$node22_bin/node" --version)" != "v22.24.0" ]; then
+        if ! command -v curl >/dev/null 2>&1; then
+          echo "=== timing: installing curl and ca-certificates for Node 22 download ==="
+          apt-get update || { echo "ERROR: apt-get update failed while preparing Node 22.24.0 download" >&2; exit 1; }
+          apt-get install -y --no-install-recommends curl ca-certificates || { echo "ERROR: installing curl and ca-certificates failed" >&2; exit 1; }
+          if ! command -v curl >/dev/null 2>&1; then
+            echo "ERROR: curl is still unavailable after package installation" >&2
+            exit 1
+          fi
+        fi
+        mkdir -p "$node22_root" || { echo "ERROR: could not create $node22_root" >&2; exit 1; }
+        node22_tarball="$node22_root/node-v22.24.0-linux-x64.tar.gz"
+        node22_url="https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.gz"
+        echo "=== timing: downloading Node 22.24.0 from $node22_url ==="
+        if ! curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$node22_tarball" "$node22_url"; then
+          echo "ERROR: failed to download Node 22.24.0 from $node22_url" >&2
+          rm -f "$node22_tarball"
+          exit 1
+        fi
+        if ! tar -xzf "$node22_tarball" -C "$node22_root"; then
+          echo "ERROR: failed to extract Node 22.24.0 tarball $node22_tarball" >&2
+          rm -f "$node22_tarball"
+          exit 1
+        fi
+        rm -f "$node22_tarball"
+        if [ ! -x "$node22_bin/node" ] || [ "$("$node22_bin/node" --version)" != "v22.24.0" ]; then
+          echo "ERROR: Node 22.24.0 setup did not produce expected binary at $node22_bin/node" >&2
+          exit 1
+        fi
+      fi
     - 'export PATH="$node22_bin:$PATH"'
     - 'echo "=== timing: provider runtime versions ==="'
     - node --version
