@@ -275,7 +275,7 @@ async function main() {
           "if (!real.startsWith(expected)) throw new Error('facade resolved outside installed copy: ' + real); " +
           `const pkg = JSON.parse(readFileSync(${JSON.stringify(join(facadeInstall, "package.json"))}, 'utf8')); ` +
           "if (pkg.name !== 'vibe-acp-client') throw new Error('unexpected facade package ' + pkg.name); " +
-          "if (pkg.version !== ${JSON.stringify(installedManifest.version)}) throw new Error('unexpected facade version ' + pkg.version); " +
+          "if (pkg.version !== " + JSON.stringify(installedManifest.version) + ") throw new Error('unexpected facade version ' + pkg.version); " +
           "const m = await import('./dist/index.js'); " +
           "if (m.default === undefined || m.default === null) throw new Error('provider default export missing'); " +
           "console.log('provider import ok: ' + typeof m.default + ' facade ' + pkg.name + '@' + pkg.version);",
