@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readSettingsFile, resolveOptions } from "../../src/settings.js";
+import { readSettingsFile, resolveOptions, settingsPath } from "../../src/settings.js";
 
 let dir = "";
 
@@ -57,21 +57,136 @@ describe("readSettingsFile", () => {
     expect(readSettingsFile(writeSettings("{not json")).warnings[0]).toContain("not valid JSON");
     expect(readSettingsFile(writeSettings("[1,2]")).warnings[0]).toContain("JSON object");
   });
+
+  it("validates the v0.4.0 keys and ignores bad types with one warning each", () => {
+    const path = writeSettings(
+      JSON.stringify({
+        bridgeBinary: "/opt/node/bin/node",
+        hostTools: ["question"],
+        prestart: true,
+        idleTimeout: 7,
+        allowPayg: false,
+        thinking: null,
+      }),
+    );
+    const { settings, warnings } = readSettingsFile(path);
+    expect(warnings).toEqual([]);
+    expect(settings).toMatchObject({
+      bridgeBinary: "/opt/node/bin/node",
+      hostTools: ["question"],
+      prestart: true,
+      idleTimeout: 7,
+      allowPayg: false,
+      thinking: null,
+    });
+
+    const badPath = writeSettings(
+      JSON.stringify({
+        bridgeBinary: 3,
+        hostTools: ["ok", 4],
+        prestart: "yes",
+        idleTimeout: "later",
+      }),
+    );
+    const bad = readSettingsFile(badPath);
+    expect(bad.settings).toEqual({});
+    expect(bad.warnings).toHaveLength(4);
+    expect(bad.warnings.join(" ")).toContain("bridgeBinary");
+    expect(bad.warnings.join(" ")).toContain("hostTools");
+    expect(bad.warnings.join(" ")).toContain("prestart");
+    expect(bad.warnings.join(" ")).toContain("idleTimeout");
+  });
+});
+
+describe("settingsPath", () => {
+  it("uses OPENCODE_CONFIG_DIR, else XDG_CONFIG_HOME/opencode, else ~/.config/opencode", () => {
+    expect(settingsPath({ OPENCODE_CONFIG_DIR: join(dir, "explicit") }, "/home/u")).toBe(
+      join(dir, "explicit", "vibe-agent.json"),
+    );
+    expect(settingsPath({ XDG_CONFIG_HOME: join(dir, "xdg") }, "/home/u")).toBe(
+      join(dir, "xdg", "opencode", "vibe-agent.json"),
+    );
+    expect(settingsPath({}, "/home/u")).toBe(
+      join("/home/u", ".config", "opencode", "vibe-agent.json"),
+    );
+  });
 });
 
 describe("resolveOptions", () => {
   it("file wins for shared keys; file-only plugin options are refused by name", () => {
     const { options, warnings } = resolveOptions(
-      { concurrency: 5, thinking: "low", allowPayg: true, hostTools: ["subagent"] },
+      {
+        concurrency: 5,
+        thinking: "low",
+        allowPayg: true,
+        thinkingByModel: { "fake-model-a": "low" },
+      },
       { concurrency: 3, thinking: "high", allowPayg: false },
       "/cfg/vibe-agent.json",
     );
     expect(options.concurrency).toBe(3);
     expect(options.thinking).toBe("high");
     expect(options.allowPayg).toBe(false);
-    expect(options.hostTools).toBeUndefined();
+    expect(options.thinkingByModel).toBeUndefined();
     expect(warnings).toHaveLength(3);
     expect(warnings.join(" ")).toContain("/cfg/vibe-agent.json");
+    expect(warnings.join(" ")).toContain("vibe-agent.json");
+  });
+
+  it("accepts binary, args, bridgeBinary, hostTools, prestart and idleTimeout from either source; file wins", () => {
+    const binary = join(dir, "vibe-acp");
+    writeFileSync(binary, "");
+    const fromPlugin = resolveOptions(
+      {
+        binary,
+        args: ["--plugin"],
+        bridgeBinary: "/plugin/node",
+        hostTools: ["question"],
+        prestart: false,
+        idleTimeout: 4,
+      },
+      {},
+    );
+    expect(fromPlugin.warnings).toEqual([]);
+    expect(fromPlugin.options).toMatchObject({
+      binary,
+      args: ["--plugin"],
+      bridgeBinary: "/plugin/node",
+      hostTools: ["question"],
+      prestart: false,
+      idleTimeout: 4,
+      idleTimeoutMs: 240_000,
+    });
+
+    const fromFile = resolveOptions(
+      {
+        binary: "/missing/ignored",
+        args: ["--plugin"],
+        bridgeBinary: "/plugin/node",
+        hostTools: ["plugin-tool"],
+        prestart: true,
+        idleTimeout: 9,
+      },
+      {
+        binary,
+        args: ["--file"],
+        bridgeBinary: "/file/node",
+        hostTools: ["file-tool"],
+        prestart: false,
+        idleTimeout: 2,
+      },
+      "/cfg/vibe-agent.json",
+    );
+    expect(fromFile.warnings).toEqual([]);
+    expect(fromFile.options).toMatchObject({
+      binary,
+      args: ["--file"],
+      bridgeBinary: "/file/node",
+      hostTools: ["file-tool"],
+      prestart: false,
+      idleTimeout: 2,
+      idleTimeoutMs: 120_000,
+    });
   });
 
   it("defaults concurrency and maps idle minutes", () => {

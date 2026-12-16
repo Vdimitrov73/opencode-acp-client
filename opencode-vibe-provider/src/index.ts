@@ -228,7 +228,9 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         Array.isArray(options.hostTools) && options.hostTools.length > 0;
       let bridge: HostBridge | undefined;
       if (bridgeRequested) {
-        const resolution = await resolveBridgeBinary();
+        const resolution = await resolveBridgeBinary({
+          ...(options.bridgeBinary === undefined ? {} : { configBinary: options.bridgeBinary }),
+        });
         if (resolution.ok) {
           bridge = new HostBridge(
             {
@@ -296,6 +298,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
           registry.adoptTitle(sessionID, title);
         },
         ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
+        ...(options.prestart === undefined ? {} : { prestart: options.prestart }),
         ...(options.promptIdleTimeoutMs === undefined
           ? {}
           : { promptIdleTimeoutMs: options.promptIdleTimeoutMs }),

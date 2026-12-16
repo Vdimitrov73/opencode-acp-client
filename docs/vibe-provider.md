@@ -95,6 +95,10 @@ Options (all optional):
 |---|---|
 | `binary` | Absolute path to the `vibe-acp` executable (must exist; otherwise ignored and the facade discovery chain is used). |
 | `args` | Extra argv for `vibe-acp` (list of strings). |
+| `bridgeBinary` | Optional Node.js executable used to run the host-tools bridge (absolute path or PATH name, resolved at activation; an invalid value disables the bridge with a notice). |
+| `hostTools` | Host-tool allowlist for the bridge: a list of OpenCode tool names, or `null`/absent to disable it. Works from plugin options or `vibe-agent.json`; the file wins. |
+| `prestart` | Set `false` to disable the warmed prestart spare process (default enabled). |
+| `idleTimeout` | Alias for `idleTimeoutMinutes` (minutes before an idle persistent session's Vibe child is retired; `false`/`0` never retires). |
 | `minVersion` | Runtime floor for the outdated placeholder (default `3.2.0`); `null` disables the check. |
 | `idleTimeoutMinutes` | Minutes before an idle persistent session's Vibe child is retired (resume reopens it); `false`/`0` never retires; default 15 (deliberately longer than PVLPM's 5-minute `idleTimeout` default; recorded 2026-12-13 - the value only trades cold-start latency against idle `vibe-acp` processes). |
 | `concurrency` | Parallel model calls (one subprocess each); default 2, invalid values fall back to 2. |
@@ -265,10 +269,12 @@ either streams the install/upgrade command as the reply and spawns nothing.
   the one uncached discovery. Published output limits come from the
   host's `mistral` models.dev record when it claims the model (exact id,
   then a unique agreeing alias), else OpenCode's 32,000 default.
-- **Settings live in `vibe-agent.json`** (config dir) and win over plugin
-  options for shared keys (`binary`, `args`, `minVersion`,
-  `idleTimeoutMinutes`, `concurrency`). `containment`, `allowPayg`,
-  `thinking`, `thinkingByModel` and `hostTools` are file-only: set in
+- **Settings live in `vibe-agent.json`** (global OpenCode config dir:
+  `OPENCODE_CONFIG_DIR`, else `XDG_CONFIG_HOME/opencode`, else
+  `~/.config/opencode`) and win over plugin options for shared keys
+  (`binary`, `args`, `bridgeBinary`, `hostTools`, `prestart`, `idleTimeout`,
+  `minVersion`, `idleTimeoutMinutes`, `concurrency`). `containment`,
+  `allowPayg`, `thinking` and `thinkingByModel` are file-only: set in
   plugin options they are refused with a warning naming the file, so a
   cloned project cannot relax them. `thinking`/`thinkingByModel` set the
   published default variant (unadvertised levels fall back to the model's
