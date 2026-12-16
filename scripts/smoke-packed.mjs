@@ -1,27 +1,39 @@
 #!/usr/bin/env node
 /**
- * Packed-artifact smoke test (N11, Linux/CI): pack both npm packages,
- * install the tarballs into clean temporary directories, and prove the
- * installed artifacts actually run - the root CLI `--check` against the
- * fake agent, and the provider entry importing with its runtime
- * dependencies resolved and `dist/bridge.mjs` present.
+ * Internal packed-package smoke test (N11, Linux/CI).
  *
- * The provider tarball's `opencode-acp-client: file:..` dependency is a
- * workspace-link convenience that cannot resolve outside this repo, so
- * the smoke rewrites it (in the extracted copy only) to the installed
- * root package - the shape a registry-published pair would have.
+ * This is NOT a test of independent npm registry installation. The supported
+ * distribution is a Git checkout with two private packages: the root facade/CLI
+ * and opencode-vibe-provider, which depends on the root through file:.. .
+ *
+ * The script packs both packages and verifies:
+ *   1. both tarballs carry the required LICENSE and NOTICE files;
+ *   2. the packed root tarball installs and its CLI runs --check against the
+ *      fake agent;
+ *   3. the packed provider tarball installs with its original file:.. dependency
+ *      inside the paired root layout (provider beside the unpacked root
+ *      package) using the checkout lockfile and npm ci --install-links=true,
+ *      resolves the built facade as a package copy, and imports.
+ *
+ * An earlier version rewrote the provider's file:.. dependency to a staged
+ * root directory to approximate a published pair. That rewrite tested an
+ * unsupported publication shape rather than the supported paired checkout, so
+ * it was removed. The raw provider tarball is not independently installable
+ * and is never claimed to be. See docs/distribution.md.
+ *
  * Node builtins only; requires `npm` and `tar` on PATH.
  */
 
 import { spawn } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -86,7 +98,29 @@ async function packInto(cwd, destDir) {
   return join(destDir, tarball);
 }
 
+async function listTarball(tarball) {
+  const listing = await runCapture("tar", ["-tzf", tarball]);
+  return new Set(
+    listing
+      .split(/\r?\n/)
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0),
+  );
+}
+
+function assertTarEntries(entries, required, label) {
+  for (const entry of required) {
+    if (!entries.has(entry)) {
+      throw new Error(`smoke-packed: ${label} is missing required entry ${entry}`);
+    }
+    console.log(`  ok: ${label} contains ${entry}`);
+  }
+}
+
 async function main() {
+  console.log(
+    "smoke-packed: internal packed-package smoke (not an independent npm registry install test)",
+  );
   const work = mkdtempSync(join(tmpdir(), "vibe-agent-smoke-"));
   console.log(`smoke-packed: workdir ${work}`);
   try {
@@ -94,13 +128,41 @@ async function main() {
     const providerTgz = await packInto(PROVIDER_DIR, join(work, "packs-provider"));
     console.log(`packed: ${rootTgz}\npacked: ${providerTgz}`);
 
-    // --- root package: install and run the installed CLI -------------------
+    const rootEntries = await listTarball(rootTgz);
+    assertTarEntries(
+      rootEntries,
+      [
+        "package/LICENSE",
+        "package/NOTICE",
+        "package/README.md",
+        "package/dist/cli/main.js",
+        "package/dist/vibe/index.js",
+        "package/bin/opencode-acp-client.js",
+      ],
+      "root tarball",
+    );
+    const providerEntries = await listTarball(providerTgz);
+    assertTarEntries(
+      providerEntries,
+      [
+        "package/LICENSE",
+        "package/NOTICE",
+        "package/README.md",
+        "package/dist/index.js",
+        "package/dist/bridge.mjs",
+      ],
+      "provider tarball",
+    );
+
+    // --- root package: install the tarball and run the installed CLI ------
     const rootInstall = await freshInstallDir(work, "root-install");
     await run("npm", ["install", "--prefix", rootInstall, "--omit=dev", rootTgz]);
     const rootPkg = join(rootInstall, "node_modules", "opencode-acp-client");
     assertExists(join(rootPkg, "dist", "cli", "main.js"), "installed CLI entry");
     assertExists(join(rootPkg, "dist", "vibe", "index.js"), "installed facade entry");
     assertExists(join(rootPkg, "bin", "opencode-acp-client.js"), "installed bin launcher");
+    assertExists(join(rootPkg, "LICENSE"), "installed root LICENSE");
+    assertExists(join(rootPkg, "NOTICE"), "installed root NOTICE");
     for (const dep of ["@agentclientprotocol/sdk", "zod", "diff"]) {
       assertExists(
         join(rootInstall, "node_modules", dep, "package.json"),
@@ -117,51 +179,88 @@ async function main() {
     }
     console.log("  ok: installed CLI --check against the fake agent (result: ok)");
 
-    // --- provider package: install beside the root tarball and import ------
-    // Stage both tarballs as directories, rewrite the provider's
-    // workspace-only `file:..` dep to the staged root package, then let
-    // npm install the staged provider with its registry dependencies
-    // resolved (the shape a published pair would have).
-    const staging = join(work, "staging");
-    const stagedRoot = join(staging, "opencode-acp-client");
-    const stagedProvider = join(staging, "opencode-vibe-provider");
-    mkdirSync(stagedRoot, { recursive: true });
-    mkdirSync(stagedProvider, { recursive: true });
-    await run("tar", ["-xzf", rootTgz, "--strip-components=1", "-C", stagedRoot]);
-    await run("tar", ["-xzf", providerTgz, "--strip-components=1", "-C", stagedProvider]);
-    assertExists(join(stagedProvider, "dist", "index.js"), "provider entry");
-    assertExists(join(stagedProvider, "dist", "bridge.mjs"), "provider bridge script");
-    const stagedPkgPath = join(stagedProvider, "package.json");
-    const stagedPkg = JSON.parse(readFileSync(stagedPkgPath, "utf8"));
-    stagedPkg.dependencies["opencode-acp-client"] = `file:${stagedRoot}`;
-    writeFileSync(stagedPkgPath, `${JSON.stringify(stagedPkg, null, 2)}\n`, "utf8");
+    // --- paired checkout layout (source-only distribution model) -----------
+    // Unpack the provider inside the unpacked root package so its original
+    // file:.. dependency resolves to the root beside it, exactly as in the
+    // supported Git checkout layout. Do not rewrite the dependency or remove
+    // private: true.
+    const pairedRoot = join(work, "paired-checkout");
+    const pairedProvider = join(pairedRoot, "opencode-vibe-provider");
+    mkdirSync(pairedProvider, { recursive: true });
+    await run("tar", ["-xzf", rootTgz, "--strip-components=1", "-C", pairedRoot]);
+    await run("tar", ["-xzf", providerTgz, "--strip-components=1", "-C", pairedProvider]);
+    assertExists(join(pairedRoot, "LICENSE"), "paired root LICENSE");
+    assertExists(join(pairedRoot, "NOTICE"), "paired root NOTICE");
+    assertExists(join(pairedProvider, "LICENSE"), "paired provider LICENSE");
+    assertExists(join(pairedProvider, "NOTICE"), "paired provider NOTICE");
 
-    const providerInstall = await freshInstallDir(work, "provider-install");
-    await run("npm", ["install", "--prefix", providerInstall, "--omit=dev", "--install-links", stagedProvider]);
-    const installedProvider = join(
-      providerInstall,
+    const providerManifest = JSON.parse(
+      readFileSync(join(pairedProvider, "package.json"), "utf8"),
+    );
+    if (providerManifest.private !== true) {
+      throw new Error("smoke-packed: paired provider must remain private");
+    }
+    if (providerManifest.dependencies?.["opencode-acp-client"] !== "file:..") {
+      throw new Error(
+        'smoke-packed: paired provider must keep "opencode-acp-client": "file:.."',
+      );
+    }
+    console.log("  ok: paired provider manifest stays private with file:.. dependency");
+
+    // Use the committed checkout lockfile so the paired layout exercises the
+    // documented reproducible install command, not a fresh resolution.
+    copyFileSync(
+      join(PROVIDER_DIR, "package-lock.json"),
+      join(pairedProvider, "package-lock.json"),
+    );
+    await run("npm", ["ci", "--install-links=true"], { cwd: pairedProvider });
+    const pairedFacade = join(
+      pairedProvider,
       "node_modules",
-      "opencode-vibe-provider",
+      "opencode-acp-client",
     );
-    assertExists(join(installedProvider, "dist", "bridge.mjs"), "installed bridge script");
+    assertExists(join(pairedFacade, "dist", "vibe", "index.js"), "paired facade entry");
+    assertExists(join(pairedFacade, "LICENSE"), "paired facade LICENSE");
+    assertExists(join(pairedFacade, "NOTICE"), "paired facade NOTICE");
+    if (lstatSync(pairedFacade).isSymbolicLink()) {
+      throw new Error("smoke-packed: paired facade must be a package copy, not a symlink");
+    }
+    console.log("  ok: paired facade installed as a package copy");
     assertExists(
-      join(providerInstall, "node_modules", "@opencode", "plugin", "package.json"),
-      "provider runtime dependency @opencode/plugin",
+      join(pairedProvider, "node_modules", "@opencode", "plugin", "package.json"),
+      "paired provider runtime dependency @opencode/plugin",
     );
-    await runCapture(
+
+    const pairedImport = await runCapture(
       process.execPath,
       [
         "--input-type=module",
         "-e",
-        "const m = await import('opencode-vibe-provider'); " +
+        "import { createRequire } from 'node:module'; " +
+          "import { readFileSync, realpathSync } from 'node:fs'; " +
+          "import { resolve } from 'node:path'; " +
+          "const req = createRequire(process.cwd() + '/package.json'); " +
+          "const resolved = req.resolve('opencode-acp-client/vibe'); " +
+          "const real = realpathSync(resolved); " +
+          "const expected = resolve(process.cwd(), 'node_modules', 'opencode-acp-client'); " +
+          "if (!real.startsWith(expected)) throw new Error('facade resolved outside provider copy: ' + real); " +
+          "const pkg = JSON.parse(readFileSync(expected + '/package.json', 'utf8')); " +
+          "if (pkg.name !== 'opencode-acp-client') throw new Error('unexpected facade package ' + pkg.name); " +
+          "const m = await import('./dist/index.js'); " +
           "if (m.default === undefined || m.default === null) throw new Error('provider default export missing'); " +
-          "console.log('provider import ok: ' + typeof m.default);",
+          "console.log('provider import ok: ' + typeof m.default + ' facade ' + pkg.name + '@' + pkg.version);",
       ],
-      { cwd: providerInstall },
+      { cwd: pairedProvider },
     );
-    console.log("  ok: installed provider entry imports");
+    const trimmedImport = pairedImport.trim().split(/\r?\n/).at(-1) ?? pairedImport.trim();
+    if (!trimmedImport.startsWith("provider import ok:")) {
+      throw new Error(`smoke-packed: paired provider import failed:\n${pairedImport}`);
+    }
+    console.log(`  ok: ${trimmedImport}`);
 
-    console.log("smoke-packed: PASS");
+    console.log(
+      "smoke-packed: PASS (internal packed-package and paired-checkout layout; not a registry publication test)",
+    );
   } finally {
     if (!process.argv.includes("--keep")) {
       rmSync(work, { recursive: true, force: true });

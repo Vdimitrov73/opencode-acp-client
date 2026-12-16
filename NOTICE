@@ -1,0 +1,9 @@
+opencode-acp-client
+
+The root package and CLI are licensed under the MIT License; see LICENSE.
+
+Parts of `opencode-vibe-provider` are adapted from PVLPM/opencode-vibe-agent
+(https://github.com/PVLPM/opencode-vibe-agent) under the MIT License. The
+complete upstream attribution and license text are in
+`opencode-vibe-provider/NOTICE`, which is distributed with the provider
+package.
