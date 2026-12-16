@@ -2,7 +2,8 @@
  * Reusable ACP core facade (consumers: the diagnostic CLI and the OpenCode
  * provider plugin over `opencode-acp-client/vibe`).
  *
- * Contract: docs/plan/20261124-opencode-vibe-plugin/architecture.md section 3.
+ * Contract: the provider-plugin architecture record, section 3 (archived at tag
+ * `archive/process-docs-pre-v0.2.0`).
  * This module only composes the existing modules (core, logging, config,
  * process, acp, session, state, permissions); it never forks ACP logic and
  * imports nothing from src/cli. That invariant is enforced by

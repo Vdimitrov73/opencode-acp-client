@@ -325,7 +325,6 @@ src/{core,acp,process,session,state,permissions,config,logging}/
 opencode-vibe-provider/  OpenCode vibe-agent plugin (own package + lockfile)
 tests/fake-agent/  deterministic ACP peer for every test suite
 docs/              architecture, distribution, provider, troubleshooting, QA record
-docs/archive/      archived removed-component design history
 ```
 
 ## License

@@ -167,5 +167,6 @@ install after every root rebuild so the copy includes the fresh `dist/`.
 - Windows/macOS code paths are unit-tested (including the win32 send-key and
   VT-capability paths with simulated `process.platform`/env) but were not
   exercised on those hosts in this repository; the legacy-conhost behavior is
-  reproduced from the ink/flush analysis in
-  `docs/debug/20261124-windows-tui.md`, not from a captured Windows session.
+  reproduced from the archived ink/flush analysis (tag
+  `archive/process-docs-pre-v0.2.0`, file `20261124-windows-tui.md`), not from a
+  captured Windows session.

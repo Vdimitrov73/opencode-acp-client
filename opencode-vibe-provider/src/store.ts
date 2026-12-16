@@ -12,7 +12,8 @@
  * Effect API exists, but its promise-context shape is unverified from
  * this plugin's ctx; the config-dir file matches the catalogue-cache
  * precedent and is testable without a live host. Recorded as a bounded
- * deviation in docs/implementation-roadmap.md (R11 notes).
+ * deviation in the implementation roadmap (R11 notes), archived at tag
+ * `archive/process-docs-pre-v0.2.0`.
  *
  * Limitation (reviewed 2026-12-15): saves hold an exclusive cross-process
  * lock and poll synchronously (Atomics.wait) up to lockWaitMs (default 5 s),

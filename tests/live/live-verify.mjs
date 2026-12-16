@@ -13,7 +13,7 @@
 //   4  Windows only: kill the client abruptly and record whether vibe-acp and
 //      the terminal child survive (POSIX prints SKIP).
 //
-// Every phase writes docs/review/live-phase<N>.json and prints PASS/FAIL lines.
+// Every phase builds a live-phase<N>.json evidence record and prints PASS/FAIL lines.
 // Exit codes: 0 all asserted steps passed, 1 a step failed, 2 usage error.
 //
 // Safety: no credential, config or dotenv file is read; the child relies on its

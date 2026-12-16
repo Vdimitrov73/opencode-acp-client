@@ -87,11 +87,12 @@ routes through this client. They do not constrain the agent's own tools.
 - `src/acp/path-guard.ts` and `src/acp/terminal.ts` apply only to ACP reverse
   requests: `fs/read_text_file`, `fs/write_text_file` and `terminal/*`. In vibe
   3.1.2 local mode the harness does not send those requests for its builtin
-  tools. Live evidence: in `docs/review/live-phase2.json` the model edited
+  tools. Live evidence: in the archived phase-2 live record (tag
+  `archive/process-docs-pre-v0.2.0`, file `live-phase2.json`) the model edited
   `hello.txt` and ran a command while `fsWrites=[]` and `terminalCreates=0`;
   vibe's session log for that turn names `file_system.read_file`,
   `file_system.edit` and `file_system.bash`. On win32 the same run recorded
-  `acpTerminalObserved=false` (`docs/review/live-phase4.json`).
+  `acpTerminalObserved=false` (`live-phase4.json` in the same archive).
 - Therefore the client's path jail does not constrain Vibe's own tool
   execution. The control point for agent-side operations is Vibe's own
   permission system (`session/request_permission`), which the consumer
@@ -107,9 +108,10 @@ routes through this client. They do not constrain the agent's own tools.
   filesystem permissions, Vibe's own configuration and allow/deny settings, and
   running in a container or VM if needed - is the user's responsibility, not
   this client's.
-- Details: `docs/review/real-vibe-compatibility-audit.md` finding F2 and the
-  security observations in section 7; evidence
-  `docs/review/live-phase2.json` and `docs/review/live-phase4.json`.
+- Details: finding F2 in the archived real-vibe compatibility audit plus its
+  section 7 security observations, and the archived live evidence
+  `live-phase2.json` / `live-phase4.json` (all at tag
+  `archive/process-docs-pre-v0.2.0`).
 
 ## Credential isolation
 
@@ -247,7 +249,8 @@ Never include API keys, tokens or the contents of `~/.vibe`.
 
 ## B1: advisory reachability in provider production dependencies
 
-Origin: `docs/Independent audit opencode-acp-client.md` B1 (lines 34-39).
+Origin: the independent audit, B1 (lines 34-39), archived at tag
+`archive/process-docs-pre-v0.2.0`.
 Full trace: `docs/plan/20261216-v020-source-release/research/b1-reachability.md`
 (plan 20261216-v020-source-release, task T03).
 
