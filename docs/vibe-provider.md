@@ -29,9 +29,9 @@ agent loop and tools; OpenCode keeps sessions, permissions UI and accounting.
 
 From a checkout of this repository. This is a source-checkout-only
 distribution: both package manifests are private, the provider uses the local
-`file:..` dependency, and neither package is published to npm. The root facade
-and CLI require Node.js >= 20; the provider requires Node.js >= 22.19.0 (its
-OpenCode v2 host SDK's `@effect/platform-node`/`undici` 8 dependency declares
+`file:..` dependency, and neither package is published to npm. Both packages
+require Node.js >= 22.19.0 (the provider's OpenCode v2 host SDK
+`@effect/platform-node`/`undici` 8 dependency declares
 that floor).
 
 ```sh

@@ -10,8 +10,8 @@ discovery, limits, and internals: [`docs/vibe-provider.md`](../docs/vibe-provide
 
 - Node.js >= 22.19.0 (verified with Node 22.24.0). The provider's OpenCode v2
   host SDK (`@opencode/plugin` -> `@opencode/util` -> `@effect/platform-node`
-  -> `undici` 8) declares this floor, so Node 20 is not supported for the
-  provider. The root facade and CLI still support Node >= 20.
+  -> `undici` 8) declares this floor; the root facade and CLI declare the same
+  floor in `engines`, so one Node version serves both packages.
 - OpenCode **v2** with the V2 plugin API (`@opencode/plugin@^2.0.0`). The V1
   API and any v3+ runtime are out of scope.
 - The official Vibe CLI, installed and authenticated, providing `vibe-acp`
@@ -97,8 +97,7 @@ cd opencode-vibe-provider && npm test   # unit + fake-agent integration +
 node ../dist/cli/main.js --check        # root diagnostic against real vibe-acp
 ```
 
-The provider tests need Node.js >= 22.19.0; the root diagnostic needs
-Node.js >= 20.
+Both packages need Node.js >= 22.19.0.
 
 ## License
 
