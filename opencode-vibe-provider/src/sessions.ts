@@ -98,7 +98,7 @@ import { readingFor } from "./cost.js";
 
 const COMPACT_COMMAND = "/compact";
 const CHECKPOINT_OPEN = "<conversation-checkpoint>";
-const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000;
+const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
 const DEFAULT_MAX_ENTRIES = 50;
 /** Pre-acceptance steers recorded per turn (N6 bound). */
 const MAX_PENDING_STEERS = 16;
@@ -180,7 +180,7 @@ export interface SessionRegistryDeps {
   readonly getPrice?: (modelId: string) => Price | undefined;
   /** Session spend moved (USD, 6dp-rounded); fires only on movement. */
   readonly onCost?: (sessionID: string, usd: number) => void;
-  /** Idle retirement in ms; 0 disables. Default 15 minutes. */
+  /** Idle retirement in ms; 0 disables. Default 5 minutes. */
   readonly idleTimeoutMs?: number;
   /** Prompt inactivity window forwarded to the facade config (default 300 s there). */
   readonly promptIdleTimeoutMs?: number;
@@ -214,7 +214,7 @@ export interface SessionRegistryDeps {
     servers(sessionID: string): readonly import("vibe-acp-client/vibe").McpServerEntry[];
     reply(sessionID: string, rpcId: string, result: BridgeResult): void;
   };
-  /** Prestart spare enabled (default true; R17). */
+  /** Prestart spare enabled (default true; Wave 3). */
   readonly prestart?: boolean;
   /**
    * Host-tools advertising mode (R15): undefined/null = off (Phase 3
@@ -262,6 +262,8 @@ interface LiveEntry {
   acceptedTurn: boolean;
   /** A dispatch (or parked continuation) is in flight; retirement waits. */
   turnInFlight: boolean;
+  /** Pending host elicitation/question requests; retirement waits. */
+  pendingElicitations: number;
   turnSignal?: AbortSignal;
   checkedModel?: string;
   balance?: Balance;
@@ -556,6 +558,7 @@ export class SessionRegistry {
     | undefined;
   private spareWarming = false;
   private spareWarmPromise: Promise<void> | undefined;
+  private spareDisposePromise: Promise<void> | undefined;
   private loaded = false;
   /** Session ids this process deleted since the last save (store tombstones). */
   private deletedIDs = new Set<string>();
@@ -742,6 +745,7 @@ export class SessionRegistry {
     this.disposed = true;
     await this.spareWarmPromise?.catch(() => undefined);
     await this.disposeSpare().catch(() => undefined);
+    await this.spareDisposePromise?.catch(() => undefined);
     await this.ensureLoaded().catch(() => undefined);
     const entries = [...this.entries.values()];
     for (const [sessionID, entry] of this.entries) {
@@ -1410,8 +1414,13 @@ export class SessionRegistry {
   }
 
   private async warmSpareNow(cwd: string): Promise<void> {
-    if (this.deps.prestart === false || this.spare !== undefined || this.spareWarming || this.disposed) {
+    if (this.deps.prestart === false || this.spareWarming || this.disposed) {
       return;
+    }
+    if (this.spare !== undefined) {
+      if (this.spareAlive(this.spare.agent)) return;
+      await this.disposeSpare(this.spare);
+      if (this.disposed) return;
     }
     this.spareWarming = true;
     const holder: {
@@ -1482,24 +1491,61 @@ export class SessionRegistry {
     spare.timer.unref?.();
   }
 
-  private async disposeSpare(
+  private spareAlive(agent: VibeAgent): boolean {
+    const manager = agent.processManager as unknown as {
+      readonly liveCount?: unknown;
+      readonly liveHandles?: unknown;
+    };
+    if (typeof manager.liveCount === "number") return manager.liveCount > 0;
+    if (typeof manager.liveHandles === "function") {
+      try {
+        const handles = (manager.liveHandles as () => unknown)();
+        if (Array.isArray(handles)) {
+          return handles.some(
+            (handle) => (handle as { readonly running?: unknown }).running !== false,
+          );
+        }
+      } catch {
+        return true;
+      }
+    }
+    return true;
+  }
+
+  private disposeSpare(
     spare: NonNullable<SessionRegistry["spare"]> | undefined = this.spare,
   ): Promise<void> {
-    if (spare === undefined) return;
+    if (spare === undefined) return this.spareDisposePromise ?? Promise.resolve();
     if (spare.timer !== null) clearTimeout(spare.timer);
+    spare.timer = null;
     if (this.spare === spare) this.spare = undefined;
-    try {
-      await spare.agent.dispose();
-    } catch {
-      // Bounded teardown.
-    }
-    spare.untrack?.();
+    const work = (async (): Promise<void> => {
+      try {
+        await spare.agent.dispose();
+      } catch {
+        // Bounded teardown.
+      }
+      try {
+        spare.untrack?.();
+      } catch {
+        // Untrack is best-effort during teardown.
+      }
+    })();
+    this.spareDisposePromise = work;
+    const clear = (): void => {
+      if (this.spareDisposePromise === work) this.spareDisposePromise = undefined;
+    };
+    void work.then(clear, clear);
+    return work;
   }
 
   private followSpare(cwd: string): void {
     if (this.deps.prestart === false) return;
     if (this.spare !== undefined && !this.sameCwd(this.spare.cwd, cwd)) {
-      void this.disposeSpare().then(() => this.warmSpare(cwd));
+      const stale = this.spare;
+      void this.disposeSpare(stale).then(() => {
+        if (!this.disposed) this.warmSpare(cwd);
+      });
       return;
     }
     if (this.spare === undefined) this.warmSpare(cwd);
@@ -1970,6 +2016,14 @@ export class SessionRegistry {
       // turnInFlight stays true until continueParked settles it.
       live.turnSignal = undefined;
       live.recovering = false;
+      if (
+        live.park === undefined &&
+        !this.disposed &&
+        this.entries.get(live.sessionID) === live &&
+        !live.turnInFlight
+      ) {
+        this.touch(live, input.sessionID);
+      }
     }
   }
 
@@ -2126,6 +2180,7 @@ export class SessionRegistry {
       pendingSteers: new Set<string>(),
       acceptedTurn: false,
       turnInFlight: false,
+      pendingElicitations: 0,
       idleTimer: null,
       bridge: { current: null },
       onEvent: { current: null },
@@ -2145,25 +2200,56 @@ export class SessionRegistry {
     };
     const entryPermission: PermissionHandler = (request) =>
       entry.bridge.current?.(request) ?? Promise.resolve({ kind: "deny" as const });
+    const runElicitation = async (request: unknown): Promise<unknown> => {
+      entry.pendingElicitations += 1;
+      if (entry.idleTimer !== null) {
+        clearTimeout(entry.idleTimer);
+        entry.idleTimer = null;
+      }
+      try {
+        if (this.deps.elicitation !== undefined) {
+          return await this.deps.elicitation(request, {
+            sessionID: entry.sessionID,
+            signal: entry.turnSignal ?? new AbortController().signal,
+          });
+        }
+        return { action: "decline" as const };
+      } finally {
+        entry.pendingElicitations -= 1;
+        if (
+          entry.pendingElicitations === 0 &&
+          !this.disposed &&
+          this.entries.get(entry.sessionID) === entry &&
+          !entry.turnInFlight &&
+          entry.activeTurn === undefined &&
+          entry.park === undefined
+        ) {
+          this.touch(entry, entry.sessionID);
+        }
+      }
+    };
     const bridgeServers = this.bridgeServers(input.sessionID);
     let agent: VibeAgent;
     const spare = this.spare;
-    if (spare !== undefined && this.sameCwd(spare.cwd, input.cwd)) {
+    if (
+      spare !== undefined &&
+      this.sameCwd(spare.cwd, input.cwd) &&
+      this.spareAlive(spare.agent)
+    ) {
       // Adopt the prestart spare (R17): rewire its holder to this entry,
       // then warm the next one behind the adoption.
       this.spare = undefined;
       if (spare.timer !== null) clearTimeout(spare.timer);
       spare.holder.onEvent = entryOnEvent;
       spare.holder.permission = entryPermission;
-      spare.holder.elicitation = (request: unknown) =>
-        this.deps.elicitation?.(request, {
-          sessionID: entry.sessionID,
-          signal: entry.turnSignal ?? new AbortController().signal,
-        }) ?? Promise.resolve({ action: "decline" as const });
+      spare.holder.elicitation = (request: unknown) => runElicitation(request);
       agent = spare.agent;
       entry.untrack = spare.untrack;
-      void this.warmSpareNow(input.cwd).catch(() => undefined);
+      this.warmSpare(input.cwd);
     } else {
+      if (spare !== undefined && this.sameCwd(spare.cwd, input.cwd)) {
+        await this.disposeSpare(spare);
+      }
       agent = await createAgent({
         projectDir: input.cwd,
         // No client fs/terminal in plugin mode (see language-model.ts).
@@ -2175,11 +2261,7 @@ export class SessionRegistry {
           ...(this.deps.elicitation === undefined
             ? {}
             : {
-                elicitationCreate: (request: unknown) =>
-                  this.deps.elicitation?.(request, {
-                    sessionID: entry.sessionID,
-                    signal: entry.turnSignal ?? new AbortController().signal,
-                  }) as never,
+                elicitationCreate: (request: unknown) => runElicitation(request) as never,
               }),
         },
         permissionHandler: entryPermission,
@@ -2247,6 +2329,13 @@ export class SessionRegistry {
       if (loaded === undefined) {
         if (retired.inflight !== undefined) {
           await this.refuseUnproven(entry, loadError);
+        } else {
+          this.deps.onNotice?.(
+            "warning",
+            `vibe-agent: could not reopen Vibe session ${retired.vibeSessionId} with session/load${
+              loadError === undefined ? "" : ` (${errorText(loadError)})`
+            }; starting a new Vibe session seeded with the OpenCode history.`,
+          );
         }
         // Without an inflight marker a failed resume re-seeds (below).
       } else {
@@ -2294,6 +2383,7 @@ export class SessionRegistry {
       entry.pendingRevertCut = undefined;
       await this.applyRevertLive(entry, cut);
     }
+    this.touch(entry, input.sessionID);
     return entry;
   }
 
@@ -2627,8 +2717,15 @@ export class SessionRegistry {
     if (this.disposed) return;
     const entry = this.entries.get(sessionID);
     if (entry?.kind !== "live") return;
-    if (entry.turnInFlight || entry.activeTurn !== undefined || entry.park !== undefined) {
-      // Never dispose a session mid-turn (F2): re-arm and revisit later.
+    if (
+      entry.turnInFlight ||
+      entry.activeTurn !== undefined ||
+      entry.park !== undefined ||
+      entry.pendingElicitations > 0 ||
+      this.locks.has(sessionID)
+    ) {
+      // Never dispose a session mid-turn, with a queued turn, a bridged
+      // call or a pending question: re-arm and revisit later.
       this.touch(entry, sessionID);
       return;
     }

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createProviderPlugin } from "../../src/index.js";
 import { CWD_HEADER, VibeLanguageModel } from "../../src/language-model.js";
 import { PROVIDER_ID } from "../../src/publish.js";
+import { makeStubCreateAgent } from "../helpers/stub-agent.js";
 
 const dirs: string[] = [];
 
@@ -312,4 +313,71 @@ describe("provider plugin setup", () => {
     const skillWarnings = writes.filter((line) => line.includes("skill.disabled"));
     expect(skillWarnings).toHaveLength(1);
   });
+
+  it("warms one prestart spare at activation when runtime resolution succeeds", async () => {
+    const sessionDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
+    dirs.push(sessionDir);
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const { ctx } = makeContext(sessionDir);
+    const plugin = createProviderPlugin({
+      projectDir: sessionDir,
+      settingsPath: join(sessionDir, "vibe-agent.json"),
+      catalogCachePath: join(sessionDir, "catalog.json"),
+      sessionStorePath: join(sessionDir, "sessions.json"),
+      attachmentDir: join(sessionDir, "attachments"),
+      createAgent: stub.createAgent,
+      discover: async () => ({
+        kind: "ok",
+        image: true,
+        models: [{ id: "fake-model-a", thinking: ["low"] }],
+      }),
+    });
+    const cleanup = await plugin.setup(ctx as never);
+    if (cleanup === undefined) throw new Error("setup must return a cleanup");
+    await waitFor(() => expect(stub.calls.creates).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(stub.calls.creates).toBe(1);
+    expect(stub.calls.options[0]?.projectDir).toBe(sessionDir);
+    expect(stub.calls.prompts).toEqual([]);
+    await cleanup();
+    expect(stub.calls.disposed).toBe(1);
+  });
+
+  it("does not warm a prestart spare when runtime resolution degrades", async () => {
+    const sessionDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
+    dirs.push(sessionDir);
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const { ctx } = makeContext(sessionDir);
+    const plugin = createProviderPlugin({
+      projectDir: sessionDir,
+      settingsPath: join(sessionDir, "vibe-agent.json"),
+      catalogCachePath: join(sessionDir, "catalog.json"),
+      sessionStorePath: join(sessionDir, "sessions.json"),
+      attachmentDir: join(sessionDir, "attachments"),
+      createAgent: stub.createAgent,
+      discover: async () => ({
+        kind: "placeholder",
+        modelId: "vibe-not-installed",
+        text: "install it",
+      }),
+    });
+    const cleanup = await plugin.setup(ctx as never);
+    if (cleanup === undefined) throw new Error("setup must return a cleanup");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(stub.calls.creates).toBe(0);
+    await cleanup();
+  });
 });
+
+async function waitFor(assertion: () => void): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    try {
+      assertion();
+      return;
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+}

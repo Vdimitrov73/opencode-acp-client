@@ -189,12 +189,24 @@ describe("resolveOptions", () => {
     });
   });
 
-  it("defaults concurrency and maps idle minutes", () => {
-    expect(resolveOptions({}, {}).options.concurrency).toBe(2);
+  it("defaults concurrency, prestart true and idleTimeout 5 minutes, and maps disable values", () => {
+    const defaults = resolveOptions({}, {}).options;
+    expect(defaults.concurrency).toBe(2);
+    expect(defaults.prestart).toBe(true);
+    expect(defaults.idleTimeout).toBe(5);
+    expect(defaults.idleTimeoutMs).toBe(300_000);
     expect(
       resolveOptions({ idleTimeoutMinutes: 2 }, {}).options.idleTimeoutMs,
     ).toBe(120_000);
     expect(resolveOptions({ idleTimeoutMinutes: false }, {}).options.idleTimeoutMs).toBe(0);
+    expect(resolveOptions({ idleTimeout: 0 }, {}).options.idleTimeoutMs).toBe(0);
+    expect(resolveOptions({ idleTimeout: false }, {}).options.idleTimeoutMs).toBe(0);
+    expect(resolveOptions({ prestart: false }, {}).options.prestart).toBe(false);
+    expect(resolveOptions({}, { prestart: false, idleTimeout: false }).options).toMatchObject({
+      prestart: false,
+      idleTimeout: false,
+      idleTimeoutMs: 0,
+    });
   });
 
   it("passes promptIdleTimeoutMs through (file wins) and ignores invalid values", () => {

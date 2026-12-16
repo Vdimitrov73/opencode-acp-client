@@ -21,6 +21,8 @@ import { opencodeConfigOf } from "./instructions.js";
 
 export const SETTINGS_FILE = "vibe-agent.json";
 export const CATALOG_CACHE_FILE = "vibe-agent-catalog.json";
+export const DEFAULT_PRESTART = true;
+export const DEFAULT_IDLE_TIMEOUT_MINUTES = 5;
 const MAX_SETTINGS_BYTES = 256 * 1024;
 
 const SHARED_KEYS = [
@@ -68,10 +70,10 @@ export interface ResolvedOptions {
   readonly binary?: string;
   readonly args?: readonly string[];
   readonly bridgeBinary?: string;
-  readonly prestart?: boolean;
-  readonly idleTimeout?: number | false;
+  readonly prestart: boolean;
+  readonly idleTimeout: number | false;
   readonly minVersion?: string | null;
-  readonly idleTimeoutMs?: number;
+  readonly idleTimeoutMs: number;
   readonly concurrency: number;
   /** Prompt inactivity window forwarded to the facade (default: facade's 300 s). */
   readonly promptIdleTimeoutMs?: number;
@@ -159,7 +161,7 @@ function decodeSettings(
       out["idleTimeout"] = idleTimeout;
     } else {
       warnings.push(
-        `${source}: "idleTimeout" must be a non-negative number or false and is ignored`,
+        `${source}: "idleTimeout" must be a positive number of minutes, 0, or false and is ignored`,
       );
     }
   }
@@ -174,7 +176,7 @@ function decodeSettings(
       out["idleTimeoutMinutes"] = idle;
     } else {
       warnings.push(
-        `${source}: "idleTimeoutMinutes" must be a non-negative number or false and is ignored`,
+        `${source}: "idleTimeoutMinutes" must be a positive number of minutes, 0, or false and is ignored`,
       );
     }
   }
@@ -327,25 +329,23 @@ export function resolveOptions(
   const fileIdle = file.idleTimeout !== undefined ? file.idleTimeout : file.idleTimeoutMinutes;
   const pluginIdle =
     plugin.idleTimeout !== undefined ? plugin.idleTimeout : plugin.idleTimeoutMinutes;
-  const idle = pick(fileIdle, pluginIdle);
+  const idle = pick(fileIdle, pluginIdle) ?? DEFAULT_IDLE_TIMEOUT_MINUTES;
   const bridgeBinary = pick(file.bridgeBinary, plugin.bridgeBinary);
-  const prestart = pick(file.prestart, plugin.prestart);
+  const prestart = pick(file.prestart, plugin.prestart) ?? DEFAULT_PRESTART;
   const hostTools = pick(file.hostTools, plugin.hostTools);
+  const idleTimeoutMs =
+    idle === false || idle === 0 ? 0 : Math.floor(idle * 60_000);
   return {
     options: {
       ...(binary !== undefined && isExistingAbsoluteFile(binary) ? { binary } : {}),
       ...pick(file.args, plugin.args) !== undefined ? { args: pick(file.args, plugin.args) } : {},
       ...(bridgeBinary === undefined ? {} : { bridgeBinary }),
-      ...(prestart === undefined ? {} : { prestart }),
-      ...(idle === undefined ? {} : { idleTimeout: idle }),
+      prestart,
+      idleTimeout: idle,
+      idleTimeoutMs,
       ...pick(file.minVersion, plugin.minVersion) !== undefined
         ? { minVersion: pick(file.minVersion, plugin.minVersion) }
         : {},
-      ...(idle === false || idle === 0
-        ? { idleTimeoutMs: 0 }
-        : typeof idle === "number" && idle > 0
-          ? { idleTimeoutMs: Math.floor(idle * 60_000) }
-          : {}),
       concurrency: pick(file.concurrency, plugin.concurrency) ?? 2,
       ...pick(file.promptIdleTimeoutMs, plugin.promptIdleTimeoutMs) !== undefined
         ? { promptIdleTimeoutMs: pick(file.promptIdleTimeoutMs, plugin.promptIdleTimeoutMs) }

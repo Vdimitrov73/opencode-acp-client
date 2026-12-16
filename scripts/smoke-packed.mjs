@@ -152,6 +152,7 @@ async function main() {
         "package/NOTICE",
         "package/README.md",
         "package/dist/index.js",
+        "package/dist/tui.js",
         "package/dist/bridge.mjs",
         "package/skills/vibe-agent-host-tools/SKILL.md",
       ],
@@ -211,6 +212,7 @@ async function main() {
       "opencode-vibe-provider",
     );
     assertExists(join(installedProvider, "dist", "index.js"), "installed provider entry");
+    assertExists(join(installedProvider, "dist", "tui.js"), "installed TUI entry");
     assertExists(join(installedProvider, "dist", "bridge.mjs"), "installed bridge script");
     assertExists(
       join(installedProvider, "skills", "vibe-agent-host-tools", "SKILL.md"),
@@ -283,7 +285,9 @@ async function main() {
           "if (pkg.version !== " + JSON.stringify(installedManifest.version) + ") throw new Error('unexpected facade version ' + pkg.version); " +
           "const m = await import('./dist/index.js'); " +
           "if (m.default === undefined || m.default === null) throw new Error('provider default export missing'); " +
-          "console.log('provider import ok: ' + typeof m.default + ' facade ' + pkg.name + '@' + pkg.version);",
+          "const t = await import('./dist/tui.js'); " +
+          "if (t.default === undefined || t.default === null || typeof t.default.setup !== 'function') throw new Error('TUI default export missing'); " +
+          "console.log('provider import ok: ' + typeof m.default + ' facade ' + pkg.name + '@' + pkg.version + ' tui ' + typeof t.default.setup);",
       ],
       { cwd: installedProvider },
     );

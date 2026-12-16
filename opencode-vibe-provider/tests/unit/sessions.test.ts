@@ -169,9 +169,16 @@ describe("SessionRegistry", () => {
     expect(stub.calls.prompts[1]).toBe("second");
   });
 
-  it("re-seeds when the retired Vibe session cannot be loaded", async () => {
+  it("re-seeds with one warning when the retired Vibe session cannot be loaded", async () => {
     const stub = makeStubCreateAgent({ chunks: ["ok"], failLoad: true });
-    const registry = makeRegistry(stub, 30);
+    const notices: Array<{ level: string; message: string }> = [];
+    const registry = new SessionRegistry({
+      createAgent: stub.createAgent,
+      idleTimeoutMs: 30,
+      prestart: false,
+      onNotice: (level, message) => notices.push({ level, message }),
+    });
+    registries.push(registry);
 
     await registry.run(runInput("ses-1", ["first"]));
     await new Promise((resolve) => setTimeout(resolve, 90));
@@ -181,6 +188,154 @@ describe("SessionRegistry", () => {
     expect(stub.calls.loads).toEqual(["sess-stub"]);
     expect(stub.calls.prompts[1]).toContain("User: first");
     expect(stub.calls.prompts[1]).toContain("User: second");
+    const warnings = notices.filter((notice) => notice.level === "warning");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.message).toContain("session/load");
+  });
+
+  it("never idle-retires while a host elicitation or question is pending", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    let questionHandler:
+      | ((request: unknown) => Promise<unknown>)
+      | undefined;
+    const createAgent = async (
+      options: Parameters<typeof stub.createAgent>[0],
+    ) => {
+      questionHandler = (
+        options.handlers as
+          | { elicitationCreate?: (request: unknown) => Promise<unknown> }
+          | undefined
+      )?.elicitationCreate;
+      return stub.createAgent(options);
+    };
+    let releaseQuestion: (() => void) | undefined;
+    const pending = new Promise<void>((resolve) => {
+      releaseQuestion = resolve;
+    });
+    const registry = new SessionRegistry({
+      createAgent,
+      idleTimeoutMs: 30,
+      prestart: false,
+      elicitation: async () => {
+        await pending;
+        return { action: "decline" as const };
+      },
+    });
+    registries.push(registry);
+
+    await registry.run(runInput("ses-elicit-idle", ["first"]));
+    expect(questionHandler).toBeTypeOf("function");
+    const asked = questionHandler?.({ mode: "form", message: "Pick" });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(stub.calls.disposed).toBe(0);
+
+    releaseQuestion?.();
+    await asked;
+    await viWaitFor(() => expect(stub.calls.disposed).toBe(1));
+  });
+
+  it("retires an unadopted prestart spare after idleTimeout without restarting it", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const registry = new SessionRegistry({
+      createAgent: stub.createAgent,
+      idleTimeoutMs: 30,
+    });
+    registries.push(registry);
+
+    registry.warmSpare("/tmp/opencode-spare-idle");
+    await viWaitFor(() => expect(stub.calls.creates).toBe(1));
+    await viWaitFor(() => expect(stub.calls.disposed).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(stub.calls.creates).toBe(1);
+  });
+
+  it("adopts a prestart spare and replaces it after adoption", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const registry = new SessionRegistry({
+      createAgent: stub.createAgent,
+      idleTimeoutMs: 0,
+      prestart: true,
+    });
+    registries.push(registry);
+    registry.warmSpare("/tmp/opencode-spare-adopt");
+    await viWaitFor(() => expect(stub.calls.creates).toBe(1));
+
+    const result = await registry.run({
+      ...runInput("ses-adopt", ["hello"]),
+      cwd: "/tmp/opencode-spare-adopt",
+    });
+    expect(result.text).toBe("ok");
+    expect(stub.calls.prompts).toHaveLength(1);
+    // The adopted spare served the turn; one replacement spare warms behind.
+    await viWaitFor(() => expect(stub.calls.creates).toBe(2));
+  });
+
+  it("does not restart a failed spare in a loop; the next real session spawns normally", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    let attempts = 0;
+    const createAgent = async (
+      options: Parameters<typeof stub.createAgent>[0],
+    ) => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("spare initialize failed");
+      return stub.createAgent(options);
+    };
+    const registry = new SessionRegistry({
+      createAgent,
+      idleTimeoutMs: 0,
+      prestart: true,
+    });
+    registries.push(registry);
+
+    registry.warmSpare("/tmp/opencode-spare-fail");
+    await viWaitFor(() => expect(attempts).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(attempts).toBe(1);
+
+    const result = await registry.run({
+      ...runInput("ses-after-spare-fail", ["hello"]),
+      cwd: "/tmp/opencode-spare-fail",
+    });
+    expect(result.text).toBe("ok");
+    expect(stub.calls.prompts).toHaveLength(1);
+    expect(attempts).toBeGreaterThanOrEqual(2);
+  });
+
+  it("skips an exited prestart spare and lets the real session cold-spawn normally", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    let attempts = 0;
+    const createAgent = async (
+      options: Parameters<typeof stub.createAgent>[0],
+    ) => {
+      const agent = await stub.createAgent(options);
+      attempts += 1;
+      if (attempts === 1) {
+        return {
+          ...agent,
+          processManager: { liveCount: 0, liveHandles: () => [], killAllSync: () => 0 },
+        } as never;
+      }
+      return agent;
+    };
+    const registry = new SessionRegistry({
+      createAgent,
+      idleTimeoutMs: 0,
+      prestart: true,
+    });
+    registries.push(registry);
+
+    registry.warmSpare("/tmp/opencode-spare-exited");
+    await viWaitFor(() => expect(stub.calls.creates).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(stub.calls.creates).toBe(1);
+
+    const result = await registry.run({
+      ...runInput("ses-after-spare-exit", ["hello"]),
+      cwd: "/tmp/opencode-spare-exited",
+    });
+    expect(result.text).toBe("ok");
+    expect(stub.calls.prompts).toHaveLength(1);
+    await viWaitFor(() => expect(stub.calls.creates).toBeGreaterThanOrEqual(2));
   });
 
   it("keeps an unverified marker after a failed turn and refuses the next turn without replay proof", async () => {

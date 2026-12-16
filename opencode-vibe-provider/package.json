@@ -30,7 +30,8 @@
     "NOTICE"
   ],
   "exports": {
-    ".": "./dist/index.js"
+    ".": "./dist/index.js",
+    "./tui": "./dist/tui.js"
   },
   "engines": {
     "node": ">=22.19.0"

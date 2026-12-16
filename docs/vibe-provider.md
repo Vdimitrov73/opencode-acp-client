@@ -97,10 +97,10 @@ Options (all optional):
 | `args` | Extra argv for `vibe-acp` (list of strings). |
 | `bridgeBinary` | Optional Node.js executable used to run the host-tools bridge (absolute path or PATH name, resolved at activation; an invalid value disables the bridge with a notice). |
 | `hostTools` | Host-tool allowlist for the bridge: a list of OpenCode tool names, or `null`/absent to disable it. Works from plugin options or `vibe-agent.json`; the file wins. |
-| `prestart` | Set `false` to disable the warmed prestart spare process (default enabled). |
-| `idleTimeout` | Alias for `idleTimeoutMinutes` (minutes before an idle persistent session's Vibe child is retired; `false`/`0` never retires). |
+| `prestart` | Warm at most one spare `vibe-acp` child for the workspace at activation; `true` by default, `false` disables it. A session in that directory adopts the spare and warms the next one. A failed or exited spare is never restarted in a loop; the next real session cold-spawns normally. |
+| `idleTimeout` | Minutes of continuous session idleness before the session's `vibe-acp` child (and an unadopted prestart spare) is retired; default `5`. Must be a positive number, `0`, or `false` to disable. Idleness excludes running/queued turns, in-flight bridged calls and pending elicitations/questions. |
 | `minVersion` | Runtime floor for the outdated placeholder (default `3.2.0`); `null` disables the check. |
-| `idleTimeoutMinutes` | Minutes before an idle persistent session's Vibe child is retired (resume reopens it); `false`/`0` never retires; default 15 (deliberately longer than PVLPM's 5-minute `idleTimeout` default; recorded 2026-12-13 - the value only trades cold-start latency against idle `vibe-acp` processes). |
+| `idleTimeoutMinutes` | Legacy alias for `idleTimeout` (same default `5` minutes; `false`/`0` never retires). |
 | `concurrency` | Parallel model calls (one subprocess each); default 2, invalid values fall back to 2. |
 | `promptIdleTimeoutMs` | Silence window for a streaming prompt before it is cancelled (default 300000, the facade default; invalid values are ignored with a warning). Turns with ongoing updates are not bounded by total duration. |
 | `elicitationUnseenGraceMs` | Seconds-converted ms a Vibe question form may stay unanswered before the bridge cancels it and lets Vibe continue in chat (default 120000; see F13 limitation below). |
@@ -141,8 +141,9 @@ either streams the install/upgrade command as the reply and spawns nothing.
    `[attachment: <media type>]` labels); later turns deliver only
    undelivered user messages, tracked by count + per-message hash.
    `setModel`/`setConfigOption("thinking", …)` are applied only when they
-   change. Idle sessions retire after `idleTimeoutMinutes` (default 15) to
-   a tombstone and resume via `session/load`; a failed resume re-seeds. A
+   change. Idle sessions retire after `idleTimeout` (default 5 minutes) to
+   a tombstone; the next message spawns a fresh child and reopens via
+   `session/load`, and a failed resume re-seeds with one warning. A
    turn that throws after its prompt was sent poisons the entry (next turn
    re-seeds instead of risking a replay). Requests without a session id
    fall back to the pre-Tier-2 ephemeral path: one throwaway session per
@@ -236,10 +237,12 @@ either streams the install/upgrade command as the reply and spawns nothing.
   turns catch up in one prompt instead of re-seeding. Unmappable
   boundaries (including inside a packed seed entry with no edge) fall
   back to a seeded restart with a visible notice.
-- **Prestart spare (Phase 3).** One warmed `vibe-acp` child is held per
-  activation for the directory sessions actually spawn in; a same-cwd
-  session adopts it and a replacement warms behind. It rides the same
-  idle clock as sessions.
+- **Prestart spare (Phase 3, Wave 3 defaults).** One warmed `vibe-acp`
+  child is held per activation for the directory sessions actually spawn in
+  (only when runtime resolution succeeds); a same-cwd session adopts it and a
+  replacement warms behind. It rides the same `idleTimeout` clock as
+  sessions. A failed or exited spare is not retried in a loop; the next real
+  session cold-spawns normally. `prestart: false` disables it.
 - **Image input is capability-gated (Phase 2).** When the runtime
   advertises `promptCapabilities.image` and the model is not
   catalogue-marked text-only, delivered messages carry real ACP image
@@ -269,6 +272,15 @@ either streams the install/upgrade command as the reply and spawns nothing.
   the one uncached discovery. Published output limits come from the
   host's `mistral` models.dev record when it claims the model (exact id,
   then a unique agreeing alias), else OpenCode's 32,000 default.
+- **TUI toast entrypoint (Wave 4).** `exports["./tui"]` loads
+  `dist/tui.js`, a pure Node ESM entrypoint that shows at most one startup
+  toast titled `Vibe Agent`: an `error`/`warning` with the install or upgrade
+  command when `vibe-acp` is missing/outdated, or a `warning` naming the
+  ignored entries in `vibe-agent.json`. Healthy installs show nothing. It
+  also relay-subscribes to the provider RPC notice channel (subscribe, then
+  replay `pending`, deduped) so server-side warnings such as exhausted
+  allowances and a degraded host-tools bridge appear once without repeating
+  startup checks.
 - **Bundled host-tools skill (Wave 2).** The package ships
   `skills/vibe-agent-host-tools/SKILL.md` and registers it in-process through
   OpenCode's `ctx.skill.transform` during activation (nothing is written to
