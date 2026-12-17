@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-17
+
+### Changed
+
+- Publish both packages through GitLab CI Trusted Publishing (`publish-npm`), with the root package published before the provider.
+- Install the provider against the freshly packed local facade during pre-publish verification so a new facade version can be verified before it is published on npmjs.org.
+
+### Fixed
+
+- Run the packed-package smoke after the root package is available on npmjs.org, avoiding a pre-publish 404 on the new facade tarball.
+
 ## [0.4.0] - 2026-12-16
 
 ### Added

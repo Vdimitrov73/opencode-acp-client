@@ -89,13 +89,14 @@ verify:
     - 'echo "=== timing: provider runtime versions ==="'
     - node --version
     - npm --version
-    # Provider: install, build (includes host-tools bridge script),
-    # typecheck, and the full test suite (unit + fake-agent integration
-    # + real-server loading when an opencode binary is available).
+    # Provider: install against the freshly packed local root tarball (the
+    # new root version is not on npmjs.org yet), build (includes host-tools
+    # bridge script), typecheck, and the full test suite (unit + fake-agent
+    # integration + real-server loading when an opencode binary is available).
     - cd opencode-vibe-provider
-    - 'echo "=== timing: provider npm ci start @ $(date -u +%FT%TZ) ==="'
-    - npm ci --cache .npm --prefer-offline
-    - 'echo "=== timing: provider npm ci end @ $(date -u +%FT%TZ) ==="'
+    - 'echo "=== timing: provider local install start @ $(date -u +%FT%TZ) ==="'
+    - npm install --no-save --cache .npm --prefer-offline /tmp/packs/vibe-acp-client-*.tgz
+    - 'echo "=== timing: provider local install end @ $(date -u +%FT%TZ) ==="'
     - 'echo "=== timing: provider build/typecheck start @ $(date -u +%FT%TZ) ==="'
     - npm run build
     - npm run typecheck
@@ -114,13 +115,15 @@ verify:
     - cd ..
     # N11: packed-package smoke. Installs root and provider tarballs in clean
     # temp directories with --omit=dev --ignore-scripts, runs root --check
-    # against the fake agent, and proves the provider resolves
-    # vibe-acp-client@0.3.0 from registry.npmjs.org and imports cleanly.
+    # against the fake agent, and proves the provider resolves its published
+    # facade from registry.npmjs.org and imports cleanly. Deferred on the
+    # version-bump commit because the new facade is not on npmjs.org yet;
+    # publish-npm runs it once the root package is live.
     - 'echo "=== timing: packed smoke runtime versions ==="'
     - node --version
     - npm --version
     - 'echo "=== timing: packed smoke start @ $(date -u +%FT%TZ) ==="'
-    - node scripts/smoke-packed.mjs
+    - 'if npm view "vibe-acp-client@$(node -p "require(\"./package.json\").version")" version >/dev/null 2>&1; then node scripts/smoke-packed.mjs; else echo "smoke-packed: deferred until the root version is published"; fi'
     - 'echo "=== timing: packed smoke end @ $(date -u +%FT%TZ) ==="'
 
 verify-windows:
@@ -178,14 +181,18 @@ verify-windows:
     - 'Write-Host "=== timing: root process tests start $(Get-Date -Format o) ==="'
     - npx vitest run tests/unit/process.test.ts
     - 'Write-Host "=== timing: root process tests end $(Get-Date -Format o) ==="'
+    - 'Write-Host "=== timing: root pack start $(Get-Date -Format o) ==="'
+    - npm pack
+    - 'Write-Host "=== timing: root pack end $(Get-Date -Format o) ==="'
     # Same runtime as the root steps: the before_script already resolved
     # Node 22.24.0, so provider install/build/typecheck/tests need no switch.
-    # Provider: install, build (includes host-tools bridge script),
+    # Provider: install against the local root tarball (new facade version is
+    # not on npmjs.org yet), build (includes host-tools bridge script),
     # typecheck, unit tests.
     - cd opencode-vibe-provider
-    - 'Write-Host "=== timing: provider npm ci start $(Get-Date -Format o) ==="'
-    - npm ci --cache .npm --prefer-offline
-    - 'Write-Host "=== timing: provider npm ci end $(Get-Date -Format o) ==="'
+    - 'Write-Host "=== timing: provider local install start $(Get-Date -Format o) ==="'
+    - '$rootTgz = (Get-ChildItem .. -Filter "vibe-acp-client-*.tgz" | Select-Object -First 1).FullName; if (-not $rootTgz) { Write-Host "ERROR: root tarball not found" -ForegroundColor Red; exit 1 }; npm install --no-save --cache .npm --prefer-offline $rootTgz'
+    - 'Write-Host "=== timing: provider local install end $(Get-Date -Format o) ==="'
     - 'Write-Host "=== timing: provider build/typecheck start $(Get-Date -Format o) ==="'
     - npm run build
     - npm run typecheck
@@ -217,14 +224,21 @@ publish-npm:
     - npm publish --provenance --access public
     - |
       PKG_VER=$(node -p "require('./package.json').version")
+      FOUND=0
       for i in $(seq 1 12); do
         if npm view "vibe-acp-client@${PKG_VER}" version >/dev/null 2>&1; then
+          FOUND=1
           break
         fi
         echo "Waiting for vibe-acp-client@${PKG_VER} on npmjs.org..."
         sleep 5
       done
+      if [ "$FOUND" -ne 1 ]; then
+        echo "vibe-acp-client@${PKG_VER} did not appear on npmjs.org; aborting provider publish"
+        exit 1
+      fi
     - cd opencode-vibe-provider
     - npm ci
     - npm run build
+    - node ../scripts/smoke-packed.mjs
     - npm publish --provenance --access public

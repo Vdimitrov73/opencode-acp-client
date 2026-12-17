@@ -94,9 +94,9 @@ jobs:
             exit 1
           fi
 
-      - name: Install provider dependencies
+      - name: Install provider dependencies against local root tarball
         working-directory: opencode-vibe-provider
-        run: npm ci
+        run: npm install --no-save ../vibe-acp-client-*.tgz
 
       - name: Build provider (includes host-tools bridge script)
         working-directory: opencode-vibe-provider
@@ -128,10 +128,17 @@ jobs:
 
       # N11: packed-package smoke. Pack both packages, install each tarball in a
       # clean temp directory with --omit=dev --ignore-scripts, run the root CLI
-      # --check against the fake agent, and prove the provider pulls
-      # vibe-acp-client@0.3.0 from registry.npmjs.org and imports cleanly.
+      # --check against the fake agent, and prove the provider pulls its
+      # published facade from registry.npmjs.org and imports cleanly. Deferred
+      # on a version-bump commit until the root version is published.
       - name: Packed-package smoke (root and provider tarballs)
-        run: node scripts/smoke-packed.mjs
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          if npm view "vibe-acp-client@${VERSION}" version >/dev/null 2>&1; then
+            node scripts/smoke-packed.mjs
+          else
+            echo "smoke-packed: deferred until vibe-acp-client@${VERSION} is published"
+          fi
 
   # N11: Windows leg. The full suite stays on Ubuntu (cost); this job
   # covers the provider build/typecheck/unit tests (incl. the
@@ -169,9 +176,15 @@ jobs:
       - name: Root process unit tests (incl. N11 tree containment)
         run: npx vitest run tests/unit/process.test.ts
 
-      - name: Install provider dependencies
+      - name: Pack root tarball for provider overlay
+        run: npm pack
+
+      - name: Install provider dependencies against local root tarball
         working-directory: opencode-vibe-provider
-        run: npm ci
+        run: |
+          $rootTgz = (Get-ChildItem .. -Filter "vibe-acp-client-*.tgz" | Select-Object -First 1).FullName
+          if (-not $rootTgz) { throw "root tarball not found" }
+          npm install --no-save $rootTgz
 
       - name: Build provider (includes host-tools bridge script)
         working-directory: opencode-vibe-provider

@@ -13,11 +13,11 @@ Distribution is dual-mode around the OpenCode provider plugin:
 
 The repository names and publishes its packages consistently:
 
-- Root package: `vibe-acp-client` at version `0.3.0`, public on npm (no
+- Root package: `vibe-acp-client` at version `0.4.1`, public on npm (no
   `"private": true`), with repository, homepage and issue URLs under
   `https://gitlab.com/vdimitrov_73/vibe-acp-client`.
-- Provider package: `opencode-vibe-provider` at version `0.3.0`, public (no
-  `"private": true`), with `"vibe-acp-client": "^0.3.0"` resolved from the npm
+- Provider package: `opencode-vibe-provider` at version `0.4.1`, public (no
+  `"private": true`), with `"vibe-acp-client": "^0.4.1"` resolved from the npm
   registry and the same GitLab repository, homepage and issue URLs.
 - GitHub is a mirror of the primary GitLab repository; references use the same
   repository name, `vibe-acp-client`.
@@ -41,7 +41,7 @@ no `opencode-vibe-provider/.npmrc` in the published layout.
 The root manifest carries the metadata npm consumers need:
 
 - `name`: `vibe-acp-client`
-- `version`: `0.3.0`
+- `version`: `0.4.1`
 - `repository`: `git+https://gitlab.com/vdimitrov_73/vibe-acp-client.git`
 - `homepage`: `https://gitlab.com/vdimitrov_73/vibe-acp-client#readme`
 - `bugs`: `https://gitlab.com/vdimitrov_73/vibe-acp-client/-/issues`
@@ -60,7 +60,7 @@ directory, environment variable or router symbol is kept.
 The provider manifest carries matching publication metadata:
 
 - `name`: `opencode-vibe-provider`
-- `version`: `0.3.0`
+- `version`: `0.4.1`
 - `repository`: `git+https://gitlab.com/vdimitrov_73/vibe-acp-client.git`
 - `homepage`: `https://gitlab.com/vdimitrov_73/vibe-acp-client#readme`
 - `bugs`: `https://gitlab.com/vdimitrov_73/vibe-acp-client/-/issues`
@@ -68,12 +68,12 @@ The provider manifest carries matching publication metadata:
 - `keywords`: `opencode`, `mistral`, `vibe`, `agent-client-protocol`, `acp`,
   `provider`, `plugin`
 - `engines.node`: `>=22.19.0`
-- `dependencies.vibe-acp-client`: `^0.3.0`
+- `dependencies.vibe-acp-client`: `^0.4.1`
 - `files`: `dist/`, `README.md`, `LICENSE`, `NOTICE`
 
 The provider tarball ships the compiled plugin `dist/`, the host-tools bridge
 script `dist/bridge.mjs`, `README.md`, `LICENSE` and `NOTICE`. It resolves
-`vibe-acp-client@0.3.0` from `https://registry.npmjs.org`.
+`vibe-acp-client@0.4.1` from `https://registry.npmjs.org`.
 
 ## Version and manifest gates
 
@@ -89,7 +89,7 @@ script `dist/bridge.mjs`, `README.md`, `LICENSE` and `NOTICE`. It resolves
 It also verifies package identities, that neither package is private, that the
 provider dependency is a caret semver range satisfied by the root version and
 the locked facade version, and that the provider lock's facade tarball resolves
-from `https://registry.npmjs.org/vibe-acp-client/-/vibe-acp-client-0.3.0.tgz`.
+from `https://registry.npmjs.org/vibe-acp-client/-/vibe-acp-client-0.4.1.tgz`.
 Release tags matching `^v\d+\.\d+\.\d+$` must equal `v<version>`.
 
 `npm run audit:mandate` (`scripts/audit-mandate.mjs`) checks the root and
@@ -106,7 +106,7 @@ or lockfile:
 
 1. Root `npm ci` and `npm run build`.
 2. Pack the freshly built root tarball to a temporary directory.
-3. Provider `npm ci` (resolves `vibe-acp-client@^0.3.0` from the npm registry)
+3. Provider `npm ci` (resolves `vibe-acp-client@^0.4.1` from the npm registry)
    and `npm run build`.
 4. Install the local root tarball over the provider's
    `node_modules/vibe-acp-client` copy with
@@ -119,7 +119,7 @@ will load the plugin.
 ## Windows and WSL packaging notes
 
 On Windows, run setup with the Node/npm of the Windows OpenCode runtime. The
-provider resolves its `vibe-acp-client@^0.3.0` dependency from the npm registry
+provider resolves its `vibe-acp-client@^0.4.1` dependency from the npm registry
 as a normal package copy. For a source checkout, setup replaces that copy with a
 real directory from the local root tarball. If an older tree still contains a
 `node_modules` symlink or stale local copy, remove the provider's `node_modules`
@@ -139,28 +139,28 @@ and re-run setup (or `npm ci`), and restart OpenCode. Details are in
   agent;
 - the provider tarball installs independently in a clean temp directory with
   `npm install --omit=dev --ignore-scripts`, pulls
-  `vibe-acp-client@0.3.0` from `https://registry.npmjs.org`, resolves the
+  `vibe-acp-client@0.4.1` from `https://registry.npmjs.org`, resolves the
   installed facade as a package copy, and imports the provider default export
   cleanly.
 
-It does not publish or run lifecycle scripts. A live registry publication is
-manual and outside repository workflows.
+It does not publish or run lifecycle scripts.
 
 ## CI and release process
 
-- GitLab CI runs one verification pipeline per merge request, on `main`, on
-  release tags matching `vX.Y.Z`, and on manual web pipelines. It runs Linux
-  and Windows verification on Node 22.24.0, including the version gate, build,
-  typecheck, lint, mandate audit, tests, tarball checks and packed-package
-  smoke. There is no publish or release-job secret.
+- GitLab CI runs verification per merge request, on `main` and on manual web
+  pipelines. It runs Linux and Windows verification on Node 22.24.0, including
+  the version gate, build, typecheck, lint, mandate audit, tests, tarball
+  checks and packed-package smoke. Pre-publish verification installs the
+  provider against the locally packed root tarball; `smoke-packed` runs in
+  `verify` when the root version is already published and runs unconditionally
+  in `publish-npm` after root publication.
+- `publish-npm` is a manual `main` job using npm Trusted Publishing. It
+  publishes `vibe-acp-client` first, waits for the version to appear on
+  npmjs.org, then installs, builds, smoke-tests and publishes
+  `opencode-vibe-provider`. There is no publish credential in the repository.
 - GitHub Actions runs the same verification on pushes to `main`, pull requests
-  and manual dispatch on Node 22.24.0. It also has no release trigger or
-  publish job.
-- `vibe-acp-client@0.3.0` is live on the public npm registry. Provider
-  `opencode-vibe-provider@0.3.0` is prepared for publication; publishing is
-  manual after the verification gates pass and a tarball review via
-  `npm pack --dry-run`. Do not commit publish credentials or add a publish job
-  without a separate release decision.
+  and manual dispatch on Node 22.24.0. It has no release trigger or publish
+  job.
 - Keep `package-lock.json` and `opencode-vibe-provider/package-lock.json`
   committed. Both lockfiles are regenerated cleanly under Node 24.15.0 and npm
   12.0.2; both packages retain the `engines.node >=22.19.0` floor.
