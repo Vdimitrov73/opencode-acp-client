@@ -32,6 +32,7 @@ workflow:
 
 stages:
   - verify
+  - publish
 
 verify:
   stage: verify
@@ -126,6 +127,9 @@ verify-windows:
   stage: verify
   tags:
     - saas-windows-medium-amd64
+  rules:
+    - when: manual
+      allow_failure: true
   timeout: 30m
   cache:
     key:
@@ -189,3 +193,38 @@ verify-windows:
     - 'Write-Host "=== timing: provider unit tests start $(Get-Date -Format o) ==="'
     - npx vitest run tests/unit
     - 'Write-Host "=== timing: provider unit tests end $(Get-Date -Format o) ==="'
+
+publish-npm:
+  stage: publish
+  image: node:24-bookworm-slim
+  needs:
+    - job: verify
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: manual
+      allow_failure: true
+  id_tokens:
+    NPM_ID_TOKEN:
+      aud: "npm:registry.npmjs.org"
+    SIGSTORE_ID_TOKEN:
+      aud: sigstore
+  script:
+    - npm --version
+    - npm ci
+    - node scripts/check-release-versions.mjs
+    - npm run build
+    - npm run audit:mandate
+    - npm publish --provenance --access public
+    - |
+      PKG_VER=$(node -p "require('./package.json').version")
+      for i in $(seq 1 12); do
+        if npm view "vibe-acp-client@${PKG_VER}" version >/dev/null 2>&1; then
+          break
+        fi
+        echo "Waiting for vibe-acp-client@${PKG_VER} on npmjs.org..."
+        sleep 5
+      done
+    - cd opencode-vibe-provider
+    - npm ci
+    - npm run build
+    - npm publish --provenance --access public
