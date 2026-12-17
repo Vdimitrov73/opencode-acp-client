@@ -43,6 +43,8 @@ export interface BridgeBinaryDeps {
   readonly probe?: DiscoveryDeps["probe"];
   /** Injectable known install directories; defaults to the Node locations. */
   readonly knownLocations?: readonly string[];
+  /** Explicit `bridgeBinary` from vibe-agent.json or plugin options. */
+  readonly configBinary?: string;
 }
 
 function pathModule(platform: Platform) {
@@ -103,7 +105,9 @@ export async function resolveBridgeBinary(
     ...(deps.probe === undefined ? {} : { probe: deps.probe }),
   };
 
-  const override = env[BRIDGE_BINARY_ENV]?.trim() ?? "";
+  const configured = deps.configBinary?.trim() ?? "";
+  const override = configured.length > 0 ? configured : (env[BRIDGE_BINARY_ENV]?.trim() ?? "");
+  const overrideName = configured.length > 0 ? "bridgeBinary" : BRIDGE_BINARY_ENV;
   if (override.length > 0) {
     const result = await discoverExecutable(override, { ...shared, knownLocations: [] });
     if (result.found && result.executablePath !== null) {
@@ -113,7 +117,7 @@ export async function resolveBridgeBinary(
       ok: false,
       reason: "override-invalid",
       detail:
-        `vibe-agent: ${BRIDGE_BINARY_ENV}="${override}" did not resolve to an executable ` +
+        `vibe-agent: ${overrideName}="${override}" did not resolve to an executable ` +
         `Node.js on ${platform}, so the host-tools bridge is disabled (the provider ` +
         `keeps serving). Fix the override or unset it to use PATH discovery.`,
     };

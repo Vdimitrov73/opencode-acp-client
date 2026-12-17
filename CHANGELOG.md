@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-16
+
+### Added
+
+- Global `vibe-agent.json` config isolation (`allowPayg`, `thinking`, `thinkingByModel`) and `allowPayg: false` subscription allowance guard.
+- Bundled `vibe-agent-host-tools` skill (`skills/vibe-agent-host-tools/SKILL.md`) registered with OpenCode on activation.
+- `prestart` warm spare `vibe-acp` process and `idleTimeout` child retirement with transparent `session/load` reopen.
+- Lightweight pure-Node `./tui` entrypoint for startup health and server-relayed warning toasts.
+
 ## [0.3.1] - 2026-12-16
 
 ### Documentation

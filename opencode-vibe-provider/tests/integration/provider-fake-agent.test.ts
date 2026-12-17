@@ -222,6 +222,84 @@ describe("vibe provider against the fake agent", () => {
     expect(await fakeAgentProcesses()).toBeLessThanOrEqual(before);
   });
 
+  it("adopts a prestart spare, retires it when idle, reopens via session/load, and leaves no orphans", async () => {
+    const dir = project();
+    const eventsPath = join(dir, ".events.jsonl");
+    const logPath = join(dir, ".requests.jsonl");
+    const stateDir = join(dir, "state");
+    const before = await fakeAgentProcesses();
+    const registry = new SessionRegistry({
+      executablePath: process.execPath,
+      agentArgs: [...AGENT_ARGS],
+      idleTimeoutMs: 150,
+      prestart: true,
+      env: {
+        FAKE_AGENT_EVENTS: eventsPath,
+        FAKE_AGENT_LOG: logPath,
+        FAKE_AGENT_STATE_DIR: stateDir,
+      },
+    });
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore: createSemaphore(1),
+      sessions: registry,
+    });
+    const headers = {
+      "x-opencode-session-id": "ses-wave3-idle",
+      "x-vibe-agent-cwd": dir,
+    };
+    const u = (text: string) => ({
+      role: "user" as const,
+      content: [{ type: "text" as const, text }],
+    });
+    const internals = registry as unknown as {
+      readonly spare?: { readonly agent: { readonly pid: number } };
+      readonly entries: Map<
+        string,
+        { readonly kind: string; readonly agent?: { readonly pid: number } }
+      >;
+    };
+    try {
+      registry.warmSpare(dir);
+      await waitFor(() => {
+        if (internals.spare === undefined) throw new Error("spare not warmed");
+      });
+      const sparePid = internals.spare?.agent.pid;
+      expect(typeof sparePid).toBe("number");
+
+      const first = await model.doGenerate({
+        prompt: [u("first message")],
+        headers,
+      });
+      expect(first.content.some((part) => part.type === "text")).toBe(true);
+      expect(internals.entries.get("ses-wave3-idle")?.agent?.pid).toBe(sparePid);
+
+      await waitFor(() => {
+        if (internals.entries.get("ses-wave3-idle")?.kind !== "retired") {
+          throw new Error("session not idle-retired");
+        }
+      });
+
+      const second = await model.doGenerate({
+        prompt: [
+          u("first message"),
+          { role: "assistant", content: [{ type: "text", text: "first reply" }] },
+          u("second message"),
+        ],
+        headers,
+      });
+      expect(second.content.some((part) => part.type === "text")).toBe(true);
+    } finally {
+      await registry.disposeAll();
+    }
+
+    const events = readJsonl(eventsPath);
+    expect(events.filter((event) => event["event"] === "session_new")).toHaveLength(1);
+    expect(events.filter((event) => event["event"] === "session_prompt")).toHaveLength(2);
+    const requests = readJsonl(logPath);
+    expect(requests.filter((entry) => entry["method"] === "session/load")).toHaveLength(1);
+    expect(await fakeAgentProcesses()).toBeLessThanOrEqual(before);
+  });
+
   it("parks a bridged host call over the wire and continues it (R15 e2e)", async () => {
     const dir = project();
     const eventsPath = join(dir, ".events.jsonl");
@@ -636,3 +714,16 @@ describe("vibe provider against the fake agent", () => {
     expect(readJsonl(eventsPath).some((event) => event["event"] === "retrying_sent")).toBe(true);
   });
 });
+
+async function waitFor(assertion: () => void): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    try {
+      assertion();
+      return;
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+}

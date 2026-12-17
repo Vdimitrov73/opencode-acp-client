@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  allowanceRefusal,
   allowanceResetPassed,
   AllowanceRefusedError,
   decideAllowance,
@@ -69,6 +70,24 @@ describe("decideAllowance", () => {
     ).toThrow(/paygEnabled is "yes"/);
   });
 
+  it("refuses an exhausted allowance when allowPayg is false and names the setting and reset date", () => {
+    const spent = decideAllowance(
+      { id: "a" },
+      readyAccount({
+        budget: { usagePercentage: 100, resetAt: "2031-07-09T12:00:00Z", paygEnabled: false },
+      }),
+    );
+    const refusal = allowanceRefusal(spent, false);
+    expect(refusal).not.toBeNull();
+    expect(refusal).toContain("allowPayg");
+    expect(refusal).toContain("2031-07-09");
+    expect(refusal).toContain("vibe-agent.json");
+    expect(allowanceRefusal(spent, true)).toBeNull();
+    expect(
+      allowanceRefusal({ ...spent, usage: 99 }, false),
+    ).toBeNull();
+  });
+
   it("accepts a vibe-scoped api key and computes reset passage in UTC", () => {
     const balance = decideAllowance(
       { id: "a" },
@@ -115,7 +134,11 @@ describe("billing gate in the registry", () => {
       }),
     });
     const spentRegistry = gateRegistry(spent);
-    await expect(spentRegistry.run(runInput)).rejects.toThrow(/allowance is fully spent/);
+    const refusal = await spentRegistry.run(runInput).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(Error);
+    expect((refusal as Error).message).toContain("allowance is fully spent");
+    expect((refusal as Error).message).toContain("allowPayg");
+    expect((refusal as Error).message).toContain("2099-01-01");
     expect(spent.calls.prompts).toEqual([]);
     await spentRegistry.disposeAll();
   });

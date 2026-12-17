@@ -262,15 +262,16 @@ configuration.
 
 ## Options (summary)
 
-Plugin options: `binary`, `args`, `minVersion`, `idleTimeoutMinutes`,
+Plugin options: `binary`, `args`, `bridgeBinary`, `hostTools`, `prestart`,
+`idleTimeout`, `minVersion`, `idleTimeoutMinutes`,
 `concurrency`, `promptIdleTimeoutMs` (silence window for a streaming prompt,
 default 300 s), `elicitationUnseenGraceMs` (unanswered-question grace,
 default 120 s). The file-only settings in `vibe-agent.json` (global OpenCode
 config directory) win over plugin options for shared keys and include the
-security-sensitive ones - `containment`, `allowPayg`, `thinking`,
-`thinkingByModel`, and `hostTools` - which are refused when passed as plugin
-options. **`hostTools` is disabled by default**; enable individual host tools
-for Vibe only by listing them in `vibe-agent.json`. See
+security-sensitive ones - `containment`, `allowPayg`, `thinking`, and
+`thinkingByModel` - which are refused when passed as plugin options.
+**`hostTools` is disabled by default**; enable individual host tools for Vibe
+by listing them in `vibe-agent.json` or plugin options (the file wins). See
 [`docs/vibe-provider.md`](../docs/vibe-provider.md) for the full table.
 
 ## Security in one paragraph

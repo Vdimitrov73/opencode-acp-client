@@ -1,6 +1,6 @@
 {
   "name": "opencode-vibe-provider",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "OpenCode v2 provider plugin that registers every model vibe-acp advertises, backed by the official Mistral Vibe harness over ACP v1.",
   "repository": {
     "type": "git",
@@ -24,12 +24,14 @@
   "license": "MIT",
   "files": [
     "dist/",
+    "skills/",
     "README.md",
     "LICENSE",
     "NOTICE"
   ],
   "exports": {
-    ".": "./dist/index.js"
+    ".": "./dist/index.js",
+    "./tui": "./dist/tui.js"
   },
   "engines": {
     "node": ">=22.19.0"
@@ -46,7 +48,7 @@
   "dependencies": {
     "@opencode/client": "2.5.1",
     "@opencode/plugin": "^2.0.0",
-    "vibe-acp-client": "^0.3.1"
+    "vibe-acp-client": "^0.4.0"
   },
   "devDependencies": {
     "@ai-sdk/provider": "3.0.8",

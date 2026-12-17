@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createProviderPlugin } from "../../src/index.js";
 import { CWD_HEADER, VibeLanguageModel } from "../../src/language-model.js";
 import { PROVIDER_ID } from "../../src/publish.js";
+import { makeStubCreateAgent } from "../helpers/stub-agent.js";
 
 const dirs: string[] = [];
 
@@ -12,11 +13,12 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function makeContext(sessionDir: string) {
+function makeContext(sessionDir: string, skillDomain?: unknown) {
   const added: Array<{ info: Record<string, unknown>; models: Array<Record<string, unknown>> }> = [];
   const disposed = vi.fn(async () => undefined);
   const hooks: Array<{ name: string; callback: (event: never) => unknown; options: unknown }> = [];
   const ctx = {
+    ...(skillDomain === undefined ? {} : { skill: skillDomain }),
     options: {},
     provider: {
       reload: vi.fn(async () => undefined),
@@ -231,4 +233,151 @@ describe("provider plugin setup", () => {
       else process.env["VIBE_AGENT_BRIDGE_BINARY"] = previous;
     }
   });
+
+  it("registers the bundled host-tools skill and disposes the registration on cleanup", async () => {
+    const sessionDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
+    dirs.push(sessionDir);
+    const skills: Array<Record<string, unknown>> = [];
+    let transformCallback: ((editor: unknown) => void) | undefined;
+    const skillDispose = vi.fn(async () => undefined);
+    const skillDomain = {
+      transform: vi.fn(async (callback: (editor: unknown) => void) => {
+        transformCallback = callback;
+        callback({
+          add: (skill: Record<string, unknown>) => skills.push(skill),
+        });
+        return { dispose: skillDispose };
+      }),
+    };
+    const { ctx } = makeContext(sessionDir, skillDomain);
+    const plugin = createProviderPlugin({
+      settingsPath: join(sessionDir, "vibe-agent.json"),
+      catalogCachePath: join(sessionDir, "catalog.json"),
+      sessionStorePath: join(sessionDir, "sessions.json"),
+      attachmentDir: join(sessionDir, "attachments"),
+      discover: async () => ({
+        kind: "ok",
+        image: true,
+        models: [{ id: "fake-model-a", thinking: ["low"] }],
+      }),
+    });
+    const cleanup = await plugin.setup(ctx as never);
+    if (cleanup === undefined) throw new Error("setup must return a cleanup");
+
+    expect(skillDomain.transform).toHaveBeenCalledTimes(1);
+    expect(transformCallback).toBeTypeOf("function");
+    expect(skills).toHaveLength(1);
+    const skill = skills[0] ?? {};
+    expect(skill["id"]).toBe("vibe-agent-host-tools");
+    expect(skill["name"]).toBe("vibe-agent-host-tools");
+    expect(String(skill["path"])).toMatch(/skills[\\/]vibe-agent-host-tools[\\/]SKILL\.md$/);
+    const content = String(skill["content"]);
+    expect(content).toContain("mcp_opencode_host");
+    expect(content).toContain("todowrite");
+    expect(content).toContain("subagent");
+    expect(content).toContain("provider/model#variant");
+    expect(content).toContain("background");
+
+    expect(skillDispose).not.toHaveBeenCalled();
+    await cleanup();
+    expect(skillDispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("no-ops and logs skill.disabled once when the host skill registry API is absent", async () => {
+    const sessionDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
+    dirs.push(sessionDir);
+    const { ctx } = makeContext(sessionDir);
+    const writes: string[] = [];
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation(((chunk: unknown) => {
+      writes.push(String(chunk));
+      return true;
+    }) as never);
+    try {
+      const plugin = createProviderPlugin({
+        settingsPath: join(sessionDir, "vibe-agent.json"),
+        catalogCachePath: join(sessionDir, "catalog.json"),
+        sessionStorePath: join(sessionDir, "sessions.json"),
+        attachmentDir: join(sessionDir, "attachments"),
+        discover: async () => ({
+          kind: "ok",
+          image: true,
+          models: [{ id: "fake-model-a", thinking: ["low"] }],
+        }),
+      });
+      const cleanup = await plugin.setup(ctx as never);
+      if (cleanup === undefined) throw new Error("setup must return a cleanup");
+      await cleanup();
+    } finally {
+      spy.mockRestore();
+    }
+    const skillWarnings = writes.filter((line) => line.includes("skill.disabled"));
+    expect(skillWarnings).toHaveLength(1);
+  });
+
+  it("warms one prestart spare at activation when runtime resolution succeeds", async () => {
+    const sessionDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
+    dirs.push(sessionDir);
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const { ctx } = makeContext(sessionDir);
+    const plugin = createProviderPlugin({
+      projectDir: sessionDir,
+      settingsPath: join(sessionDir, "vibe-agent.json"),
+      catalogCachePath: join(sessionDir, "catalog.json"),
+      sessionStorePath: join(sessionDir, "sessions.json"),
+      attachmentDir: join(sessionDir, "attachments"),
+      createAgent: stub.createAgent,
+      discover: async () => ({
+        kind: "ok",
+        image: true,
+        models: [{ id: "fake-model-a", thinking: ["low"] }],
+      }),
+    });
+    const cleanup = await plugin.setup(ctx as never);
+    if (cleanup === undefined) throw new Error("setup must return a cleanup");
+    await waitFor(() => expect(stub.calls.creates).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(stub.calls.creates).toBe(1);
+    expect(stub.calls.options[0]?.projectDir).toBe(sessionDir);
+    expect(stub.calls.prompts).toEqual([]);
+    await cleanup();
+    expect(stub.calls.disposed).toBe(1);
+  });
+
+  it("does not warm a prestart spare when runtime resolution degrades", async () => {
+    const sessionDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
+    dirs.push(sessionDir);
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const { ctx } = makeContext(sessionDir);
+    const plugin = createProviderPlugin({
+      projectDir: sessionDir,
+      settingsPath: join(sessionDir, "vibe-agent.json"),
+      catalogCachePath: join(sessionDir, "catalog.json"),
+      sessionStorePath: join(sessionDir, "sessions.json"),
+      attachmentDir: join(sessionDir, "attachments"),
+      createAgent: stub.createAgent,
+      discover: async () => ({
+        kind: "placeholder",
+        modelId: "vibe-not-installed",
+        text: "install it",
+      }),
+    });
+    const cleanup = await plugin.setup(ctx as never);
+    if (cleanup === undefined) throw new Error("setup must return a cleanup");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(stub.calls.creates).toBe(0);
+    await cleanup();
+  });
 });
+
+async function waitFor(assertion: () => void): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    try {
+      assertion();
+      return;
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+}
