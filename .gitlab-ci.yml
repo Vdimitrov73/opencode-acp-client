@@ -221,11 +221,17 @@ publish-npm:
     - node scripts/check-release-versions.mjs
     - npm run build
     - npm run audit:mandate
-    - npm publish --provenance --access public
+    - |
+      PKG_VER=$(node -p "require('./package.json').version")
+      if npm view "vibe-acp-client@${PKG_VER}" version >/dev/null 2>&1; then
+        echo "vibe-acp-client@${PKG_VER} is already on npmjs.org; skipping root publish"
+      else
+        npm publish --provenance --access public
+      fi
     - |
       PKG_VER=$(node -p "require('./package.json').version")
       FOUND=0
-      for i in $(seq 1 12); do
+      for i in $(seq 1 36); do
         if npm view "vibe-acp-client@${PKG_VER}" version >/dev/null 2>&1; then
           FOUND=1
           break
