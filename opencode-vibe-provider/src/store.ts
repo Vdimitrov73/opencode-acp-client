@@ -23,8 +23,15 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import type { ImageRef } from "./attachments.js";
 import type { Spend } from "./cost.js";
 import type { Counts } from "./usage.js";
@@ -298,6 +305,18 @@ export class MemorySessionStore implements SessionStore {
   }
 }
 
+function isImageRef(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record["sha256"] === "string" &&
+    typeof record["mediaType"] === "string" &&
+    typeof record["bytes"] === "number" &&
+    Number.isFinite(record["bytes"]) &&
+    record["bytes"] >= 0
+  );
+}
+
 function isRow(value: unknown): value is SessionRow {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
@@ -308,8 +327,22 @@ function isRow(value: unknown): value is SessionRow {
     typeof record["vibeSessionId"] === "string" &&
     Array.isArray(record["deliveredFingerprints"]) &&
     record["deliveredFingerprints"].every((f) => typeof f === "string") &&
-    Array.isArray(record["deliveredImages"])
+    Array.isArray(record["deliveredImages"]) &&
+    record["deliveredImages"].every(
+      (refs) => Array.isArray(refs) && refs.every((ref) => isImageRef(ref)),
+    )
   );
+}
+
+/** Serializes rows under the store's byte ceiling by evicting oldest rows. */
+function serializeBounded(rows: readonly SessionRow[]): string {
+  let kept = rows.slice(0, MAX_SESSION_ROWS);
+  let text = JSON.stringify(kept);
+  while (kept.length > 0 && Buffer.byteLength(text, "utf8") > MAX_STORE_BYTES) {
+    kept = kept.slice(1);
+    text = JSON.stringify(kept);
+  }
+  return text;
 }
 
 /** One JSON file, atomic replace under a cross-process lock, bounded rows/bytes. */
@@ -345,6 +378,7 @@ export class FileSessionStore implements SessionStore {
     // saw. Re-read before writing so another process's rows survive
     // (F3); tombstones (this process's deletions) still win over disk
     // copies.
+    mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
     const platform = this.testHooks.platform ?? process.platform;
     const release = acquireStoreLock(
       this.path,
@@ -355,9 +389,10 @@ export class FileSessionStore implements SessionStore {
     );
     try {
       const merged = mergeRows(this.load(), rows, new Set(deletedSessionIDs));
+      const serialized = serializeBounded(merged);
       const tmp = `${this.path}.${process.pid}.${randomUUID()}.tmp`;
       try {
-        writeFileSync(tmp, JSON.stringify(merged), "utf8");
+        writeFileSync(tmp, serialized, "utf8");
         renameStoreFile(
           tmp,
           this.path,

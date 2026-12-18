@@ -11,3 +11,5 @@ logs/
 !.env.example
 # Personal/local Vibe project config (machine-specific agent pins); never ship.
 .vibe/
+# Portable Node unpacked by the GitLab Windows CI job.
+.node22/

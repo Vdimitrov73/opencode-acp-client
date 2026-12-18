@@ -878,11 +878,17 @@ export class SessionRegistry {
 
   /**
    * Fails the park injected as `toolCallId` (permission.asked rejection,
-   * R15): returns true when a matching park was outstanding.
+   * R15): returns true when a matching park was outstanding. When the host
+   * event carries a session id, the park must belong to that session.
    */
-  rejectParkByToolCallId(toolCallId: string, text: string): boolean {
+  rejectParkByToolCallId(
+    toolCallId: string,
+    text: string,
+    sessionID?: string,
+  ): boolean {
     for (const entry of this.entries.values()) {
       if (entry.kind === "live" && entry.park?.id === toolCallId) {
+        if (sessionID !== undefined && entry.sessionID !== sessionID) continue;
         this.failPark(entry, text);
         return true;
       }

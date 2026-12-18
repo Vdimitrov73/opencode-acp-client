@@ -139,6 +139,7 @@ export class VibeLanguageModel implements LanguageModelV3 {
     const abort = new AbortController();
     const onExternalAbort = (): void => abort.abort();
     options.abortSignal?.addEventListener("abort", onExternalAbort, { once: true });
+    if (options.abortSignal?.aborted === true) abort.abort();
     let cancelled = false;
     let task: Promise<void> = Promise.resolve();
     const stream = new ReadableStream<LanguageModelV3StreamPart>({

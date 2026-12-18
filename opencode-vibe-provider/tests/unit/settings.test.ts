@@ -120,6 +120,7 @@ describe("resolveOptions", () => {
         thinking: "low",
         allowPayg: true,
         thinkingByModel: { "fake-model-a": "low" },
+        hostTools: ["question"],
       },
       { concurrency: 3, thinking: "high", allowPayg: false },
       "/cfg/vibe-agent.json",
@@ -128,12 +129,14 @@ describe("resolveOptions", () => {
     expect(options.thinking).toBe("high");
     expect(options.allowPayg).toBe(false);
     expect(options.thinkingByModel).toBeUndefined();
-    expect(warnings).toHaveLength(3);
+    expect(options.hostTools).toBeUndefined();
+    expect(warnings).toHaveLength(4);
     expect(warnings.join(" ")).toContain("/cfg/vibe-agent.json");
     expect(warnings.join(" ")).toContain("vibe-agent.json");
+    expect(warnings.join(" ")).toContain("hostTools");
   });
 
-  it("accepts binary, args, bridgeBinary, hostTools, prestart and idleTimeout from either source; file wins", () => {
+  it("accepts binary, args, bridgeBinary, prestart and idleTimeout from either source; file wins", () => {
     const binary = join(dir, "vibe-acp");
     writeFileSync(binary, "");
     const fromPlugin = resolveOptions(
@@ -141,7 +144,6 @@ describe("resolveOptions", () => {
         binary,
         args: ["--plugin"],
         bridgeBinary: "/plugin/node",
-        hostTools: ["question"],
         prestart: false,
         idleTimeout: 4,
       },
@@ -152,7 +154,6 @@ describe("resolveOptions", () => {
       binary,
       args: ["--plugin"],
       bridgeBinary: "/plugin/node",
-      hostTools: ["question"],
       prestart: false,
       idleTimeout: 4,
       idleTimeoutMs: 240_000,
@@ -163,7 +164,6 @@ describe("resolveOptions", () => {
         binary: "/missing/ignored",
         args: ["--plugin"],
         bridgeBinary: "/plugin/node",
-        hostTools: ["plugin-tool"],
         prestart: true,
         idleTimeout: 9,
       },
@@ -187,6 +187,23 @@ describe("resolveOptions", () => {
       idleTimeout: 2,
       idleTimeoutMs: 120_000,
     });
+  });
+
+  it("refuses hostTools in plugin options and accepts it only from vibe-agent.json", () => {
+    const fromPlugin = resolveOptions({ hostTools: ["question"] }, {});
+    expect(fromPlugin.options.hostTools).toBeUndefined();
+    expect(fromPlugin.warnings).toHaveLength(1);
+    expect(fromPlugin.warnings[0]).toContain("hostTools");
+    expect(fromPlugin.warnings[0]).toContain("vibe-agent.json");
+
+    const fromFile = resolveOptions(
+      { hostTools: ["plugin-tool"] },
+      { hostTools: ["file-tool"] },
+      "/cfg/vibe-agent.json",
+    );
+    expect(fromFile.options.hostTools).toEqual(["file-tool"]);
+    expect(fromFile.warnings).toHaveLength(1);
+    expect(fromFile.warnings[0]).toContain("hostTools");
   });
 
   it("defaults concurrency, prestart true and idleTimeout 5 minutes, and maps disable values", () => {

@@ -11,7 +11,7 @@ OpenCode provider plugin, `docs/vibe-provider.md`.
 Distribution is dual install: recommended npm plugin installation for users,
 and a Git source checkout with `npm run setup` for development. Both
 `vibe-acp-client` and `opencode-vibe-provider` are public packages; the
-provider depends on `vibe-acp-client` by caret semver (`^0.3.0`) resolved from
+provider depends on `vibe-acp-client` by caret semver (`^0.4.2`) resolved from
 the npm registry. There is no automated publish workflow. See
 `docs/distribution.md`.
 
@@ -135,10 +135,11 @@ npm run typecheck
 npm test                 # unit, fake-agent integration and loading suites
 ```
 
-It resolves the root through `"vibe-acp-client": "^0.3.0"` from the npm
+It resolves the root through `"vibe-acp-client": "^0.4.2"` from the npm
 registry. For a source checkout, `scripts/setup-source.mjs` overlays a freshly
 packed local root tarball over the provider's `node_modules/vibe-acp-client`
-copy with `--no-save --no-package-lock --ignore-scripts`. If a stale tree still
+copy with `--no-save --ignore-scripts`, preserving the locked dependency
+versions. If a stale tree still
 contains a `file:..` symlink or old copy, remove the provider's `node_modules`
 and re-run `npm ci` or `npm run setup` - see `docs/troubleshooting.md`. Build
 the root first so the overlay includes the fresh `dist/`.

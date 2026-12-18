@@ -95,7 +95,7 @@ verify:
     # integration + real-server loading when an opencode binary is available).
     - cd opencode-vibe-provider
     - 'echo "=== timing: provider local install start @ $(date -u +%FT%TZ) ==="'
-    - npm install --no-save --cache .npm --prefer-offline /tmp/packs/vibe-acp-client-*.tgz
+    - npm install --no-save --ignore-scripts --cache .npm --prefer-offline /tmp/packs/vibe-acp-client-*.tgz
     - 'echo "=== timing: provider local install end @ $(date -u +%FT%TZ) ==="'
     - 'echo "=== timing: provider build/typecheck start @ $(date -u +%FT%TZ) ==="'
     - npm run build
@@ -191,7 +191,7 @@ verify-windows:
     # typecheck, unit tests.
     - cd opencode-vibe-provider
     - 'Write-Host "=== timing: provider local install start $(Get-Date -Format o) ==="'
-    - '$rootTgz = (Get-ChildItem .. -Filter "vibe-acp-client-*.tgz" | Select-Object -First 1).FullName; if (-not $rootTgz) { Write-Host "ERROR: root tarball not found" -ForegroundColor Red; exit 1 }; npm install --no-save --cache .npm --prefer-offline $rootTgz'
+    - '$rootTgz = (Get-ChildItem .. -Filter "vibe-acp-client-*.tgz" | Select-Object -First 1).FullName; if (-not $rootTgz) { Write-Host "ERROR: root tarball not found" -ForegroundColor Red; exit 1 }; npm install --no-save --ignore-scripts --cache .npm --prefer-offline $rootTgz'
     - 'Write-Host "=== timing: provider local install end $(Get-Date -Format o) ==="'
     - 'Write-Host "=== timing: provider build/typecheck start $(Get-Date -Format o) ==="'
     - npm run build
@@ -247,4 +247,10 @@ publish-npm:
     - npm ci
     - npm run build
     - node ../scripts/smoke-packed.mjs
-    - npm publish --provenance --access public
+    - |
+      PROVIDER_VER=$(node -p "require('./package.json').version")
+      if npm view "opencode-vibe-provider@${PROVIDER_VER}" version >/dev/null 2>&1; then
+        echo "opencode-vibe-provider@${PROVIDER_VER} is already on npmjs.org; skipping provider publish"
+      else
+        npm publish --provenance --access public
+      fi

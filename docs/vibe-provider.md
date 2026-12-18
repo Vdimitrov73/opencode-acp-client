@@ -55,7 +55,7 @@ provider package next to any existing plugins, and restart OpenCode:
 ```
 
 The optional diagnostic CLI can be run with
-`npx vibe-acp-client@0.3.0 --check` without a global install.
+`npx vibe-acp-client@0.4.2 --check` without a global install.
 
 ### Source checkout
 
@@ -65,12 +65,13 @@ cd opencode-vibe-provider
 npm test         # headless verification
 ```
 
-The provider depends on the published `vibe-acp-client@^0.3.0` package.
+The provider depends on the published `vibe-acp-client@^0.4.2` package.
 `scripts/setup-source.mjs` packs the freshly built local root tarball and
 installs it over the provider's `node_modules/vibe-acp-client` copy with
-`--no-save --no-package-lock --ignore-scripts`, so a source checkout always
-runs its own root code without changing the committed manifest or lockfile.
-Build the root first so the overlay contains the latest `dist/`.
+`--no-save --ignore-scripts`, so a source checkout always runs its own root
+code without changing the committed manifest or lockfile while preserving the
+locked dependency versions. Build the root first so the overlay contains the
+latest `dist/`.
 
 Then back up `~/.config/opencode/opencode.json`, add a
 `plugins` entry next to any existing entries, and restart OpenCode:
@@ -96,7 +97,7 @@ Options (all optional):
 | `binary` | Absolute path to the `vibe-acp` executable (must exist; otherwise ignored and the facade discovery chain is used). |
 | `args` | Extra argv for `vibe-acp` (list of strings). |
 | `bridgeBinary` | Optional Node.js executable used to run the host-tools bridge (absolute path or PATH name, resolved at activation; an invalid value disables the bridge with a notice). |
-| `hostTools` | Host-tool allowlist for the bridge: a list of OpenCode tool names, or `null`/absent to disable it. Works from plugin options or `vibe-agent.json`; the file wins. |
+| `hostTools` | Host-tool allowlist for the bridge: a list of OpenCode tool names, or `null`/absent to disable it. File-only in `vibe-agent.json`; refused as a plugin option with a warning. |
 | `prestart` | Warm at most one spare `vibe-acp` child for the workspace at activation; `true` by default, `false` disables it. A session in that directory adopts the spare and warms the next one. A failed or exited spare is never restarted in a loop; the next real session cold-spawns normally. |
 | `idleTimeout` | Minutes of continuous session idleness before the session's `vibe-acp` child (and an unadopted prestart spare) is retired; default `5`. Must be a positive number, `0`, or `false` to disable. Idleness excludes running/queued turns, in-flight bridged calls and pending elicitations/questions. |
 | `minVersion` | Runtime floor for the outdated placeholder (default `3.2.0`); `null` disables the check. |
@@ -293,11 +294,11 @@ either streams the install/upgrade command as the reply and spawns nothing.
 - **Settings live in `vibe-agent.json`** (global OpenCode config dir:
   `OPENCODE_CONFIG_DIR`, else `XDG_CONFIG_HOME/opencode`, else
   `~/.config/opencode`) and win over plugin options for shared keys
-  (`binary`, `args`, `bridgeBinary`, `hostTools`, `prestart`, `idleTimeout`,
+  (`binary`, `args`, `bridgeBinary`, `prestart`, `idleTimeout`,
   `minVersion`, `idleTimeoutMinutes`, `concurrency`). `containment`,
-  `allowPayg`, `thinking` and `thinkingByModel` are file-only: set in
-  plugin options they are refused with a warning naming the file, so a
-  cloned project cannot relax them. `thinking`/`thinkingByModel` set the
+  `allowPayg`, `thinking`, `thinkingByModel` and `hostTools` are file-only:
+  set in plugin options they are refused with a warning naming the file, so
+  a cloned project cannot relax them. `thinking`/`thinkingByModel` set the
   published default variant (unadvertised levels fall back to the model's
   strongest, with a warning); `allowPayg` gates PAYG draw (Phase 2,
   default false - see Trust boundary); `hostTools` as a name list enables

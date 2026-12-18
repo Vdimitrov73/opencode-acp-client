@@ -18,6 +18,10 @@
  *     root version satisfies, the locked facade version satisfies it, and the
  *     lock resolves the facade tarball from registry.npmjs.org.
  *
+ * It also rejects stale version pins in the user-facing docs: release tags,
+ * caret dependency ranges and package pins must all name the current version,
+ * so an old vX.Y.Z instruction cannot survive a release bump.
+ *
  * A release tag (argv[2], else CI_COMMIT_TAG) that matches ^v\d+\.\d+\.\d+$
  * must equal "v" + version. Other tags are ignored: only release tags carry
  * the release number.
@@ -39,6 +43,24 @@ const PROVIDER_LOCK = `${PROVIDER}/package-lock.json`;
 const PROVIDER_COPY_ENTRY = `node_modules/${ROOT_NAME}`;
 const RELEASE_TAG_RE = /^v\d+\.\d+\.\d+$/;
 const CARET_RANGE_RE = /^\^\d+\.\d+\.\d+$/;
+const DOC_VERSION_FILES = [
+  "README.md",
+  "opencode-vibe-provider/README.md",
+  "CONTRIBUTING.md",
+  "AGENTS.md",
+  "docs/development.md",
+  "docs/troubleshooting.md",
+  "docs/vibe-provider.md",
+  "docs/distribution.md",
+];
+const DOC_VERSION_PATTERNS = [
+  { label: "release tag", re: /(?<![-\w/])v(\d+\.\d+\.\d+)\b/g },
+  {
+    label: "package pin",
+    re: /(?:vibe-acp-client|opencode-vibe-provider)@\^?(\d+\.\d+\.\d+)\b/g,
+  },
+  { label: "caret range", re: /(?<![@\w/])\^(\d+\.\d+\.\d+)\b/g },
+];
 
 function readJson(relativePath) {
   return JSON.parse(readFileSync(join(REPO_ROOT, relativePath), "utf8"));
@@ -75,6 +97,33 @@ function providerFacadeRecord(providerLock) {
     entry,
     version: entry?.version,
   };
+}
+
+function checkDocumentedVersions(expected, problems) {
+  for (const relativePath of DOC_VERSION_FILES) {
+    let text;
+    try {
+      text = readFileSync(join(REPO_ROOT, relativePath), "utf8");
+    } catch {
+      problems.push(`cannot read ${relativePath} for the documented-version check`);
+      continue;
+    }
+    const lines = text.split(/\r?\n/);
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index];
+      for (const { label, re } of DOC_VERSION_PATTERNS) {
+        re.lastIndex = 0;
+        for (const match of line.matchAll(re)) {
+          const documented = match[1];
+          if (documented !== expected) {
+            problems.push(
+              `${relativePath}:${index + 1} ${label} pins ${documented}, expected ${expected}`,
+            );
+          }
+        }
+      }
+    }
+  }
 }
 
 function main() {
@@ -168,6 +217,10 @@ function main() {
   );
   if (unexpectedFacade !== undefined) {
     problems.push(`${PROVIDER_LOCK} still contains an unexpected facade entry ${unexpectedFacade}`);
+  }
+
+  if (typeof expected === "string" && parseVersion(expected) !== null) {
+    checkDocumentedVersions(expected, problems);
   }
 
   const tag = process.argv[2] ?? process.env.CI_COMMIT_TAG ?? "";

@@ -96,7 +96,7 @@ jobs:
 
       - name: Install provider dependencies against local root tarball
         working-directory: opencode-vibe-provider
-        run: npm install --no-save ../vibe-acp-client-*.tgz
+        run: npm install --no-save --ignore-scripts ../vibe-acp-client-*.tgz
 
       - name: Build provider (includes host-tools bridge script)
         working-directory: opencode-vibe-provider
@@ -184,7 +184,7 @@ jobs:
         run: |
           $rootTgz = (Get-ChildItem .. -Filter "vibe-acp-client-*.tgz" | Select-Object -First 1).FullName
           if (-not $rootTgz) { throw "root tarball not found" }
-          npm install --no-save $rootTgz
+          npm install --no-save --ignore-scripts $rootTgz
 
       - name: Build provider (includes host-tools bridge script)
         working-directory: opencode-vibe-provider

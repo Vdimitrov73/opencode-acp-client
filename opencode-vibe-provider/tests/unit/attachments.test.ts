@@ -43,6 +43,16 @@ describe("AttachmentStore", () => {
     expect(store.get(ref)).toBeNull();
   });
 
+  it("repairs a same-length corrupted payload on put", () => {
+    const store = new AttachmentStore(dir);
+    const ref = store.put(PNG, "image/png");
+    writeFileSync(join(dir, ref.sha256), Buffer.alloc(PNG.length, 0xff));
+    expect(store.get(ref)).toBeNull();
+
+    expect(store.put(PNG, "image/png")).toEqual(ref);
+    expect(store.get(ref)).toEqual(PNG);
+  });
+
   it("sweeps unreferenced payloads only", () => {
     const store = new AttachmentStore(dir);
     const keep = store.put(PNG, "image/png");

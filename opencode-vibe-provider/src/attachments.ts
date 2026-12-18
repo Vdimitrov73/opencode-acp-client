@@ -9,11 +9,12 @@
  * silently replaying a prompt without its original attachments.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -80,14 +81,28 @@ export class AttachmentStore {
     const ref = this.refFor(bytes, mediaType);
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const path = join(this.dir, ref.sha256);
-    let existing = 0;
+    let valid = false;
     try {
-      existing = statSync(path).size;
+      const existing = statSync(path);
+      if (existing.isFile() && existing.size === bytes.length) {
+        valid = hashBytes(readFileSync(path)) === ref.sha256;
+      }
     } catch {
-      existing = 0;
+      valid = false;
     }
-    if (existing !== bytes.length) {
-      writeFileSync(path, bytes, { mode: 0o600 });
+    if (!valid) {
+      const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+      try {
+        writeFileSync(tmp, bytes, { mode: 0o600 });
+        renameSync(tmp, path);
+      } catch (error) {
+        try {
+          rmSync(tmp, { force: true });
+        } catch {
+          // Best-effort temp cleanup; the put has already failed.
+        }
+        throw error;
+      }
     }
     return ref;
   }

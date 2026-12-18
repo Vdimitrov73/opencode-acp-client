@@ -7,9 +7,10 @@
  * `~/.config/opencode`). The file wins over plugin options for shared keys.
  * A small set of keys is file-only and is refused (with a warning naming the
  * file) when it appears in plugin options, because a cloned project's
- * `opencode.json` must not relax containment, spend money, or silently
- * override the user's effort defaults: `containment`, `allowPayg`,
- * `thinking`, `thinkingByModel`. Decoding never throws: an unreadable file,
+ * `opencode.json` must not relax containment, spend money, enable the
+ * host-tools bridge, or silently override the user's effort defaults:
+ * `containment`, `allowPayg`, `thinking`, `thinkingByModel`, `hostTools`.
+ * Decoding never throws: an unreadable file,
  * an unknown key, or a value that does not fit its key is ignored with one
  * warning naming what was left out; the rest still applies.
  */
@@ -29,7 +30,6 @@ const SHARED_KEYS = [
   "binary",
   "args",
   "bridgeBinary",
-  "hostTools",
   "prestart",
   "idleTimeout",
   "minVersion",
@@ -44,6 +44,7 @@ const FILE_ONLY_KEYS = [
   "allowPayg",
   "thinking",
   "thinkingByModel",
+  "hostTools",
 ] as const;
 const ALL_KEYS: ReadonlySet<string> = new Set([...SHARED_KEYS, ...FILE_ONLY_KEYS]);
 

@@ -7,9 +7,9 @@
  * strings and no lifecycle-script dependency. The provider depends on the
  * published "vibe-acp-client" caret semver range; after building the root, the
  * script packs the local root package to a temporary directory and installs it
- * over the provider's node_modules copy with --no-save --no-package-lock
- * --ignore-scripts, so a source checkout always runs its own root code without
- * touching either committed manifest or lockfile.
+ * over the provider's node_modules copy with --no-save --ignore-scripts while
+ * preserving the committed lockfile, so a source checkout always runs its own
+ * root code without touching either committed manifest or lockfile.
  */
 
 import { spawn } from "node:child_process";
@@ -89,7 +89,6 @@ async function main() {
       [
         "install",
         "--no-save",
-        "--no-package-lock",
         "--ignore-scripts",
         rootTgz,
       ],

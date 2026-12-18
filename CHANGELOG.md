@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.2] - 2026-12-17
+
+### Fixed
+
+- Restrict host `permission.asked` rejection to outstanding parked bridge calls, verifying the session id, so unrelated OpenCode permission prompts are left alone.
+- Preserve the provider lockfile's locked dependency versions during `npm run setup` and CI local-tarball overlays, add `--ignore-scripts` consistently, skip provider publishing when the version already exists on npm, and ignore the GitLab Windows `.node22/` cache directory.
+- Make `hostTools` file-only in `vibe-agent.json` and refuse it in plugin options, matching the documented security boundary.
+- Harden the session store by creating its parent directory, bounding the serialized file to the load limit, and rejecting malformed nested `deliveredImages` rows.
+- Abort the stream immediately when `doStream()` receives an already-aborted signal, avoiding a child spawn.
+- Re-hash existing same-length attachments in `put()` and atomically repair corrupted payloads.
+- Update stale `0.3.0` documentation references to the current release and fail CI when documented version pins drift.
+
 ## [0.4.1] - 2026-12-17
 
 ### Changed

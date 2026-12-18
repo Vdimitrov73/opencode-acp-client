@@ -81,6 +81,27 @@ describe("VibeLanguageModel", () => {
     expect(stub.calls.disposed).toBe(1);
   });
 
+  it("doStream does not spawn an agent when its signal is already aborted", async () => {
+    const stub = makeStubCreateAgent({ chunks: ["never"] });
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore: createSemaphore(1),
+      createAgent: stub.createAgent,
+    });
+    const controller = new AbortController();
+    controller.abort();
+
+    const { stream } = await model.doStream(
+      callOptions({ abortSignal: controller.signal }),
+    );
+    const parts: LanguageModelV3StreamPart[] = [];
+    for await (const part of stream) parts.push(part);
+
+    expect(stub.calls.creates).toBe(0);
+    expect(stub.calls.options).toEqual([]);
+    expect(parts.some((part) => part.type === "error")).toBe(true);
+    expect(parts.at(-1)?.type).toBe("finish");
+  });
+
   it("scales the flattened task cap from the model's context via the dep", async () => {
     const stub = makeStubCreateAgent({ chunks: ["ok"] });
     const model = new VibeLanguageModel("fake-model-a", {

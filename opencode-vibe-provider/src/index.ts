@@ -585,31 +585,8 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
             void sessions.applyRevert(sessionID, boundary).catch(() => undefined);
           }
         } else if (type === "permission.asked") {
-          handlePermissionAsked(event, props);
+          handlePermissionAskedEvent(ctx, sessions, event, props);
         }
-      };
-      const handlePermissionAsked = (event: unknown, props: Record<string, unknown>): void => {
-        const source = asRecord(props["source"]);
-        const sourceId = textOf(source?.["id"]);
-        if (sourceId === null) return;
-        const requestID =
-          textOf(props["id"]) ?? textOf(props["requestID"]) ?? textOf(asRecord(event)?.["id"]);
-        const text =
-          "vibe-agent: OpenCode policy asked about a bridged tool, which cannot be " +
-          "answered while the call is parked. Allow the tool with an allow rule " +
-          '(for example {permissions:[{action:"<tool>",resource:"<resource>",effect:"allow"}]}) ' +
-          "or run it from OpenCode directly; this call was refused and nothing ran.";
-        if (requestID !== null) {
-          const permission = (
-            ctx as { permission?: { reply?: (input: unknown) => Promise<void> } }
-          ).permission;
-          if (typeof permission?.reply === "function") {
-            void permission
-              .reply({ sessionID: textOf(props["sessionID"]) ?? "", requestID, decision: "reject", message: text })
-              .catch(() => undefined);
-          }
-        }
-        sessions.rejectParkByToolCallId(sourceId, text);
       };
 
       let stopped = false;
@@ -751,6 +728,45 @@ function formSurfaceOf(ctx: {
       };
     },
   };
+}
+
+/**
+ * Handles a host `permission.asked` event: only a request whose `source.id`
+ * matches an outstanding parked bridge call is rejected. Every other
+ * permission request belongs to OpenCode (another tool, provider or session)
+ * and must be left alone.
+ */
+export function handlePermissionAskedEvent(
+  ctx: { readonly permission?: unknown },
+  sessions: Pick<SessionRegistry, "rejectParkByToolCallId">,
+  event: unknown,
+  props: Record<string, unknown>,
+): void {
+  const source = asRecord(props["source"]);
+  const sourceId = textOf(source?.["id"]);
+  if (sourceId === null) return;
+  const sessionID = textOf(props["sessionID"]);
+  const text =
+    "vibe-agent: OpenCode policy asked about a bridged tool, which cannot be " +
+    "answered while the call is parked. Allow the tool with an allow rule " +
+    '(for example {permissions:[{action:"<tool>",resource:"<resource>",effect:"allow"}]}) ' +
+    "or run it from OpenCode directly; this call was refused and nothing ran.";
+  if (!sessions.rejectParkByToolCallId(sourceId, text, sessionID ?? undefined)) return;
+  const requestID =
+    textOf(props["id"]) ?? textOf(props["requestID"]) ?? textOf(asRecord(event)?.["id"]);
+  if (requestID === null) return;
+  const permission = ctx.permission as
+    | { readonly reply?: (input: unknown) => Promise<void> }
+    | undefined;
+  if (typeof permission?.reply !== "function") return;
+  void permission
+    .reply({
+      sessionID: sessionID ?? "",
+      requestID,
+      decision: "reject",
+      message: text,
+    })
+    .catch(() => undefined);
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {

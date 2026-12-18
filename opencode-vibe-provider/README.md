@@ -129,17 +129,17 @@ configuration.
 
 ## Developer / Source Installation
 
-Clone the `v0.3.0` tag. GitLab is the primary repository:
+Clone the `v0.4.2` tag. GitLab is the primary repository:
 
 ```sh
-git clone --branch v0.3.0 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
+git clone --branch v0.4.2 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
 GitHub is an alternative mirror:
 
 ```sh
-git clone --branch v0.3.0 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
+git clone --branch v0.4.2 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
@@ -157,11 +157,12 @@ npm run setup
    facade and diagnostic CLI).
 2. Packs the freshly built root package into a temporary directory.
 3. Provider: `npm ci` and `npm run build` (installs dependencies, including the
-   published `vibe-acp-client@^0.3.0` semver dependency from the npm registry).
+   published `vibe-acp-client@^0.4.2` semver dependency from the npm registry).
 4. Installs the freshly packed local root tarball over the provider's
    `node_modules/vibe-acp-client` copy with
-   `--no-save --no-package-lock --ignore-scripts`, so the checkout always runs
-   its own root code without modifying manifests or lockfiles.
+   `--no-save --ignore-scripts`, so the checkout always runs its own root code
+   without modifying manifests or lockfiles while preserving the locked
+   dependency versions.
 
 Always build the root first so the local tarball overlay contains the latest
 `dist/`.
@@ -262,16 +263,16 @@ configuration.
 
 ## Options (summary)
 
-Plugin options: `binary`, `args`, `bridgeBinary`, `hostTools`, `prestart`,
+Plugin options: `binary`, `args`, `bridgeBinary`, `prestart`,
 `idleTimeout`, `minVersion`, `idleTimeoutMinutes`,
 `concurrency`, `promptIdleTimeoutMs` (silence window for a streaming prompt,
 default 300 s), `elicitationUnseenGraceMs` (unanswered-question grace,
 default 120 s). The file-only settings in `vibe-agent.json` (global OpenCode
 config directory) win over plugin options for shared keys and include the
-security-sensitive ones - `containment`, `allowPayg`, `thinking`, and
-`thinkingByModel` - which are refused when passed as plugin options.
-**`hostTools` is disabled by default**; enable individual host tools for Vibe
-by listing them in `vibe-agent.json` or plugin options (the file wins). See
+security-sensitive ones - `containment`, `allowPayg`, `thinking`,
+`thinkingByModel`, and `hostTools` - which are refused when passed as plugin
+options. **`hostTools` is disabled by default**; enable individual host tools
+for Vibe by listing them in `vibe-agent.json`. See
 [`docs/vibe-provider.md`](../docs/vibe-provider.md) for the full table.
 
 ## Security in one paragraph
@@ -292,7 +293,7 @@ npx vibe-acp-client --check   # or: vibe-acp-client --check (global CLI)
 ```
 
 You can also install the diagnostic CLI globally with
-`npm install -g vibe-acp-client` (append `@0.3.0` to pin this release). From a
+`npm install -g vibe-acp-client` (append `@0.4.2` to pin this release). From a
 source checkout root, run the non-billable diagnostic:
 
 ```sh

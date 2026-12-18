@@ -343,6 +343,53 @@ describe("FileSessionStore lock semantics (N3)", () => {
   });
 });
 
+describe("FileSessionStore bounds and validation", () => {
+  it("creates a missing parent directory before locking", () => {
+    const path = join(tempDir(), "nested", "config", "sessions.json");
+    const store = new FileSessionStore(path);
+    expect(() => store.save([row("ses-a")])).not.toThrow();
+    expect(ids(new FileSessionStore(path).load())).toEqual(["ses-a"]);
+    expect(statSync(dirname(path)).isDirectory()).toBe(true);
+  });
+
+  it("evicts oldest rows so the store never exceeds its load limit", () => {
+    const path = join(tempDir(), "sessions.json");
+    const rows = Array.from({ length: 50 }, (_, index) => ({
+      ...row(`ses-${String(index).padStart(2, "0")}`),
+      deliveredFingerprints: Array.from({ length: 400 }, () => "f".repeat(64)),
+    }));
+    new FileSessionStore(path).save(rows);
+
+    expect(statSync(path).size).toBeLessThanOrEqual(1024 * 1024);
+    const loaded = new FileSessionStore(path).load();
+    expect(loaded.length).toBeGreaterThan(0);
+    expect(loaded.length).toBeLessThan(50);
+    expect(loaded.map((entry) => entry.sessionID)).toEqual(
+      rows.slice(50 - loaded.length).map((entry) => entry.sessionID),
+    );
+  });
+
+  it("drops malformed nested deliveredImages rows instead of throwing on load", () => {
+    const path = join(tempDir(), "sessions.json");
+    writeFileSync(
+      path,
+      JSON.stringify([
+        row("ses-good"),
+        { ...row("ses-null"), deliveredImages: [null] },
+        {
+          ...row("ses-bad-ref"),
+          deliveredImages: [[{ sha256: 7, mediaType: "image/png", bytes: 1 }]],
+        },
+        {
+          ...row("ses-flat"),
+          deliveredImages: [{ sha256: "a".repeat(64), mediaType: "image/png", bytes: 1 }],
+        },
+      ]),
+    );
+    expect(ids(new FileSessionStore(path).load())).toEqual(["ses-good"]);
+  });
+});
+
 // --- genuine two-process tests ------------------------------------------------
 
 const CHILD_SOURCE = `
