@@ -41,6 +41,7 @@ jobs:
           if npm view "vibe-acp-client@${PKG_VER}" version >/dev/null 2>&1; then
             echo "vibe-acp-client@${PKG_VER} is already on npmjs.org; skipping root publish"
           else
+            npm pkg set repository.url="https://github.com/Vdimitrov73/vibe-acp-client.git"
             npm publish --provenance --access public
           fi
 
@@ -71,5 +72,6 @@ jobs:
           if npm view "opencode-vibe-provider@${PROVIDER_VER}" version >/dev/null 2>&1; then
             echo "opencode-vibe-provider@${PROVIDER_VER} is already on npmjs.org; skipping provider publish"
           else
+            npm pkg set repository.url="https://github.com/Vdimitrov73/vibe-acp-client.git"
             npm publish --provenance --access public
           fi
