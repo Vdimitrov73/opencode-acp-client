@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.3] - 2026-12-18
+
+### Changed
+
+- Provider model catalogue loading is now stale-while-revalidate: a valid cached `vibe-agent-catalog.json` is returned immediately when its TTL has expired or its binary/`config.toml` fingerprint changed, while a non-blocking background probe refreshes the cache file atomically. Synchronous discovery remains only for a missing/malformed cache (first run) and explicit `--refresh-catalog` / `VIBE_REFRESH_CATALOG=1` requests.
+- Concurrent background catalogue refreshes are deduplicated per cache path in-process, and cache files updated within the last few seconds suppress redundant background probes so multiple project directories starting together do not stampede `vibe-acp`.
+
 ## [0.5.2] - 2026-12-17
 
 ### Changed

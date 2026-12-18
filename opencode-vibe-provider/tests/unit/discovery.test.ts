@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { shouldRefreshCatalog } from "../../src/catalog-cache.js";
+import { CATALOG_CACHE_VERSION, shouldRefreshCatalog } from "../../src/catalog-cache.js";
 import {
   discoverModels,
   NOT_INSTALLED_MODEL,
@@ -11,6 +11,30 @@ import {
 import { buildMetadataIndex } from "../../src/limits.js";
 import { buildCatalog } from "../../src/publish.js";
 import { makeStubCreateAgent } from "../helpers/stub-agent.js";
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error("waitFor timed out");
+    await sleep(5);
+  }
+}
+
+function cachedRowJson(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    v: CATALOG_CACHE_VERSION,
+    fetchedAt: 1,
+    key: "old-key",
+    version: "3.2.2",
+    image: false,
+    models: [{ id: "cached-model", thinking: ["high"] }],
+    ...overrides,
+  });
+}
 
 describe("discoverModels", () => {
   it("lists every advertised model with its thinking levels and image flag", async () => {
@@ -226,68 +250,178 @@ describe("discoverModels", () => {
     });
   });
 
-  it("serves a fresh catalogue cache without spawning, and misses when stale", async () => {
+  it("serves fresh and stale catalogue caches immediately and refreshes stale rows in background", async () => {
     const dir = mkdtempSync(join(tmpdir(), "vibe-catcache-"));
     const cachePath = join(dir, "catalog.json");
+    let now = 1_000_000;
+    const readKey = (): string => (JSON.parse(readFileSync(cachePath, "utf8")) as { key: string }).key;
     try {
       const stub = makeStubCreateAgent({
         models: ["fake-model-a"],
         thinkingByModel: { "fake-model-a": ["high"] },
       });
-      const first = await discoverModels({
-        createAgent: stub.createAgent,
-        projectDir: "/tmp/opencode-discovery",
-        cachePath,
-        cacheKey: "path-default",
-        now: () => 1_000_000,
-      });
+      const run = (cacheKey = "path-default") =>
+        discoverModels({
+          createAgent: stub.createAgent,
+          projectDir: "/tmp/opencode-discovery",
+          cachePath,
+          cacheKey,
+          now: () => now,
+        });
+
+      const first = await run();
       expect(first.kind).toBe("ok");
       // Discovery agent + one fresh probe agent for the single model.
       expect(stub.calls.creates).toBe(2);
 
-      const second = await discoverModels({
-        createAgent: stub.createAgent,
-        projectDir: "/tmp/opencode-discovery",
-        cachePath,
-        cacheKey: "path-default",
-        now: () => 1_000_000 + 60_000,
-      });
+      // Fresh cache hit: no probe spawned.
+      now += 60_000;
+      const second = await run();
       expect(second).toEqual(first);
       expect(stub.calls.creates).toBe(2);
 
-      // Past the 6 h TTL (and under a different binary key) it discovers again.
-      await discoverModels({
-        createAgent: stub.createAgent,
-        projectDir: "/tmp/opencode-discovery",
-        cachePath,
-        cacheKey: "path-default",
-        now: () => 1_000_000 + 7 * 60 * 60_000,
+      // Past the 6 h TTL: cached catalogue returned immediately, refreshed in background.
+      now += 7 * 60 * 60_000;
+      const stale = await run();
+      expect(stale).toEqual(first);
+      await waitFor(() => {
+        const row = JSON.parse(readFileSync(cachePath, "utf8")) as { fetchedAt: number };
+        return row.fetchedAt === now;
       });
       expect(stub.calls.creates).toBe(4);
-      await discoverModels({
-        createAgent: stub.createAgent,
-        projectDir: "/tmp/opencode-discovery",
-        cachePath,
-        cacheKey: "/other/vibe-acp",
-        now: () => 1_000_000 + 7 * 60 * 60_000 + 1_000,
-      });
+
+      // Fresh at the refreshed timestamp: no new spawn.
+      const afterRefresh = await run();
+      expect(afterRefresh).toEqual(first);
+      expect(stub.calls.creates).toBe(4);
+
+      // Fingerprint (cache key) mismatch: stale row returned immediately, refreshed in background.
+      now += 10_000;
+      const previousKey = readKey();
+      const mismatch = await run("/other/vibe-acp");
+      expect(mismatch).toEqual(first);
+      await waitFor(() => readKey() !== previousKey && readKey().includes("/other/vibe-acp"));
+      expect(stub.calls.creates).toBe(6);
+      expect(await run("/other/vibe-acp")).toEqual(first);
       expect(stub.calls.creates).toBe(6);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("invalidates the catalogue cache when config.toml or the binary mtime changes, and rebuilds on explicit refresh", async () => {
+  it("serves stale cache while a failing background refresh keeps the cached catalogue", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vibe-catfail-"));
+    const cachePath = join(dir, "catalog.json");
+    try {
+      const row = cachedRowJson();
+      writeFileSync(cachePath, row, "utf8");
+      const warnings: string[] = [];
+      const discovery = await discoverModels({
+        createAgent: async () => {
+          throw new Error("spawn failed");
+        },
+        projectDir: "/tmp/opencode-discovery",
+        cachePath,
+        cacheKey: "path-default",
+        now: () => 10_000_000,
+        onWarning: (message) => warnings.push(message),
+      });
+      expect(discovery).toEqual({
+        kind: "ok",
+        image: false,
+        version: "3.2.2",
+        models: [{ id: "cached-model", thinking: ["high"] }],
+      });
+      await waitFor(() => warnings.some((message) => message.includes("spawn failed")));
+      expect(readFileSync(cachePath, "utf8")).toBe(row);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("deduplicates concurrent stale reads into one background probe", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vibe-catdedup-"));
+    const cachePath = join(dir, "catalog.json");
+    try {
+      writeFileSync(cachePath, cachedRowJson(), "utf8");
+      const stub = makeStubCreateAgent({
+        models: ["fake-model-a"],
+        thinkingByModel: { "fake-model-a": [] },
+      });
+      let calls = 0;
+      let releaseGate: (() => void) | undefined;
+      const gate = new Promise<void>((resolveGate) => {
+        releaseGate = resolveGate;
+      });
+      const createAgent = async (options: Parameters<typeof stub.createAgent>[0]) => {
+        calls += 1;
+        await gate;
+        return stub.createAgent(options);
+      };
+      const run = () =>
+        discoverModels({
+          createAgent,
+          projectDir: "/tmp/opencode-discovery",
+          cachePath,
+          cacheKey: "path-default",
+          now: () => 10_000_000,
+        });
+      const [first, second] = await Promise.all([run(), run()]);
+      expect(first.kind).toBe("ok");
+      expect(second).toEqual(first);
+      await waitFor(() => calls === 1);
+      releaseGate?.();
+      await waitFor(() => {
+        const row = JSON.parse(readFileSync(cachePath, "utf8")) as { fetchedAt: number };
+        return row.fetchedAt === 10_000_000;
+      });
+      await sleep(20);
+      expect(calls).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("skips a background probe when the cache was updated within the last few seconds", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vibe-catrecent-"));
+    const cachePath = join(dir, "catalog.json");
+    try {
+      const now = 10_000_000;
+      const row = cachedRowJson({ fetchedAt: now - 1_000 });
+      writeFileSync(cachePath, row, "utf8");
+      let calls = 0;
+      const discovery = await discoverModels({
+        createAgent: async () => {
+          calls += 1;
+          throw new Error("must not probe");
+        },
+        projectDir: "/tmp/opencode-discovery",
+        cachePath,
+        cacheKey: "path-default",
+        now: () => now,
+      });
+      expect(discovery.kind).toBe("ok");
+      await sleep(30);
+      expect(calls).toBe(0);
+      expect(readFileSync(cachePath, "utf8")).toBe(row);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refreshes fingerprint mismatches in background and rebuilds synchronously on explicit refresh", async () => {
     const dir = mkdtempSync(join(tmpdir(), "vibe-catfingerprint-"));
     const cachePath = join(dir, "catalog.json");
     const binaryPath = join(dir, "vibe-acp");
     const configPath = join(dir, "config.toml");
-    const now = 1_700_000_000_000;
+    const baseNow = 1_700_000_000_000;
+    let clock = baseNow;
+    const readKey = (): string => (JSON.parse(readFileSync(cachePath, "utf8")) as { key: string }).key;
     try {
       writeFileSync(binaryPath, "binary-v1", "utf8");
       writeFileSync(configPath, "[[models]]\nname = \"fake-model-a\"\n", "utf8");
-      utimesSync(binaryPath, new Date(now - 10_000), new Date(now - 10_000));
-      utimesSync(configPath, new Date(now - 8_000), new Date(now - 8_000));
+      utimesSync(binaryPath, new Date(baseNow - 10_000), new Date(baseNow - 10_000));
+      utimesSync(configPath, new Date(baseNow - 8_000), new Date(baseNow - 8_000));
       const stub = makeStubCreateAgent({
         models: ["fake-model-a"],
         thinkingByModel: { "fake-model-a": ["high"] },
@@ -301,7 +435,7 @@ describe("discoverModels", () => {
           homeDir: dir,
           cachePath,
           cacheKey: "path-default",
-          now: () => now,
+          now: () => clock,
           ...overrides,
         });
 
@@ -314,19 +448,26 @@ describe("discoverModels", () => {
       expect(hit).toEqual(first);
       expect(stub.calls.creates).toBe(2);
 
-      // config.toml mtime change invalidates the key automatically.
+      // config.toml mtime change invalidates the key via background refresh.
       writeFileSync(configPath, "[[models]]\nname = \"fake-model-a\"\n# edited\n", "utf8");
-      utimesSync(configPath, new Date(now - 2_000), new Date(now - 2_000));
-      await run();
+      utimesSync(configPath, new Date(baseNow - 2_000), new Date(baseNow - 2_000));
+      clock = baseNow + 10_000;
+      const afterConfigEdit = readKey();
+      expect(await run()).toEqual(first);
+      await waitFor(() => readKey() !== afterConfigEdit);
       expect(stub.calls.creates).toBe(4);
+      expect(await run()).toEqual(first);
       expect(stub.calls.creates).toBe(4);
 
-      // Binary mtime change (upgrade) invalidates the key automatically.
-      utimesSync(binaryPath, new Date(now - 1_000), new Date(now - 1_000));
-      await run();
+      // Binary mtime change (upgrade) invalidates the key via background refresh.
+      utimesSync(binaryPath, new Date(baseNow - 1_000), new Date(baseNow - 1_000));
+      clock = baseNow + 20_000;
+      const afterBinaryEdit = readKey();
+      expect(await run()).toEqual(first);
+      await waitFor(() => readKey() !== afterBinaryEdit);
       expect(stub.calls.creates).toBe(6);
 
-      // Explicit refresh bypasses a fresh matching cache and rewrites it.
+      // Explicit refresh bypasses the cache synchronously and rewrites it.
       await run({ refreshCatalog: true });
       expect(stub.calls.creates).toBe(8);
       const afterRefresh = await run();

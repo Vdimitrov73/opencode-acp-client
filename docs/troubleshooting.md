@@ -191,8 +191,12 @@ The provider caches discovered models for 6 hours in
 path and mtime, the Vibe `config.toml` path and mtime when present, and the
 cache schema version. A fresh cache hit with the same fingerprint skips the
 discovery session; changing `config.toml` (for example adding a `[[models]]`
-entry) or upgrading `vibe-acp` changes the key and invalidates the entry
-automatically.
+entry) or upgrading `vibe-acp` changes the key and marks the entry stale
+automatically. A valid stale entry is still served immediately at startup while
+one deduplicated background probe refreshes the cache file atomically (skipped
+within a few seconds of the last cache write), so startup never waits on a slow
+`vibe-acp` cold start. The next OpenCode start picks up the refreshed models;
+placeholder results are never cached.
 
 If the model picker still looks stale (or after changing Vibe files outside
 normal editing), rebuild the cache explicitly:
@@ -285,7 +289,7 @@ from stdin.
   is explicit and executable from WSL.
 - The OpenCode provider plugin on Windows (`opencode-vibe-provider`):
   its `node_modules/vibe-acp-client` must be resolvable by Windows Node/Bun.
-  The provider depends on `vibe-acp-client@^0.5.2` from the npm registry, so a
+  The provider depends on `vibe-acp-client@^0.5.3` from the npm registry, so a
   clean `npm ci` installs a real package copy. If a tree predates that rule or
   was created from WSL with an old `file:..` link, Windows may log
   `failed to load plugin` / `Cannot find package 'vibe-acp-client'` and

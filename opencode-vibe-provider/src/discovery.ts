@@ -8,6 +8,13 @@
  * (limits.ts). Failures degrade
  * to a single placeholder model whose reply is the fix, like the reference
  * provider app: activation never fails because the runtime is unavailable.
+ *
+ * The catalogue cache is stale-while-revalidate: a fresh matching row is
+ * served without spawning, and a valid but expired or fingerprint-mismatched
+ * row is also served immediately while one deduplicated background probe
+ * refreshes the cache file atomically. Only a missing/malformed cache (first
+ * run) or an explicit `refreshCatalog` request awaits discovery on the
+ * startup path.
  */
 
 import { statSync } from "node:fs";
@@ -20,9 +27,12 @@ import {
 import {
   buildCatalogCacheKey,
   CATALOG_CACHE_VERSION,
+  catalogCacheRecentlyUpdated,
   clearCatalogCache,
   readCatalogCache,
+  readCatalogCacheEntry,
   writeCatalogCache,
+  type CatalogCacheRow,
 } from "./catalog-cache.js";
 import { agentResetOptionId, thinkingOptionId } from "./prompt.js";
 import {
@@ -108,10 +118,17 @@ export interface DiscoveryDeps {
   readonly onWarning?: (message: string) => void;
 }
 
-export async function discoverModels(deps: DiscoveryDeps): Promise<Discovery> {
-  const createAgent = deps.createAgent ?? createVibeAgent;
-  const floor = deps.minVersion === undefined ? MIN_RUNTIME_VERSION : deps.minVersion;
-  const now = deps.now ?? Date.now;
+interface DiscoveryContext {
+  readonly createAgent: (options: VibeCoreOptions) => Promise<VibeAgent>;
+  readonly floor: string | null;
+  readonly now: () => number;
+  readonly vibeHome: string;
+  readonly cacheKey: string;
+}
+
+const backgroundRefreshes = new Map<string, Promise<void>>();
+
+function buildDiscoveryContext(deps: DiscoveryDeps): DiscoveryContext {
   const vibeHome = deps.homeDir ?? vibeHomeDir();
   const configTomlPath = join(vibeHome, "config.toml");
   const configuredBinary = deps.resolvedExecutablePath ?? deps.executablePath;
@@ -120,31 +137,102 @@ export async function discoverModels(deps: DiscoveryDeps): Promise<Discovery> {
   const binaryMtimeMs =
     resolvedBinaryPath === undefined ? undefined : mtimeOf(resolvedBinaryPath);
   const configTomlMtimeMs = mtimeOf(configTomlPath);
-  const cacheKey = buildCatalogCacheKey({
-    key: deps.cacheKey ?? "path-default",
-    ...(resolvedBinaryPath === undefined ? {} : { resolvedBinaryPath }),
-    ...(binaryMtimeMs === undefined ? {} : { binaryMtimeMs }),
-    configTomlPath,
-    ...(configTomlMtimeMs === undefined ? {} : { configTomlMtimeMs }),
-  });
+  return {
+    createAgent: deps.createAgent ?? createVibeAgent,
+    floor: deps.minVersion === undefined ? MIN_RUNTIME_VERSION : deps.minVersion,
+    now: deps.now ?? Date.now,
+    vibeHome,
+    cacheKey: buildCatalogCacheKey({
+      key: deps.cacheKey ?? "path-default",
+      ...(resolvedBinaryPath === undefined ? {} : { resolvedBinaryPath }),
+      ...(binaryMtimeMs === undefined ? {} : { binaryMtimeMs }),
+      configTomlPath,
+      ...(configTomlMtimeMs === undefined ? {} : { configTomlMtimeMs }),
+    }),
+  };
+}
+
+function discoveryFromCache(row: CatalogCacheRow): Discovery {
+  return {
+    kind: "ok",
+    models: row.models,
+    image: row.image,
+    version: row.version,
+  };
+}
+
+export async function discoverModels(deps: DiscoveryDeps): Promise<Discovery> {
+  const ctx = buildDiscoveryContext(deps);
   if (deps.cachePath !== undefined) {
     if (deps.refreshCatalog === true) {
       clearCatalogCache(deps.cachePath);
     } else {
-      const cached = readCatalogCache(deps.cachePath, cacheKey, now());
+      const cached = readCatalogCache(deps.cachePath, ctx.cacheKey, ctx.now());
       if (
         cached !== undefined &&
-        (floor === null || meetsFloor(cached.version, floor))
+        (ctx.floor === null || meetsFloor(cached.version, ctx.floor))
       ) {
-        return {
-          kind: "ok",
-          models: cached.models,
-          image: cached.image,
-          version: cached.version,
-        };
+        return discoveryFromCache(cached);
+      }
+      const stale = readCatalogCacheEntry(deps.cachePath);
+      if (
+        stale !== undefined &&
+        (ctx.floor === null || meetsFloor(stale.version, ctx.floor))
+      ) {
+        scheduleBackgroundRefresh(deps, ctx);
+        return discoveryFromCache(stale);
       }
     }
   }
+  return probeModels(deps, ctx);
+}
+
+function warnBackgroundFailure(deps: DiscoveryDeps, detail: string): void {
+  try {
+    deps.onWarning?.(
+      `background catalogue refresh failed (${detail}); keeping the cached catalogue`,
+    );
+  } catch {
+    // A throwing diagnostics sink must not become an unhandled rejection.
+  }
+}
+
+function scheduleBackgroundRefresh(deps: DiscoveryDeps, ctx: DiscoveryContext): void {
+  const cachePath = deps.cachePath;
+  if (cachePath === undefined) return;
+  const pathKey = resolve(cachePath);
+  if (backgroundRefreshes.has(pathKey)) return;
+  if (catalogCacheRecentlyUpdated(cachePath, ctx.now())) return;
+  const task = Promise.resolve()
+    .then(async () => {
+      if (catalogCacheRecentlyUpdated(cachePath, ctx.now())) return;
+      let failure: string | undefined;
+      const result = await probeModels(deps, ctx, (error) => {
+        failure = error instanceof Error ? error.message : String(error);
+      });
+      if (result.kind === "placeholder") {
+        warnBackgroundFailure(deps, failure ?? `discovery returned ${result.modelId}`);
+      }
+    })
+    .catch((error: unknown) => {
+      warnBackgroundFailure(deps, error instanceof Error ? error.message : String(error));
+    })
+    .finally(() => {
+      backgroundRefreshes.delete(pathKey);
+    });
+  backgroundRefreshes.set(pathKey, task);
+}
+
+async function probeModels(
+  deps: DiscoveryDeps,
+  ctx: DiscoveryContext,
+  onError?: (error: unknown) => void,
+): Promise<Discovery> {
+  const createAgent = ctx.createAgent;
+  const floor = ctx.floor;
+  const now = ctx.now;
+  const vibeHome = ctx.vibeHome;
+  const cacheKey = ctx.cacheKey;
   let agent: VibeAgent | null = null;
   try {
     agent = await createAgent({
@@ -170,7 +258,7 @@ export async function discoverModels(deps: DiscoveryDeps): Promise<Discovery> {
     }
     // Group advertised ids by canonical model (alias and name collapse to
     // one published model), preserving advertisement order.
-    const metadata = deps.metadata ?? readModelMetadata(deps.homeDir ?? vibeHomeDir());
+    const metadata = deps.metadata ?? readModelMetadata(vibeHome);
     const groups = new Map<string, { ids: string[]; meta: ModelMetadata | null }>();
     for (const alias of aliases) {
       const meta = metadata.byAnyId.get(alias) ?? null;
@@ -190,8 +278,8 @@ export async function discoverModels(deps: DiscoveryDeps): Promise<Discovery> {
       }
     }
 
-    // Default-level probe (F11, supersedes the D4 clamp probe): on a
-    // FRESH throwaway session per model, select the model and read the
+    // Default-level probe (F11, supersedes the D4 clamp probe): on a FRESH
+    // throwaway session per model, select the model and read the
     // thinking level the snapshot DISPLAYS - the model's catalog
     // default. The snapshot never moves on thinking writes (they
     // persist per-model to shared config, which is what generation
@@ -300,7 +388,8 @@ export async function discoverModels(deps: DiscoveryDeps): Promise<Discovery> {
       });
     }
     return { kind: "ok", models, image, version };
-  } catch {
+  } catch (error) {
+    onError?.(error);
     return { kind: "placeholder", modelId: NOT_INSTALLED_MODEL, text: NOT_INSTALLED_TEXT };
   } finally {
     if (agent !== null) {

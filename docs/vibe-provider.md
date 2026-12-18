@@ -55,7 +55,7 @@ provider package next to any existing plugins, and restart OpenCode:
 ```
 
 The optional diagnostic CLI can be run with
-`npx vibe-acp-client@0.5.2 --check` without a global install.
+`npx vibe-acp-client@0.5.3 --check` without a global install.
 
 ### Source checkout
 
@@ -65,7 +65,7 @@ cd opencode-vibe-provider
 npm test         # headless verification
 ```
 
-The provider depends on the published `vibe-acp-client@^0.5.2` package.
+The provider depends on the published `vibe-acp-client@^0.5.3` package.
 `scripts/setup-source.mjs` packs the freshly built local root tarball and
 installs it over the provider's `node_modules/vibe-acp-client` copy with
 `--no-save --ignore-scripts`, so a source checkout always runs its own root
@@ -116,11 +116,17 @@ read-back of the advertised `thinking` choices. No prompt is ever sent, so
 discovery is never billable. Results are cached for 6 hours in
 `vibe-agent-catalog.json` (config dir) with a key that includes the resolved
 `vibe-acp` binary path and mtime, the Vibe `config.toml` path and mtime when
-present, and the cache schema version. A fresh matching entry skips discovery;
-changing `config.toml`, upgrading `vibe-acp`, or bumping the schema version
-invalidates it automatically. An explicit refresh bypasses and rewrites the
-cache: `npx vibe-acp-client --refresh-catalog` removes the cache file, and
-`VIBE_REFRESH_CATALOG=1` forces the next provider activation to rebuild it.
+present, and the cache schema version. A fresh matching entry skips discovery.
+A valid but stale entry (TTL expired, or the key changed because `config.toml`
+was edited, `vibe-acp` was upgraded, or the schema version was bumped) is
+still served immediately on startup, and one deduplicated non-blocking
+background probe refreshes the cache file atomically; probes are skipped when
+the cache file was updated within the last few seconds so concurrent project
+directories do not stampede the runtime. Only a missing or malformed cache
+awaits synchronous discovery. An explicit refresh bypasses the cache and awaits
+a synchronous rebuild: `npx vibe-acp-client --refresh-catalog` removes the
+cache file, and `VIBE_REFRESH_CATALOG=1` forces the next provider activation to
+rebuild it.
 
 ACP publishes no context lengths and advertises most models under both
 their canonical name and their alias. Discovery therefore also reads Vibe's
@@ -277,9 +283,13 @@ either streams the install/upgrade command as the reply and spawns nothing.
   dir), keyed by the configured binary (or the default resolution chain),
   the resolved binary path and mtime, the Vibe `config.toml` path and mtime
   when present, the reported runtime version and the cache schema version;
-  thinking levels come from `_meta.thinking_levels` when advertised, else a
-  per-model switch during the one uncached discovery. `--refresh-catalog` or
-  `VIBE_REFRESH_CATALOG=1` forces a rebuild. Published output limits come from
+  a valid stale entry (expired TTL or changed fingerprint) is served
+  immediately while one deduplicated background probe refreshes the cache
+  atomically, and refreshes are suppressed for a few seconds after a cache
+  write to avoid a multi-directory stampede. Thinking levels come from
+  `_meta.thinking_levels` when advertised, else a per-model switch during the
+  one uncached discovery. `--refresh-catalog` or `VIBE_REFRESH_CATALOG=1`
+  forces a synchronous rebuild. Published output limits come from
   the host's `mistral` models.dev record when it claims the model (exact id,
   then a unique agreeing alias), else OpenCode's 32,000 default.
 - **TUI toast entrypoint (Wave 4).** `exports["./tui"]` loads

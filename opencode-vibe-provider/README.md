@@ -129,17 +129,17 @@ configuration.
 
 ## Developer / Source Installation
 
-Clone the `v0.5.2` tag. GitLab is the primary repository:
+Clone the `v0.5.3` tag. GitLab is the primary repository:
 
 ```sh
-git clone --branch v0.5.2 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
+git clone --branch v0.5.3 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
 GitHub is an alternative mirror:
 
 ```sh
-git clone --branch v0.5.2 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
+git clone --branch v0.5.3 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
@@ -157,7 +157,7 @@ npm run setup
    facade and diagnostic CLI).
 2. Packs the freshly built root package into a temporary directory.
 3. Provider: `npm ci` and `npm run build` (installs dependencies, including the
-   published `vibe-acp-client@^0.5.2` semver dependency from the npm registry).
+   published `vibe-acp-client@^0.5.3` semver dependency from the npm registry).
 4. Installs the freshly packed local root tarball over the provider's
    `node_modules/vibe-acp-client` copy with
    `--no-save --ignore-scripts`, so the checkout always runs its own root code
@@ -282,15 +282,21 @@ Discovery results are cached for 6 hours in `vibe-agent-catalog.json` under
 the OpenCode config directory (`OPENCODE_CONFIG_DIR`, else
 `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`). The cache key includes
 the resolved `vibe-acp` binary path and mtime, the Vibe `config.toml` path and
-mtime when present, and the cache schema version. Editing `config.toml` or
-upgrading `vibe-acp` therefore invalidates the stale entry automatically; a
-fresh matching cache entry skips discovery without spawning a session, and
-placeholder results are never cached.
+mtime when present, and the cache schema version. A fresh matching cache entry
+skips discovery without spawning a session. If a valid cache entry exists but
+its TTL expired or its fingerprint changed (for example after editing
+`config.toml` or upgrading `vibe-acp`), the cached catalogue is still returned
+immediately so startup never blocks on a slow `vibe-acp` cold start, and one
+deduplicated non-blocking background probe refreshes the cache file atomically.
+Background refreshes are skipped when the cache was written within the last few
+seconds, preventing a multi-directory boot stampede. Only a missing or
+malformed cache (first run) awaits discovery synchronously; placeholder results
+are never cached.
 
 To rebuild the cache immediately, remove it with
 `npx vibe-acp-client --refresh-catalog`, or start OpenCode with
-`VIBE_REFRESH_CATALOG=1` to force the next activation to bypass and rewrite
-the cache. For an unpinned npm plugin install, clearing a stale cached plugin
+`VIBE_REFRESH_CATALOG=1` to force the next activation to bypass the cache and
+await a fresh synchronous discovery. For an unpinned npm plugin install, clearing a stale cached plugin
 copy when upgrading is described under "Upgrading opencode-vibe-provider" in
 [`../README.md`](../README.md) and
 [`../docs/troubleshooting.md`](../docs/troubleshooting.md).
@@ -313,7 +319,7 @@ npx vibe-acp-client --check   # or: vibe-acp-client --check (global CLI)
 ```
 
 You can also install the diagnostic CLI globally with
-`npm install -g vibe-acp-client` (append `@0.5.2` to pin this release). From a
+`npm install -g vibe-acp-client` (append `@0.5.3` to pin this release). From a
 source checkout root, run the non-billable diagnostic:
 
 ```sh
