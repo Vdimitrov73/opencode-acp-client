@@ -33,7 +33,7 @@ import { assertPipedChild, ManagedProcess, type ManagedProcessHandle } from "./h
 import { killProcessTree, killProcessTreeSync } from "./kill.js";
 import { currentPlatform } from "./platform.js";
 
-export const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
+export const DEFAULT_STARTUP_TIMEOUT_MS = 45_000;
 
 export interface SpawnAgentOptions {
   /** Absolute path to the executable (see discovery.resolveExecutable). */

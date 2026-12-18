@@ -39,6 +39,7 @@ import type { Logger } from "../core/logging.js";
 import type { AcpRequestOptions } from "../core/transport.js";
 import type { ExitInfo, Platform, ProcessHandle } from "../core/process.js";
 import type { AgentInfo, AuthMethod, Unsubscribe } from "../core/types.js";
+import { DEFAULT_STARTUP_TIMEOUT_MS } from "../core/config.js";
 import { createFsMethods, type FsMethods } from "./fs.js";
 import {
   buildRootSet,
@@ -49,6 +50,7 @@ import { createTerminalHost, type TerminalHost } from "./terminal.js";
 
 export const CLIENT_NAME = "vibe-acp-client";
 export const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+export { DEFAULT_STARTUP_TIMEOUT_MS };
 
 export type AcpClientStatus =
   | "idle"
@@ -119,7 +121,7 @@ export interface AcpClientOptions {
   readonly handlers?: AcpClientHandlers;
   readonly logger?: Logger;
   readonly requestTimeoutMs?: number;
-  /** Optional budget for the ACP initialize handshake (defaults to requestTimeoutMs). */
+  /** Optional budget for the ACP initialize handshake (defaults to 45 s). */
   readonly startupTimeoutMs?: number;
   readonly maxMessageBytes?: number;
   readonly platform?: Platform;
@@ -310,7 +312,7 @@ export class AcpClient {
       // disconnect race): a refusal that also ends the connection must
       // reach the catch below as the refusal itself, not as a generic
       // connection-closed - otherwise N7 cannot tell refusal from death.
-      const initializeTimeoutMs = this.options.startupTimeoutMs ?? this.requestTimeoutMs;
+      const initializeTimeoutMs = this.options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
       const initializeOnce = async (): Promise<InitializeResponse> => {
         const context = this.context;
         if (context === null) throw new ConnectionClosedError("ACP client app was not built");

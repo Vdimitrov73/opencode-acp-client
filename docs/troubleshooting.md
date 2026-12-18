@@ -49,18 +49,20 @@ mode (`chmod +x`) or reinstall.
 ## ACP initialize fails or protocol mismatch
 
 Symptoms: exit 1 with `--check failed: ...`, `ACP initialize timed out after
-15000ms`, `agent process exited ...`, or `agent requires ACP protocol vN`.
+45000ms`, `agent process exited ...`, or `agent requires ACP protocol vN`.
 
 - Wrong executable: the path may point at `vibe` (the CLI) or a wrapper that
   prints text on stdout. Use the `vibe-acp` binary; the ACP channel must be
   JSON-RPC only.
 - Version mismatch: this client supports ACP v1 only. An agent answering v2 or
   another version is closed deliberately. Install a v1-compatible harness.
-- Handshake timeout: `--check` has a hard 15 s budget. The provider and facade
+- Handshake timeout: `--check` has a hard 45 s budget. The provider and facade
   bound the full spawn plus `initialize` handshake with `startupTimeoutMs`
-  (default 15 s, configurable as a plugin option or `vibe-agent.json` key) and
-  kill the hung child process tree on expiry. A cold Python start can be slow
-  on a loaded machine; retry, then check the agent's own logs.
+  (default 45 s, configurable as a plugin option or `vibe-agent.json` key) and
+  kill the hung child process tree on expiry. Windows cold starts of
+  `vibe-acp.exe` can take 20-25 s, which is why the default is 45 s; if a
+  loaded machine still exceeds it, retry or raise `startupTimeoutMs`, then
+  check the agent's own logs.
 - Crash during initialize: `--check` prints the agent's last 10 stderr lines.
   Use them; they usually name a missing runtime dependency or a broken install.
 - Non-JSON stdout: treated as a fatal protocol error by design. The harness must
@@ -283,7 +285,7 @@ from stdin.
   is explicit and executable from WSL.
 - The OpenCode provider plugin on Windows (`opencode-vibe-provider`):
   its `node_modules/vibe-acp-client` must be resolvable by Windows Node/Bun.
-  The provider depends on `vibe-acp-client@^0.5.0` from the npm registry, so a
+  The provider depends on `vibe-acp-client@^0.5.1` from the npm registry, so a
   clean `npm ci` installs a real package copy. If a tree predates that rule or
   was created from WSL with an old `file:..` link, Windows may log
   `failed to load plugin` / `Cannot find package 'vibe-acp-client'` and

@@ -24,6 +24,7 @@ export const SETTINGS_FILE = "vibe-agent.json";
 export const CATALOG_CACHE_FILE = "vibe-agent-catalog.json";
 export const DEFAULT_PRESTART = true;
 export const DEFAULT_IDLE_TIMEOUT_MINUTES = 5;
+export const DEFAULT_STARTUP_TIMEOUT_MS = 45_000;
 const MAX_SETTINGS_BYTES = 256 * 1024;
 
 const SHARED_KEYS = [
@@ -78,8 +79,8 @@ export interface ResolvedOptions {
   readonly minVersion?: string | null;
   readonly idleTimeoutMs: number;
   readonly concurrency: number;
-  /** Spawn + ACP initialize budget forwarded to the facade (default: facade's 15 s). */
-  readonly startupTimeoutMs?: number;
+  /** Spawn + ACP initialize budget forwarded to the facade (default: 45 s). */
+  readonly startupTimeoutMs: number;
   /** Prompt inactivity window forwarded to the facade (default: facade's 300 s). */
   readonly promptIdleTimeoutMs?: number;
   /** Unseen-form grace before elicitation cancels (default: bridge's 120 s). */
@@ -364,9 +365,8 @@ export function resolveOptions(
         ? { minVersion: pick(file.minVersion, plugin.minVersion) }
         : {},
       concurrency: pick(file.concurrency, plugin.concurrency) ?? 2,
-      ...pick(file.startupTimeoutMs, plugin.startupTimeoutMs) !== undefined
-        ? { startupTimeoutMs: pick(file.startupTimeoutMs, plugin.startupTimeoutMs) }
-        : {},
+      startupTimeoutMs:
+        pick(file.startupTimeoutMs, plugin.startupTimeoutMs) ?? DEFAULT_STARTUP_TIMEOUT_MS,
       ...pick(file.promptIdleTimeoutMs, plugin.promptIdleTimeoutMs) !== undefined
         ? { promptIdleTimeoutMs: pick(file.promptIdleTimeoutMs, plugin.promptIdleTimeoutMs) }
         : {},

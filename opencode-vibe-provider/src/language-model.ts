@@ -66,7 +66,7 @@ export interface VibeModelDeps {
   /** OpenCode permission surface; absent denies every mapped request. */
   readonly permission?: PermissionAssertSource;
   readonly createAgent?: (options: VibeCoreOptions) => Promise<VibeAgent>;
-  /** Spawn + initialize budget forwarded to the facade config (default 15 s there). */
+  /** Spawn + initialize budget forwarded to the facade config (default 45 s there). */
   readonly startupTimeoutMs?: number;
   /** Prompt inactivity window forwarded to the facade config (default 300 s there). */
   readonly promptIdleTimeoutMs?: number;

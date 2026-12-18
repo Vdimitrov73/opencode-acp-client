@@ -39,7 +39,7 @@ import {
 } from "../process/index.js";
 
 /** Hard ceiling for the whole handshake, so `--check` can never hang. */
-export const DEFAULT_CHECK_TIMEOUT_MS = 15_000;
+export const DEFAULT_CHECK_TIMEOUT_MS = 45_000;
 
 /** Official installation path, matching docs/research/vibe-harness.md. */
 export const VIBE_INSTALL_HINT = [

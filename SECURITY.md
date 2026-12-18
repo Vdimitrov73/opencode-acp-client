@@ -37,7 +37,7 @@ the OpenCode provider plugin. It is not an agent, a sandbox or a credential stor
   shutdown. Live handles are force-killed on the final guard. Uncaught
   exceptions use Node's default handling; startup and runtime errors are caught
   by the CLI / facade consumer and still run the stop sequence.
-- A startup timeout (30 s by default, 15 s in `--check`) still runs the ladder;
+- A startup timeout (45 s by default, 45 s in `--check`) still runs the ladder;
   a timed-out spawn cannot leave a running child.
 - After the child exits, pipe draining is bounded; a descendant holding a pipe
   open cannot hang the client.
@@ -158,7 +158,7 @@ routes through this client. They do not constrain the agent's own tools.
 `--check` discovers the executable, spawns it, performs the ACP `initialize`
 handshake, prints the negotiated version, agent info, capabilities and auth
 methods, then shuts down. It never sends `session/new`, never sends
-`session/prompt`, never authenticates, and is bounded by a 15 s timeout.
+`session/prompt`, never authenticates, and is bounded by a 45 s timeout.
 Integration tests assert the zero-prompt property from the fake agent's request
 log.
 

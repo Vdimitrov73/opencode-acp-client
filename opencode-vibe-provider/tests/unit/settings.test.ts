@@ -2,7 +2,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readSettingsFile, resolveOptions, settingsPath } from "../../src/settings.js";
+import {
+  DEFAULT_STARTUP_TIMEOUT_MS,
+  readSettingsFile,
+  resolveOptions,
+  settingsPath,
+} from "../../src/settings.js";
 
 let dir = "";
 
@@ -99,7 +104,9 @@ describe("readSettingsFile", () => {
     expect(bad.warnings.join(" ")).toContain("startupTimeoutMs");
   });
 
-  it("accepts a positive startupTimeoutMs from file or plugin options", () => {
+  it("defaults startupTimeoutMs to 45 s and accepts a positive value from file or plugin options", () => {
+    expect(DEFAULT_STARTUP_TIMEOUT_MS).toBe(45_000);
+    expect(resolveOptions({}, {}).options.startupTimeoutMs).toBe(45_000);
     const path = writeSettings(JSON.stringify({ startupTimeoutMs: 900 }));
     expect(readSettingsFile(path).settings.startupTimeoutMs).toBe(900);
     const resolved = resolveOptions({ startupTimeoutMs: 1200 }, {});

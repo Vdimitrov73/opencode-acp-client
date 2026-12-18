@@ -182,7 +182,7 @@ export interface SessionRegistryDeps {
   readonly onCost?: (sessionID: string, usd: number) => void;
   /** Idle retirement in ms; 0 disables. Default 5 minutes. */
   readonly idleTimeoutMs?: number;
-  /** Spawn + initialize budget forwarded to the facade config (default 15 s there). */
+  /** Spawn + initialize budget forwarded to the facade config (default 45 s there). */
   readonly startupTimeoutMs?: number;
   /** Prompt inactivity window forwarded to the facade config (default 300 s there). */
   readonly promptIdleTimeoutMs?: number;

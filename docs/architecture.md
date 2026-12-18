@@ -234,7 +234,7 @@ Same discovery and handshake steps, then print the negotiated protocol version,
 agent info, agent capabilities, advertised client capabilities, supported
 features and auth methods, then run the shutdown ladder
 (`src/cli/check.ts:78-205`). `--check` never calls `session/new`, never sends
-`session/prompt`, never authenticates, and is bounded by a 15 s timeout
+`session/prompt`, never authenticates, and is bounded by a 45 s timeout
 (`DEFAULT_CHECK_TIMEOUT_MS`). Integration tests assert the zero-prompt property
 from the fake agent's request log.
 
@@ -481,10 +481,10 @@ Contract notes: advertised capabilities are exactly `fs` (read+write) and
 if an elicitation handler is supplied (none is today). `plan` is not
 advertised. `supports()` reads the ledger, never the agent version. Unknown
 reverse requests get `-32601`; `elicitation/create` answers `-32602` when no
-handler exists. `startupTimeoutMs` bounds the `initialize` handshake (defaults
-to `requestTimeoutMs`); the facade also bounds the whole spawn plus initialize
-sequence with the same budget, kills the hung child process tree on expiry and
-surfaces `StartupTimeoutError`.
+handler exists. `startupTimeoutMs` bounds the `initialize` handshake (default
+45 s); the facade also bounds the whole spawn plus initialize sequence with the
+same budget, kills the hung child process tree on expiry and surfaces
+`StartupTimeoutError`.
 
 ### 7.3 Session manager (component 4)
 
@@ -655,7 +655,7 @@ export interface ClientConfig {
   theme: "auto" | "dark" | "light";
   permissionPolicy: "ask";     // only value today
   logLevel: "debug" | "info" | "warn" | "error";
-  startupTimeoutMs: number;    // default 30_000
+  startupTimeoutMs: number;    // default 45_000
   requestTimeoutMs: number;    // default 120_000 (control requests)
   promptIdleTimeoutMs: number; // default 300_000 (session/prompt inactivity window)
   projectDir?: string;         // optional per-user default
@@ -884,7 +884,7 @@ Sources of these caps: `src/state/segments.ts:16-18`,
   (250 ms default; 150 ms in the facade). Idempotent and memoized per child.
 - posix: `detached: true` and `process.kill(-pid, sig)` kill the whole group;
   Windows: `taskkill /pid <pid> /T /F` via an arg array.
-- Startup timeout (default 30 s from config; 15 s in `--check`) covers
+- Startup timeout (default 45 s from config and in `--check`) covers
   spawn-to-initialize; expiry is a typed failure that still runs the ladder.
 - `SIGINT`/`SIGTERM`/`SIGHUP` and normal process exit route through the same
   shutdown (`installExitGuards`). Live children are force-killed by

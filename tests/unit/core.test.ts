@@ -16,7 +16,7 @@ describe("config defaults", () => {
       extraArgs: [],
       permissionPolicy: "ask",
       logLevel: "info",
-      startupTimeoutMs: 30_000,
+      startupTimeoutMs: 45_000,
       requestTimeoutMs: 120_000,
       promptIdleTimeoutMs: 300_000,
     });

@@ -55,7 +55,7 @@ provider package next to any existing plugins, and restart OpenCode:
 ```
 
 The optional diagnostic CLI can be run with
-`npx vibe-acp-client@0.5.0 --check` without a global install.
+`npx vibe-acp-client@0.5.1 --check` without a global install.
 
 ### Source checkout
 
@@ -65,7 +65,7 @@ cd opencode-vibe-provider
 npm test         # headless verification
 ```
 
-The provider depends on the published `vibe-acp-client@^0.5.0` package.
+The provider depends on the published `vibe-acp-client@^0.5.1` package.
 `scripts/setup-source.mjs` packs the freshly built local root tarball and
 installs it over the provider's `node_modules/vibe-acp-client` copy with
 `--no-save --ignore-scripts`, so a source checkout always runs its own root
@@ -103,7 +103,7 @@ Options (all optional):
 | `minVersion` | Runtime floor for the outdated placeholder (default `3.2.0`); `null` disables the check. |
 | `idleTimeoutMinutes` | Legacy alias for `idleTimeout` (same default `5` minutes; `false`/`0` never retires). |
 | `concurrency` | Parallel model calls (one subprocess each); default 2, invalid values fall back to 2. |
-| `startupTimeoutMs` | Budget for the full spawn plus ACP `initialize` handshake of a child; default 15000 (the facade default). On expiry the hung child process tree is killed and a clear timeout error is surfaced. Invalid values are ignored with a warning. |
+| `startupTimeoutMs` | Budget for the full spawn plus ACP `initialize` handshake of a child; default 45000 (45 s, matching the facade default and accommodating slow Windows cold starts). On expiry the hung child process tree is killed and a clear timeout error is surfaced. Invalid values are ignored with a warning. |
 | `promptIdleTimeoutMs` | Silence window for a streaming prompt before it is cancelled (default 300000, the facade default; invalid values are ignored with a warning). Turns with ongoing updates are not bounded by total duration. |
 | `elicitationUnseenGraceMs` | Seconds-converted ms a Vibe question form may stay unanswered before the bridge cancels it and lets Vibe continue in chat (default 120000; see F13 limitation below). |
 

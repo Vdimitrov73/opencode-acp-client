@@ -16,7 +16,7 @@ export const PERMISSION_POLICIES = ["ask"] as const;
 
 export type PermissionPolicy = (typeof PERMISSION_POLICIES)[number];
 
-export const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
+export const DEFAULT_STARTUP_TIMEOUT_MS = 45_000;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 /**
  * Inactivity window for session/prompt: the prompt fails only when no

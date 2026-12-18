@@ -41,7 +41,7 @@ export const REPO_ROOT = resolve(HERE, "..", "..", "..");
 export const EVIDENCE_DIR = join(REPO_ROOT, "docs", "review");
 export const TMP_ROOT = tmpdir();
 export const LIVE_VERSION = readVersion();
-const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
+const DEFAULT_STARTUP_TIMEOUT_MS = 45_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 
 function readVersion() {

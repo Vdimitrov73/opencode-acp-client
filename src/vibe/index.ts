@@ -60,6 +60,7 @@ export type {
   WorkspaceTrust,
 } from "../session/index.js";
 export { MAX_MODEL_ALIAS_CHARS } from "../session/index.js";
+export { DEFAULT_STARTUP_TIMEOUT_MS };
 // Executable discovery, re-exported so consumers can resolve auxiliary
 // binaries (the provider's bridge `node`, N5) with the same PATH +
 // known-location logic instead of open-coding their own.

@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-17
+
+### Changed
+
+- Raised the default `startupTimeoutMs` to 45 s (45000 ms) across the facade, ACP client initialize handshake, `--check`, and provider settings so Windows cold starts (~20-25 s for `vibe-acp.exe`) no longer produce false timeouts. It remains configurable per config, plugin option, or `vibe-agent.json`.
+
 ## [0.5.0] - 2026-12-17
 
 ### Added
