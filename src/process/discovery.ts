@@ -136,7 +136,7 @@ export function notInstalledMessage(result: DiscoveryResult, configuredPath?: st
   return (
     `${head}${checked} ${INSTALL_INSTRUCTION} ` +
     "If it is installed outside the standard location, pass its absolute path with --vibe-acp " +
-    '(or set VIBE_ACP_CLIENT_VIBE_ACP); in the OpenCode provider, set the "binary" option instead.'
+    '(or set VIBE_ACP_CLIENT_VIBE_ACP); in an embedding provider, set the "binary" option instead.'
   );
 }
 
@@ -158,10 +158,20 @@ function defaultKnownLocations(
   const paths = pathModule(platform);
   const locations: string[] = [];
   if (platform === "win32") {
+    const appData = readEnv(env, "APPDATA", "win32");
     const localAppData = readEnv(env, "LOCALAPPDATA", platform);
     const userProfile = readEnv(env, "USERPROFILE", platform);
     if (localAppData !== undefined) {
       locations.push(paths.join(localAppData, "Programs", "vibe"));
+    }
+    // uv tool installs the current package under mistral-vibe; older
+    // versions used the vibe tool name. Both environments can hold the
+    // Scripts directory depending on which uv data directory is configured.
+    if (appData !== undefined) {
+      locations.push(paths.join(appData, "uv", "tools", "mistral-vibe", "Scripts"));
+    }
+    if (localAppData !== undefined) {
+      locations.push(paths.join(localAppData, "uv", "tools", "mistral-vibe", "Scripts"));
       locations.push(paths.join(localAppData, "uv", "tools", "vibe", "Scripts"));
     }
     if (userProfile !== undefined) locations.push(paths.join(userProfile, ".local", "bin"));

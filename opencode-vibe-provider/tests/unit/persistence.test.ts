@@ -114,6 +114,158 @@ describe("durable session rows (R11)", () => {
   });
 });
 
+describe("fork/revert journal persistence (C3)", () => {
+  const snapshot = [
+    { id: "u1", role: "user" },
+    { id: "a1", role: "assistant", providerID: "vibe-agent" },
+    { id: "u2", role: "user" },
+    { id: "a2", role: "assistant", providerID: "vibe-agent" },
+    { id: "u3", role: "user" },
+  ];
+
+  async function seedTwoTurns(store: FileSessionStore): Promise<void> {
+    const stub = makeStubCreateAgent({ chunks: ["ok"], replayUserTexts: ["one", "two", "three"] });
+    const registry = new SessionRegistry({
+      createAgent: stub.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      store,
+    });
+    await registry.run(input("ses-1", textPrompt("one", "two")));
+    await registry.run(input("ses-1", textPrompt("one", "two", "three")));
+    await registry.disposeAll();
+  }
+
+  it("persists pendingForkCut across registry reload and applies the cut without replaying the whole turn", async () => {
+    const dir = tempDir();
+    const storePath = join(dir, "sessions.json");
+    const store = new FileSessionStore(storePath);
+    await seedTwoTurns(store);
+
+    const stubB = makeStubCreateAgent({ chunks: ["ok"], replayUserTexts: ["one", "two", "three"] });
+    const regB = new SessionRegistry({
+      createAgent: stubB.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      store,
+    });
+    regB.observeContext("ses-1", snapshot);
+    await regB.applyFork("ses-1", { type: "through", messageID: "u2" });
+    expect(store.load()[0]?.pendingForkCut).toBe(2);
+    await regB.disposeAll();
+    expect(store.load()[0]?.pendingForkCut).toBe(2);
+
+    const stubC = makeStubCreateAgent({ chunks: ["ok"], replayUserTexts: ["one", "two", "three"] });
+    const regC = new SessionRegistry({
+      createAgent: stubC.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      store: new FileSessionStore(storePath),
+    });
+    await regC.run(input("ses-1", textPrompt("one", "two", "three")));
+    expect(stubC.calls.forks).toEqual(["replay-0"]);
+    expect(stubC.calls.prompts.at(-1)).toBe("three");
+    expect(stubC.calls.prompts.join("\n")).not.toContain("User: one");
+    await regC.disposeAll();
+  });
+
+  it("persists pendingRevertCut across registry reload and rewinds before redelivering the tail", async () => {
+    const dir = tempDir();
+    const storePath = join(dir, "sessions.json");
+    const store = new FileSessionStore(storePath);
+    await seedTwoTurns(store);
+
+    const stubB = makeStubCreateAgent({ chunks: ["ok"], replayUserTexts: ["one", "two", "three"] });
+    const regB = new SessionRegistry({
+      createAgent: stubB.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      store,
+    });
+    regB.observeContext("ses-1", snapshot);
+    await regB.applyRevert("ses-1", "u3");
+    expect(store.load()[0]?.pendingRevertCut).toBe(2);
+    await regB.disposeAll();
+    expect(store.load()[0]?.pendingRevertCut).toBe(2);
+
+    const stubC = makeStubCreateAgent({ chunks: ["ok"], replayUserTexts: ["one", "two", "three"] });
+    const regC = new SessionRegistry({
+      createAgent: stubC.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      store: new FileSessionStore(storePath),
+    });
+    await regC.run(input("ses-1", textPrompt("one", "two", "three")));
+    expect(stubC.calls.rewinds).toEqual(["replay-1"]);
+    expect(stubC.calls.prompts.at(-1)).toBe("three");
+    expect(stubC.calls.prompts.join("\n")).not.toContain("User: one");
+    await regC.disposeAll();
+  });
+
+  it("persists journal ids filled by ensureJournalIds and preserves them across reload", async () => {
+    const dir = tempDir();
+    const storePath = join(dir, "sessions.json");
+    const store = new FileSessionStore(storePath);
+    const stubA = makeStubCreateAgent({ chunks: ["ok"], replayUserTexts: ["one", "two", "three"] });
+    const regA = new SessionRegistry({
+      createAgent: stubA.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      store,
+    });
+    await regA.run(input("ses-1", textPrompt("one", "two")));
+    await regA.run(input("ses-1", textPrompt("one", "two", "three")));
+    regA.observeContext("ses-1", snapshot);
+
+    // Live fork with no journal ids triggers ensureJournalIds (load replay).
+    await regA.applyFork("ses-1", { type: "through", messageID: "u2" });
+    expect(stubA.calls.loads).toEqual(["sess-stub"]);
+    expect(stubA.calls.forks).toEqual(["replay-0"]);
+    const saved = store.load()[0];
+    expect(saved?.journal?.every((entry) => typeof entry.id === "string")).toBe(true);
+    expect(saved?.journal?.[0]?.id).toBe("replay-0");
+    await regA.disposeAll();
+    expect(store.load()[0]?.journal?.[0]?.id).toBe("replay-0");
+  });
+
+  it("persists journal ids filled during a normal load and keeps the journal continuous", async () => {
+    const dir = tempDir();
+    const storePath = join(dir, "sessions.json");
+    const store = new FileSessionStore(storePath);
+    const stubA = makeStubCreateAgent({ chunks: ["ok"] });
+    const regA = new SessionRegistry({
+      createAgent: stubA.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      store,
+    });
+    await regA.run(input("ses-1", textPrompt("first")));
+    await regA.run(input("ses-1", textPrompt("first", "second")));
+    await regA.disposeAll();
+    expect(store.load()[0]?.journal?.map((entry) => entry.id)).toEqual([undefined, undefined]);
+
+    const stubB = makeStubCreateAgent({
+      chunks: ["ok"],
+      replayUserTexts: ["first", "second", "third"],
+    });
+    const regB = new SessionRegistry({
+      createAgent: stubB.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      store: new FileSessionStore(storePath),
+    });
+    await regB.run(input("ses-1", textPrompt("first", "second", "third")));
+    expect(stubB.calls.loads).toEqual(["sess-stub"]);
+    expect(stubB.calls.prompts).toEqual(["third"]);
+    const reloaded = store.load()[0];
+    expect(reloaded?.journal?.slice(0, 2).map((entry) => entry.id)).toEqual([
+      "replay-0",
+      "replay-1",
+    ]);
+    await regB.disposeAll();
+  });
+});
+
 const PNG_A = Buffer.from([0x89, 0x50, 0x4e, 0x47, 10, 20]);
 const PNG_B = Buffer.from([0x89, 0x50, 0x4e, 0x47, 30, 40, 50]);
 

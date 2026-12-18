@@ -182,6 +182,8 @@ export interface SessionRegistryDeps {
   readonly onCost?: (sessionID: string, usd: number) => void;
   /** Idle retirement in ms; 0 disables. Default 5 minutes. */
   readonly idleTimeoutMs?: number;
+  /** Spawn + initialize budget forwarded to the facade config (default 15 s there). */
+  readonly startupTimeoutMs?: number;
   /** Prompt inactivity window forwarded to the facade config (default 300 s there). */
   readonly promptIdleTimeoutMs?: number;
   readonly maxEntries?: number;
@@ -479,6 +481,40 @@ function delay(ms: number): Promise<void> {
   });
 }
 
+function abortErrorOf(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) return reason;
+  if (typeof reason === "string" && reason.length > 0) return new Error(reason);
+  return new Error("aborted");
+}
+
+type DetachedOutcome =
+  | { readonly kind: "resolved" }
+  | { readonly kind: "rejected"; readonly error: unknown }
+  | { readonly kind: "timeout" };
+
+/** Waits for a detached turn completion without letting a wedged agent hang us. */
+function waitForCompletion(
+  completion: Promise<unknown>,
+  timeoutMs: number,
+): Promise<DetachedOutcome> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (outcome: DetachedOutcome): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(outcome);
+    };
+    const timer = setTimeout(() => finish({ kind: "timeout" }), timeoutMs);
+    timer.unref?.();
+    completion.then(
+      () => finish({ kind: "resolved" }),
+      (error: unknown) => finish({ kind: "rejected", error }),
+    );
+  });
+}
+
 /**
  * The native result a continuation request carries for one parked call:
  * the last `role: "tool"` message's result with the park's injected id.
@@ -567,6 +603,21 @@ export class SessionRegistry {
   constructor(deps: SessionRegistryDeps = {}) {
     this.deps = deps;
     this.store = deps.store ?? new MemorySessionStore();
+  }
+
+  /** Facade config forwarded to every child this registry starts. */
+  private startedConfig(): VibeCoreOptions["config"] | undefined {
+    if (this.deps.startupTimeoutMs === undefined && this.deps.promptIdleTimeoutMs === undefined) {
+      return undefined;
+    }
+    return {
+      ...(this.deps.startupTimeoutMs === undefined
+        ? {}
+        : { startupTimeoutMs: this.deps.startupTimeoutMs }),
+      ...(this.deps.promptIdleTimeoutMs === undefined
+        ? {}
+        : { promptIdleTimeoutMs: this.deps.promptIdleTimeoutMs }),
+    };
   }
 
   /** Serialized per OpenCode session; different sessions run in parallel. */
@@ -1193,6 +1244,7 @@ export class SessionRegistry {
     boundary: string | ForkBoundaryInput,
     parentID?: string,
   ): Promise<void> {
+    await this.ensureLoaded().catch(() => undefined);
     const parsed: ForkBoundaryInput =
       typeof boundary === "string" ? { type: "before", messageID: boundary } : boundary;
     const parentKey = parentID ?? sessionID;
@@ -1267,7 +1319,7 @@ export class SessionRegistry {
   ): Promise<void> {
     try {
       if (retained < 1) throw new Error("fork retains no journal entry");
-      await this.ensureJournalIds(entry);
+      entry = await this.ensureJournalIds(entry);
       const journal = entry.journal;
       const at = this.journalIndexAt(journal, retained - 1);
       const journalId = journal[at]?.id;
@@ -1344,6 +1396,7 @@ export class SessionRegistry {
    * so rows written by older builds stay readable.
    */
   async applyRevert(sessionID: string, boundaryMessageID: string): Promise<void> {
+    await this.ensureLoaded().catch(() => undefined);
     const entry = this.entries.get(sessionID);
     if (entry === undefined) return;
     const index = this.boundaryIndex(sessionID, boundaryMessageID, "rewind");
@@ -1361,7 +1414,7 @@ export class SessionRegistry {
 
   private async applyRevertLive(entry: LiveEntry, index: number): Promise<void> {
     try {
-      await this.ensureJournalIds(entry);
+      entry = await this.ensureJournalIds(entry);
       const journal = entry.journal;
       const at = this.rewindEntryAt(journal, index);
       if (at === null) throw new Error("no journal entry contains the revert boundary");
@@ -1380,11 +1433,13 @@ export class SessionRegistry {
 
   /**
    * Fills missing journal ids from a fresh load replay: retires the child,
-   * loads on a new one (replay ids captured positionally), and adopts the
-   * reopened session. Best effort - callers fall back to seeding.
+   * loads on a new one (replay ids captured positionally), adopts the
+   * reopened session, and persists the filled ids before returning the new
+   * live entry. Callers use the returned entry rather than retaining the
+   * disposed object. Best effort - callers fall back to seeding.
    */
-  private async ensureJournalIds(entry: LiveEntry): Promise<void> {
-    if (entry.journal.every((item) => item.id !== undefined)) return;
+  private async ensureJournalIds(entry: LiveEntry): Promise<LiveEntry> {
+    if (entry.journal.every((item) => item.id !== undefined)) return entry;
     const retired = this.toRetired(entry, { keepInflight: true });
     if (!this.disposed) this.entries.set(entry.sessionID, retired);
     await this.disposeLive(entry);
@@ -1398,10 +1453,12 @@ export class SessionRegistry {
       retired,
       { seed: false, restart: false, units: [], newFingerprints: [] },
     );
-    // openEntry adopts the reopened session on the same map slot; keep the
-    // live fields the caller holds in sync by replacing entry contents.
-    Object.assign(entry, reopened);
-    entry.advertTools = retired.journal === undefined ? entry.advertTools : entry.advertTools;
+    // The reopened entry was built with an empty advertised tool list because
+    // openEntry's synthetic input carries no tools; keep the session's
+    // advertised tools so the rest of the turn stays consistent.
+    reopened.advertTools = entry.advertTools;
+    await this.persistEntry(reopened).catch(() => undefined);
+    return reopened;
   }
 
   private bridgeServers(sessionID: string): readonly import("vibe-acp-client/vibe").McpServerEntry[] {
@@ -1458,9 +1515,7 @@ export class SessionRegistry {
         ...(this.deps.env === undefined ? {} : { env: this.deps.env }),
         ...(this.deps.executablePath === undefined ? {} : { executablePath: this.deps.executablePath }),
         ...(this.deps.agentArgs === undefined ? {} : { args: [...this.deps.agentArgs] }),
-        ...(this.deps.promptIdleTimeoutMs === undefined
-          ? {}
-          : { config: { promptIdleTimeoutMs: this.deps.promptIdleTimeoutMs } }),
+        ...(this.startedConfig() === undefined ? {} : { config: this.startedConfig() }),
       });
       if (this.disposed || this.spare !== undefined) {
         await agent.dispose().catch(() => undefined);
@@ -1606,6 +1661,12 @@ export class SessionRegistry {
     const active = live.activeTurn;
     if (active === undefined) {
       live.park = undefined;
+      live.activeTurn = undefined;
+      live.turnInFlight = false;
+      live.inflight = undefined;
+      live.onEvent.current = null;
+      live.turnSignal = undefined;
+      live.recovering = false;
       throw new Error("vibe-agent: a bridged call was parked but its turn is gone; nothing was sent.");
     }
     const reply = extractToolReply(input.prompt, park.id);
@@ -1615,74 +1676,149 @@ export class SessionRegistry {
     } catch {
       // The transport may be gone; the detached turn settles below.
     }
+    const signal = input.signal;
+    let abortHandler: (() => void) | undefined;
+    let aborting = false;
+    const abortPromise = new Promise<never>((_resolve, reject) => {
+      if (signal === undefined) return;
+      const onAbort = (): void => {
+        if (aborting) return;
+        aborting = true;
+        try {
+          live.agent.cancel();
+        } catch {
+          // Best effort: the detached turn still settles through the race.
+        }
+        reject(abortErrorOf(signal));
+      };
+      abortHandler = onAbort;
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    });
+    abortPromise.catch(() => undefined);
     const converter = new TurnConverter();
-    live.onEvent.current = (event) => {
+    const continuationHandler = (event: SessionUpdateEvent): void => {
       if (live.recovering) return;
       this.noteAcceptance(live, event);
       live.tracker.observe(event);
       for (const part of converter.handle(event)) input.onPart?.(part);
     };
-    live.turnSignal = input.signal;
-    let result: Awaited<typeof active.completion>;
+    live.onEvent.current = continuationHandler;
+    live.turnSignal = signal;
+    let delivered = false;
+    const commitDelivery = (): void => {
+      if (delivered) return;
+      delivered = true;
+      live.deliveredFingerprints = [...active.newFingerprints];
+      live.deliveredImages = active.deliveredImagesNext;
+      live.messages = active.messagesBefore + 1;
+      live.journal.push({
+        covers: Math.max(0, active.newFingerprints.length - active.deliveredCountBefore),
+      });
+      live.inflight = undefined;
+      live.behind = [];
+      live.unplaced = false;
+      live.seedPending = false;
+    };
     try {
-      result = await active.completion;
-    } catch (error) {
-      await this.handleDispatchFailure(live, error);
+      let result: Awaited<typeof active.completion>;
+      try {
+        result = await Promise.race([active.completion, abortPromise]);
+      } catch (error) {
+        if (signal?.aborted === true || aborting) {
+          const abortError = abortErrorOf(signal as AbortSignal);
+          const outcome = await waitForCompletion(active.completion, 1_000);
+          commitDelivery();
+          live.tracker.settle(undefined);
+          if (outcome.kind === "resolved") {
+            live.activeTurn = undefined;
+            live.turnInFlight = false;
+            this.touch(live, input.sessionID);
+            await this.persistAfterSettle(live).catch(() => undefined);
+          } else {
+            await this.handleDispatchFailure(live, abortError).catch(() => undefined);
+          }
+          throw abortError;
+        }
+        commitDelivery();
+        live.tracker.settle(undefined);
+        await this.handleDispatchFailure(live, error);
+        live.activeTurn = undefined;
+        throw isAllowanceExhausted(error) ? translatedAllowanceError(live.balance) : error;
+      }
+      for (const part of converter.finishParts()) input.onPart?.(part);
+      const usage = live.tracker.settle(result.usage);
+      commitDelivery();
+      live.turnInFlight = false;
       live.activeTurn = undefined;
-      throw isAllowanceExhausted(error) ? translatedAllowanceError(live.balance) : error;
-    }
-    for (const part of converter.finishParts()) input.onPart?.(part);
-    const usage = live.tracker.settle(result.usage);
-    live.turnInFlight = false;
-    live.deliveredFingerprints = [...active.newFingerprints];
-    live.deliveredImages = active.deliveredImagesNext;
-    live.messages = active.messagesBefore + 1;
-    live.journal.push({
-      covers: Math.max(0, active.newFingerprints.length - active.deliveredCountBefore),
-    });
-    live.inflight = undefined;
-    live.behind = [];
-    live.unplaced = false;
-    live.seedPending = false;
-    live.activeTurn = undefined;
-    this.touch(live, input.sessionID);
-    await this.persistAfterSettle(live);
-    void this.followAccount(live);
+      this.touch(live, input.sessionID);
+      await this.persistAfterSettle(live);
+      void this.followAccount(live);
 
-    // A steered user message in the same request follows as its own prompt.
-    const planned = plannedMessagesOf(input.prompt).messages;
-    const fresh = planned.filter((m) => !live.deliveredFingerprints.includes(m.fingerprint));
-    if (fresh.length === 0) {
-      return {
-        text: active.converter.text + converter.text,
-        content: [...active.converter.content, ...converter.content],
-        stopReason: result.stopReason,
-        usage,
+      // A steered user message in the same request follows as its own prompt.
+      const planned = plannedMessagesOf(input.prompt).messages;
+      const fresh = planned.filter((m) => !live.deliveredFingerprints.includes(m.fingerprint));
+      if (fresh.length === 0) {
+        return {
+          text: active.converter.text + converter.text,
+          content: [...active.converter.content, ...converter.content],
+          stopReason: result.stopReason,
+          usage,
+        };
+      }
+      const followText = fresh.map((m) => m.text).join("\n\n");
+      const followConverter = new TurnConverter();
+      const followHandler = (event: SessionUpdateEvent): void => {
+        if (live.recovering) return;
+        this.noteAcceptance(live, event);
+        live.tracker.observe(event);
+        for (const part of followConverter.handle(event)) input.onPart?.(part);
       };
+      live.onEvent.current = followHandler;
+      live.turnSignal = signal;
+      live.turnInFlight = true;
+      live.tracker.beginTurn();
+      try {
+        const followResult = await live.agent.runTask(followText, {
+          ...(signal === undefined ? {} : { signal }),
+        });
+        for (const part of followConverter.finishParts()) input.onPart?.(part);
+        const followUsage = live.tracker.settle(followResult.usage);
+        live.journal.push({
+          covers: Math.max(0, planned.length - live.deliveredFingerprints.length),
+        });
+        live.deliveredFingerprints = planned.map((m) => m.fingerprint);
+        live.messages += 1;
+        live.turnInFlight = false;
+        await this.persistAfterSettle(live).catch(() => undefined);
+        return {
+          text: active.converter.text + converter.text + followConverter.text,
+          content: [...active.converter.content, ...converter.content, ...followConverter.content],
+          stopReason: followResult.stopReason,
+          usage: followUsage,
+        };
+      } catch (error) {
+        live.tracker.settle(undefined);
+        await this.handleDispatchFailure(live, error).catch(() => undefined);
+        throw error;
+      }
+    } finally {
+      if (signal !== undefined && abortHandler !== undefined) {
+        signal.removeEventListener("abort", abortHandler);
+      }
+      if (live.onEvent.current === continuationHandler) live.onEvent.current = null;
+      if (live.activeTurn === active) live.activeTurn = undefined;
+      live.turnInFlight = false;
+      live.turnSignal = undefined;
+      live.recovering = false;
+      if (
+        !this.disposed &&
+        this.entries.get(live.sessionID) === live &&
+        live.park === undefined
+      ) {
+        this.touch(live, input.sessionID);
+      }
     }
-    const followText = fresh.map((m) => m.text).join("\n\n");
-    const followConverter = new TurnConverter();
-    live.onEvent.current = (event) => {
-      if (live.recovering) return;
-      this.noteAcceptance(live, event);
-      live.tracker.observe(event);
-      for (const part of followConverter.handle(event)) input.onPart?.(part);
-    };
-    live.tracker.beginTurn();
-    const followResult = await live.agent.runTask(followText, {
-      ...(input.signal === undefined ? {} : { signal: input.signal }),
-    });
-    for (const part of followConverter.finishParts()) input.onPart?.(part);
-    const followUsage = live.tracker.settle(followResult.usage);
-    live.deliveredFingerprints = planned.map((m) => m.fingerprint);
-    live.messages += 1;
-    await this.persistAfterSettle(live).catch(() => undefined);
-    return {
-      text: active.converter.text + converter.text + followConverter.text,
-      content: [...active.converter.content, ...converter.content, ...followConverter.content],
-      stopReason: followResult.stopReason,
-      usage: followUsage,
-    };
   }
 
   private async turn(input: SessionRunInput): Promise<SessionRunResult> {
@@ -2142,7 +2278,7 @@ export class SessionRegistry {
       throw new Error("vibe-agent: the session registry is disposed");
     }
     const createAgent = this.deps.createAgent ?? createVibeAgent;
-    const entry: LiveEntry = {
+    let entry: LiveEntry = {
       kind: "live",
       sessionID: input.sessionID,
       ...(existing?.workspaceTrust === undefined
@@ -2275,9 +2411,7 @@ export class SessionRegistry {
         ...(this.deps.env === undefined ? {} : { env: this.deps.env }),
         ...(this.deps.executablePath === undefined ? {} : { executablePath: this.deps.executablePath }),
         ...(this.deps.agentArgs === undefined ? {} : { args: [...this.deps.agentArgs] }),
-        ...(this.deps.promptIdleTimeoutMs === undefined
-          ? {}
-          : { config: { promptIdleTimeoutMs: this.deps.promptIdleTimeoutMs } }),
+        ...(this.startedConfig() === undefined ? {} : { config: this.startedConfig() }),
       });
       entry.untrack = this.deps.trackAgent?.(agent) ?? null;
       this.followSpare(input.cwd);
@@ -2324,14 +2458,19 @@ export class SessionRegistry {
         entry.replayIds = [];
         throw new Error("vibe-agent: the session registry is disposed");
       }
+      let journalIdsFilled = false;
       if (loaded !== undefined && entry.replayIds.length > 0) {
         entry.journal.forEach((item, index) => {
           if (item.id === undefined && entry.replayIds[index] !== undefined) {
             item.id = entry.replayIds[index];
+            journalIdsFilled = true;
           }
         });
       }
       entry.replayIds = [];
+      if (journalIdsFilled && !this.disposed) {
+        await this.persistEntry(entry).catch(() => undefined);
+      }
       if (loaded === undefined) {
         if (retired.inflight !== undefined) {
           await this.refuseUnproven(entry, loadError);
@@ -2384,10 +2523,14 @@ export class SessionRegistry {
       const cut = entry.pendingForkCut;
       entry.pendingForkCut = undefined;
       await this.applyForkLive(entry, cut);
+      const current = this.entries.get(input.sessionID);
+      if (current?.kind === "live") entry = current;
     } else if (entry.pendingRevertCut !== undefined) {
       const cut = entry.pendingRevertCut;
       entry.pendingRevertCut = undefined;
       await this.applyRevertLive(entry, cut);
+      const current = this.entries.get(input.sessionID);
+      if (current?.kind === "live") entry = current;
     }
     this.touch(entry, input.sessionID);
     return entry;
@@ -2593,6 +2736,12 @@ export class SessionRegistry {
       committedWakes: [...(entry.committedWakes ?? [])],
       ...(entry.inflight === undefined ? {} : { inflight: entry.inflight }),
       ...(entry.stale === true ? { stale: true } : {}),
+      ...(entry.pendingForkCut === undefined
+        ? {}
+        : { pendingForkCut: entry.pendingForkCut }),
+      ...(entry.pendingRevertCut === undefined
+        ? {}
+        : { pendingRevertCut: entry.pendingRevertCut }),
     };
   }
 

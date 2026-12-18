@@ -39,7 +39,7 @@ builds. See [docs/distribution.md](docs/distribution.md).
 ## Prerequisites
 
 - **Node.js >= 22.19.0** and npm (verified with Node 22.24.0 and npm 10.8.2;
-  the v0.4.2 root lockfile is generated with Node 24.15.0 and npm 12.0.2). One
+  the v0.5.0 root lockfile is generated with Node 24.15.0 and npm 12.0.2). One
   floor covers both packages: the provider's OpenCode v2 host SDK
   (`@opencode/plugin` -> `@opencode/util` -> `@effect/platform-node` -> `undici`
   8) declares it.
@@ -175,7 +175,7 @@ misses it, set `"binary"` in the plugin options to that environment's absolute
 The diagnostic CLI is optional for npm users. Run it without a global install
 with `npx vibe-acp-client --check`, or install the `vibe-acp-client` CLI
 globally with `npm install -g vibe-acp-client` and run
-`vibe-acp-client --check`. Append `@0.4.2` to either command to pin this
+`vibe-acp-client --check`. Append `@0.5.0` to either command to pin this
 release.
 
 `vibe-agent/<alias>` models then appear in the model picker. If the harness is
@@ -192,14 +192,14 @@ and [docs/vibe-provider.md](docs/vibe-provider.md).
 Clone the release tag with Git. GitLab is the primary repository:
 
 ```sh
-git clone --branch v0.4.2 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
+git clone --branch v0.5.0 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
 GitHub is an alternative mirror:
 
 ```sh
-git clone --branch v0.4.2 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
+git clone --branch v0.5.0 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
@@ -216,7 +216,7 @@ npm run setup
    dependencies and compiles the shared facade and diagnostic CLI).
 2. Packs the freshly built root package into a temporary directory.
 3. `npm ci` and `npm run build` in `opencode-vibe-provider/` (installs provider
-   dependencies, including the published `vibe-acp-client@^0.4.2` semver
+   dependencies, including the published `vibe-acp-client@^0.5.0` semver
    dependency from the npm registry).
 4. Installs the freshly packed local root tarball over the provider's
    `node_modules/vibe-acp-client` copy with
@@ -330,7 +330,7 @@ npx vibe-acp-client --check   # or: vibe-acp-client --check (global CLI)
 ```
 
 You can also install the diagnostic CLI globally with
-`npm install -g vibe-acp-client` (append `@0.4.2` to pin this release). From a
+`npm install -g vibe-acp-client` (append `@0.5.0` to pin this release). From a
 source checkout, run the diagnostic from the repository root:
 
 ```sh
@@ -357,6 +357,53 @@ and send a simple first prompt, for example:
 ```
 Reply with OK and name the current directory.
 ```
+
+## Upgrading opencode-vibe-provider
+
+An unpinned `"package": "opencode-vibe-provider"` entry resolves `@latest` at
+activation, and OpenCode caches the resolved plugin under
+`~/.cache/opencode/npm/opencode-vibe-provider*` (`$env:USERPROFILE\.cache\opencode\npm`
+on Windows). A running OpenCode may keep serving the cached copy after a new
+release is published until that cache entry is cleared.
+
+Check the cached plugin version:
+
+```sh
+# WSL / Linux / macOS
+ls -d ~/.cache/opencode/npm/opencode-vibe-provider*
+grep -H '"version"' ~/.cache/opencode/npm/opencode-vibe-provider*/package.json
+```
+
+```powershell
+# Windows PowerShell
+Get-ChildItem "$env:USERPROFILE\.cache\opencode\npm" -Filter "opencode-vibe-provider*" |
+  ForEach-Object { Get-Content (Join-Path $_.FullName "package.json") | Select-String '"version"' }
+```
+
+Clear the cached `opencode-vibe-provider@latest` entry (or every cached
+`opencode-vibe-provider*` copy) and restart OpenCode:
+
+```sh
+# WSL / Linux / macOS
+rm -rf ~/.cache/opencode/npm/opencode-vibe-provider@latest
+# or remove every cached copy of the provider:
+rm -rf ~/.cache/opencode/npm/opencode-vibe-provider*
+```
+
+```powershell
+# Windows PowerShell
+Remove-Item -Recurse -Force "$env:USERPROFILE\.cache\opencode\npm\opencode-vibe-provider@latest"
+# or remove every cached copy of the provider:
+Get-ChildItem "$env:USERPROFILE\.cache\opencode\npm" -Filter "opencode-vibe-provider*" |
+  Remove-Item -Recurse -Force
+```
+
+The model catalogue cache is separate: its key includes the resolved
+`vibe-acp` path and mtime, the Vibe `config.toml` path and mtime when present,
+and the cache schema version, so changing Vibe models or upgrading `vibe-acp`
+invalidates it automatically. To rebuild it immediately on demand, run
+`npx vibe-acp-client --refresh-catalog` (or set `VIBE_REFRESH_CATALOG=1` for the
+next OpenCode start).
 
 Discovery at provider activation is also prompt-free: `initialize`,
 `session/new`, a `session/set_config_option` switch per advertised model, and a
@@ -391,13 +438,24 @@ never inside `~/.vibe`). Logs are never written to stdout; Vibe keeps its own
 logs under `~/.vibe/logs`.
 
 Provider options (`binary`, `args`, `minVersion`, `idleTimeoutMinutes`,
-`concurrency`, `promptIdleTimeoutMs`, `elicitationUnseenGraceMs`) are summarized
-in [opencode-vibe-provider/README.md](opencode-vibe-provider/README.md). The
+`concurrency`, `startupTimeoutMs`, `promptIdleTimeoutMs`,
+`elicitationUnseenGraceMs`) are summarized in
+[opencode-vibe-provider/README.md](opencode-vibe-provider/README.md). The
 security-sensitive settings (`containment`, `allowPayg`, `thinking`,
 `thinkingByModel`, `hostTools`) are file-only, in `vibe-agent.json` under the
 global OpenCode config directory, and are refused when passed as plugin
 options. The host-tools bridge is **off by default**; list individual host tools
 in `vibe-agent.json` to enable them for Vibe.
+
+The provider caches discovered models for 6 hours in
+`vibe-agent-catalog.json` under the OpenCode config directory
+(`OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`, else
+`~/.config/opencode`). The cache key includes the resolved `vibe-acp` binary
+path and mtime, the Vibe `config.toml` path and mtime when present, and the
+cache schema version, so a model edit in `config.toml` or a `vibe-acp` upgrade
+invalidates stale entries automatically. To rebuild immediately, run
+`npx vibe-acp-client --refresh-catalog` (which removes the cache file) or start
+OpenCode with `VIBE_REFRESH_CATALOG=1`.
 
 ## Troubleshooting
 
@@ -410,6 +468,12 @@ locations. Common entries:
   OpenCode, or pass `--vibe-acp <path>` / set `VIBE_ACP_CLIENT_VIBE_ACP`.
 - Provider `vibe-agent` never appears on Windows or WSL -> verify you are using
   the runtime's own npm install or source build; see the Windows notes.
+- Model list is stale after editing `config.toml` or upgrading `vibe-acp` ->
+  the cache key normally invalidates automatically; run
+  `npx vibe-acp-client --refresh-catalog` to rebuild immediately.
+- Unpinned npm plugin stays on an old version -> check and clear the cached
+  `~/.cache/opencode/npm/opencode-vibe-provider*` copy; see
+  [Upgrading opencode-vibe-provider](#upgrading-opencode-vibe-provider).
 
 ## Platforms
 
@@ -475,6 +539,8 @@ vibe-acp-client [projectDir] [options]
   --check               Non-billable diagnostic: discover vibe-acp, complete
                         initialize, print protocol version, agent info and
                         capabilities, then shut down.
+  --refresh-catalog     Remove the provider's vibe-agent-catalog.json so the
+                        next activation rediscovers models immediately.
   --vibe-acp <path>     Harness executable (or VIBE_ACP_CLIENT_VIBE_ACP).
   -- <args...>          Append the remaining argv to the agent, verbatim.
   -h, --help            Show help and exit.

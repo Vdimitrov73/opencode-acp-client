@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { shouldRefreshCatalog } from "../../src/catalog-cache.js";
 import {
   discoverModels,
   NOT_INSTALLED_MODEL,
@@ -274,6 +275,74 @@ describe("discoverModels", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("invalidates the catalogue cache when config.toml or the binary mtime changes, and rebuilds on explicit refresh", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vibe-catfingerprint-"));
+    const cachePath = join(dir, "catalog.json");
+    const binaryPath = join(dir, "vibe-acp");
+    const configPath = join(dir, "config.toml");
+    const now = 1_700_000_000_000;
+    try {
+      writeFileSync(binaryPath, "binary-v1", "utf8");
+      writeFileSync(configPath, "[[models]]\nname = \"fake-model-a\"\n", "utf8");
+      utimesSync(binaryPath, new Date(now - 10_000), new Date(now - 10_000));
+      utimesSync(configPath, new Date(now - 8_000), new Date(now - 8_000));
+      const stub = makeStubCreateAgent({
+        models: ["fake-model-a"],
+        thinkingByModel: { "fake-model-a": ["high"] },
+      });
+      const run = (overrides: { refreshCatalog?: boolean } = {}) =>
+        discoverModels({
+          createAgent: stub.createAgent,
+          projectDir: "/tmp/opencode-discovery",
+          executablePath: binaryPath,
+          resolvedExecutablePath: binaryPath,
+          homeDir: dir,
+          cachePath,
+          cacheKey: "path-default",
+          now: () => now,
+          ...overrides,
+        });
+
+      const first = await run();
+      expect(first.kind).toBe("ok");
+      expect(stub.calls.creates).toBe(2);
+
+      // Unchanged binary and config.toml: fresh cache hit, no spawn.
+      const hit = await run();
+      expect(hit).toEqual(first);
+      expect(stub.calls.creates).toBe(2);
+
+      // config.toml mtime change invalidates the key automatically.
+      writeFileSync(configPath, "[[models]]\nname = \"fake-model-a\"\n# edited\n", "utf8");
+      utimesSync(configPath, new Date(now - 2_000), new Date(now - 2_000));
+      await run();
+      expect(stub.calls.creates).toBe(4);
+      expect(stub.calls.creates).toBe(4);
+
+      // Binary mtime change (upgrade) invalidates the key automatically.
+      utimesSync(binaryPath, new Date(now - 1_000), new Date(now - 1_000));
+      await run();
+      expect(stub.calls.creates).toBe(6);
+
+      // Explicit refresh bypasses a fresh matching cache and rewrites it.
+      await run({ refreshCatalog: true });
+      expect(stub.calls.creates).toBe(8);
+      const afterRefresh = await run();
+      expect(afterRefresh.kind).toBe("ok");
+      expect(stub.calls.creates).toBe(8);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("parses the explicit refresh environment switch", () => {
+    expect(shouldRefreshCatalog({ VIBE_REFRESH_CATALOG: "1" })).toBe(true);
+    expect(shouldRefreshCatalog({ VIBE_REFRESH_CATALOG: "true" })).toBe(true);
+    expect(shouldRefreshCatalog({ VIBE_REFRESH_CATALOG: "yes" })).toBe(true);
+    expect(shouldRefreshCatalog({ VIBE_REFRESH_CATALOG: "0" })).toBe(false);
+    expect(shouldRefreshCatalog({})).toBe(false);
   });
 
   it("skips aliases the runtime refuses to switch to", async () => {

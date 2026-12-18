@@ -13,3 +13,4 @@ export * from "./transport.js";
 export * from "./process.js";
 export * from "./permissions.js";
 export * from "./state.js";
+export * from "./version.js";

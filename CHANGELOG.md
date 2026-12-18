@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-17
+
+### Added
+
+- Model catalogue cache fingerprinting by schema version, resolved `vibe-acp` path/mtime, and Vibe `config.toml` path/mtime, with explicit refresh via `vibe-acp-client --refresh-catalog` or `VIBE_REFRESH_CATALOG=1`.
+- Windows `uv` tool discovery candidates under `APPDATA` and `LOCALAPPDATA` (`uv/tools/mistral-vibe/Scripts`).
+- Hermes-ready `vibe-acp-client/vibe` facade: ACP `clientInfo.version` reports the real package version and core error messages are provider-neutral.
+
+### Fixed
+
+- `startupTimeoutMs` now bounds the full spawn plus ACP `initialize` handshake end-to-end, killing the hung child tree and surfacing a clear timeout error.
+- `continueParked` now tracks and releases inflight state, session locks, and concurrency slots on success, rejection, and abort.
+- Fork/revert cuts (`pendingForkCut` / `pendingRevertCut`) and `ensureJournalIds` journal IDs persist atomically across reload/restart.
+
 ## [0.4.2] - 2026-12-17
 
 ### Fixed

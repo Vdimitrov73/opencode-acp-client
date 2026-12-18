@@ -10,13 +10,17 @@
  * provider app: activation never fails because the runtime is unavailable.
  */
 
+import { statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import {
   createVibeAgent,
   type VibeAgent,
   type VibeCoreOptions,
 } from "vibe-acp-client/vibe";
 import {
+  buildCatalogCacheKey,
   CATALOG_CACHE_VERSION,
+  clearCatalogCache,
   readCatalogCache,
   writeCatalogCache,
 } from "./catalog-cache.js";
@@ -94,6 +98,10 @@ export interface DiscoveryDeps {
   readonly cachePath?: string;
   /** Cache fingerprint key (configured binary or "path-default"). */
   readonly cacheKey?: string;
+  /** Resolved vibe-acp path whose mtime is part of the cache key. */
+  readonly resolvedExecutablePath?: string;
+  /** Bypass and rebuild the cache even when a fresh row matches (explicit refresh). */
+  readonly refreshCatalog?: boolean;
   /** Clock for TTL decisions (tests). */
   readonly now?: () => number;
   /** Discovery diagnostics sink (probe failures); never throws. */
@@ -104,19 +112,37 @@ export async function discoverModels(deps: DiscoveryDeps): Promise<Discovery> {
   const createAgent = deps.createAgent ?? createVibeAgent;
   const floor = deps.minVersion === undefined ? MIN_RUNTIME_VERSION : deps.minVersion;
   const now = deps.now ?? Date.now;
-  const cacheKey = deps.cacheKey ?? "path-default";
+  const vibeHome = deps.homeDir ?? vibeHomeDir();
+  const configTomlPath = join(vibeHome, "config.toml");
+  const configuredBinary = deps.resolvedExecutablePath ?? deps.executablePath;
+  const resolvedBinaryPath =
+    configuredBinary === undefined ? undefined : resolve(configuredBinary);
+  const binaryMtimeMs =
+    resolvedBinaryPath === undefined ? undefined : mtimeOf(resolvedBinaryPath);
+  const configTomlMtimeMs = mtimeOf(configTomlPath);
+  const cacheKey = buildCatalogCacheKey({
+    key: deps.cacheKey ?? "path-default",
+    ...(resolvedBinaryPath === undefined ? {} : { resolvedBinaryPath }),
+    ...(binaryMtimeMs === undefined ? {} : { binaryMtimeMs }),
+    configTomlPath,
+    ...(configTomlMtimeMs === undefined ? {} : { configTomlMtimeMs }),
+  });
   if (deps.cachePath !== undefined) {
-    const cached = readCatalogCache(deps.cachePath, cacheKey, now());
-    if (
-      cached !== undefined &&
-      (floor === null || meetsFloor(cached.version, floor))
-    ) {
-      return {
-        kind: "ok",
-        models: cached.models,
-        image: cached.image,
-        version: cached.version,
-      };
+    if (deps.refreshCatalog === true) {
+      clearCatalogCache(deps.cachePath);
+    } else {
+      const cached = readCatalogCache(deps.cachePath, cacheKey, now());
+      if (
+        cached !== undefined &&
+        (floor === null || meetsFloor(cached.version, floor))
+      ) {
+        return {
+          kind: "ok",
+          models: cached.models,
+          image: cached.image,
+          version: cached.version,
+        };
+      }
     }
   }
   let agent: VibeAgent | null = null;
@@ -284,6 +310,15 @@ export async function discoverModels(deps: DiscoveryDeps): Promise<Discovery> {
         // Discovery is best effort; the placeholder path covers a wedged child.
       }
     }
+  }
+}
+
+function mtimeOf(path: string): number | undefined {
+  try {
+    const stat = statSync(path);
+    return stat.isFile() ? stat.mtimeMs : undefined;
+  } catch {
+    return undefined;
   }
 }
 

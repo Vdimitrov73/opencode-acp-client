@@ -33,6 +33,7 @@ import {
   ElicitationRefusedConnectionEndedError,
   PromptIdleTimeoutError,
   ProtocolError,
+  StartupTimeoutError,
 } from "../core/errors.js";
 import type { Logger } from "../core/logging.js";
 import type { AcpRequestOptions } from "../core/transport.js";
@@ -118,6 +119,8 @@ export interface AcpClientOptions {
   readonly handlers?: AcpClientHandlers;
   readonly logger?: Logger;
   readonly requestTimeoutMs?: number;
+  /** Optional budget for the ACP initialize handshake (defaults to requestTimeoutMs). */
+  readonly startupTimeoutMs?: number;
   readonly maxMessageBytes?: number;
   readonly platform?: Platform;
 }
@@ -307,6 +310,7 @@ export class AcpClient {
       // disconnect race): a refusal that also ends the connection must
       // reach the catch below as the refusal itself, not as a generic
       // connection-closed - otherwise N7 cannot tell refusal from death.
+      const initializeTimeoutMs = this.options.startupTimeoutMs ?? this.requestTimeoutMs;
       const initializeOnce = async (): Promise<InitializeResponse> => {
         const context = this.context;
         if (context === null) throw new ConnectionClosedError("ACP client app was not built");
@@ -314,12 +318,11 @@ export class AcpClient {
         const timeout = new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => {
             reject(
-              new AppError({
-                code: "internal",
-                message: `ACP request initialize timed out after ${this.requestTimeoutMs}ms`,
-              }),
+              new StartupTimeoutError(
+                `ACP initialize timed out after ${initializeTimeoutMs}ms`,
+              ),
             );
-          }, this.requestTimeoutMs);
+          }, initializeTimeoutMs);
           timer.unref?.();
         });
         try {

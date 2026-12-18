@@ -65,6 +65,15 @@ describe("parseArgv", () => {
     expect(options.projectDir).toBe(PROJECT);
   });
 
+  it("selects the refresh-catalog mode without requiring a project directory", async () => {
+    const options = await parseArgs(["--refresh-catalog", "/definitely/not/here"], {
+      cwd: CWD,
+      env: {},
+    });
+    expect(options.mode).toBe("refresh-catalog");
+    expect(options.projectDir).toBe(CWD);
+  });
+
   it("accepts --vibe-acp in both value and equals forms", async () => {
     expect(parseArgv(["--vibe-acp", "/opt/vibe-acp"], {}).exePathOverride).toBe("/opt/vibe-acp");
     expect(parseArgv(["--vibe-acp=/opt/vibe-acp"], {}).exePathOverride).toBe("/opt/vibe-acp");
@@ -141,6 +150,7 @@ describe("usageText", () => {
     expect(text).toContain("[projectDir]");
     expect(text).toContain("--check");
     expect(text).toContain("--vibe-acp <path>");
+    expect(text).toContain("--refresh-catalog");
     expect(text).toContain(ENV_EXE);
     expect(text).toContain("Exit codes:");
   });

@@ -121,6 +121,7 @@ const MODIFIER_SCENARIOS = new Set([
   "agent-pinned",
   "model-never-switches",
   "init-error",
+  "init-hang",
   "init-refuse-elicitation",
   "init-refuse-elicitation-close",
   "init-crash",
@@ -307,6 +308,7 @@ function logRecv(method, id, params) {
     // the value is a small capability map by construction.
     if (params !== undefined && params !== null && typeof params === "object") {
       entry.clientCapabilities = params.clientCapabilities ?? null;
+      if (params.clientInfo !== undefined) entry.clientInfo = params.clientInfo;
     }
     appendJsonl(logPath, entry);
   } else {
@@ -1248,6 +1250,11 @@ function handleNotification(method, handler) {
 handleRequest(methods.agent.initialize, (ctx) => {
   if (hasScenario("init-error")) {
     throw new RequestError(-32603, "initialize refused");
+  }
+  if (hasScenario("init-hang")) {
+    recordEvent("init_hang", { pid: process.pid });
+    logErr("init-hang: waiting forever without answering initialize");
+    return new Promise(() => undefined);
   }
   // N7 handshake scenarios: refuse elicitation.form (finite JSON-RPC
   // code) - live connection, connection-ending, or outright death.

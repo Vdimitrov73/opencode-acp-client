@@ -35,6 +35,7 @@ const SHARED_KEYS = [
   "minVersion",
   "idleTimeoutMinutes",
   "concurrency",
+  "startupTimeoutMs",
   "promptIdleTimeoutMs",
   "elicitationUnseenGraceMs",
   "elicitationTransport",
@@ -58,6 +59,7 @@ export interface FileSettings {
   readonly minVersion?: string | null;
   readonly idleTimeoutMinutes?: number | false;
   readonly concurrency?: number;
+  readonly startupTimeoutMs?: number;
   readonly promptIdleTimeoutMs?: number;
   readonly elicitationUnseenGraceMs?: number;
   readonly elicitationTransport?: "loopback" | "plugin";
@@ -76,6 +78,8 @@ export interface ResolvedOptions {
   readonly minVersion?: string | null;
   readonly idleTimeoutMs: number;
   readonly concurrency: number;
+  /** Spawn + ACP initialize budget forwarded to the facade (default: facade's 15 s). */
+  readonly startupTimeoutMs?: number;
   /** Prompt inactivity window forwarded to the facade (default: facade's 300 s). */
   readonly promptIdleTimeoutMs?: number;
   /** Unseen-form grace before elicitation cancels (default: bridge's 120 s). */
@@ -187,6 +191,18 @@ function decodeSettings(
       out["concurrency"] = concurrency;
     } else {
       warnings.push(`${source}: "concurrency" must be a positive integer and is ignored`);
+    }
+  }
+  const startupTimeout = record["startupTimeoutMs"];
+  if (startupTimeout !== undefined) {
+    if (
+      typeof startupTimeout === "number" &&
+      Number.isInteger(startupTimeout) &&
+      startupTimeout >= 1
+    ) {
+      out["startupTimeoutMs"] = startupTimeout;
+    } else {
+      warnings.push(`${source}: "startupTimeoutMs" must be a positive integer and is ignored`);
     }
   }
   const promptIdle = record["promptIdleTimeoutMs"];
@@ -348,6 +364,9 @@ export function resolveOptions(
         ? { minVersion: pick(file.minVersion, plugin.minVersion) }
         : {},
       concurrency: pick(file.concurrency, plugin.concurrency) ?? 2,
+      ...pick(file.startupTimeoutMs, plugin.startupTimeoutMs) !== undefined
+        ? { startupTimeoutMs: pick(file.startupTimeoutMs, plugin.startupTimeoutMs) }
+        : {},
       ...pick(file.promptIdleTimeoutMs, plugin.promptIdleTimeoutMs) !== undefined
         ? { promptIdleTimeoutMs: pick(file.promptIdleTimeoutMs, plugin.promptIdleTimeoutMs) }
         : {},

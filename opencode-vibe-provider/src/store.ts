@@ -317,6 +317,13 @@ function isImageRef(value: unknown): boolean {
   );
 }
 
+function isOptionalCut(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (typeof value === "number" && Number.isInteger(value) && value >= 0)
+  );
+}
+
 function isRow(value: unknown): value is SessionRow {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
@@ -330,7 +337,9 @@ function isRow(value: unknown): value is SessionRow {
     Array.isArray(record["deliveredImages"]) &&
     record["deliveredImages"].every(
       (refs) => Array.isArray(refs) && refs.every((ref) => isImageRef(ref)),
-    )
+    ) &&
+    isOptionalCut(record["pendingForkCut"]) &&
+    isOptionalCut(record["pendingRevertCut"])
   );
 }
 

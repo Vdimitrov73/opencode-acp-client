@@ -8,11 +8,12 @@
  *   leaves no live process (the per-invocation cleanup contract of consumer B).
  */
 
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { NotInstalledError } from "../../src/core/errors.js";
+import { PACKAGE_VERSION, readPackageVersion } from "../../src/core/version.js";
 import { NULL_LOGGER } from "../../src/logging/index.js";
 import { _isProcessAlive } from "../../src/process/index.js";
 import { createVibeAgent, type VibeAgent } from "../../src/vibe/index.js";
@@ -41,6 +42,17 @@ afterEach(async () => {
   for (const project of projects.splice(0)) {
     rmSync(project, { recursive: true, force: true });
   }
+});
+
+describe("package version", () => {
+  it("reads the real package version from package.json", () => {
+    const manifest = JSON.parse(
+      readFileSync(join(process.cwd(), "package.json"), "utf8"),
+    ) as { readonly version: string };
+    expect(readPackageVersion()).toBe(manifest.version);
+    expect(PACKAGE_VERSION).toBe(manifest.version);
+    expect(PACKAGE_VERSION).not.toBe("0.0.0");
+  });
 });
 
 describe("createVibeAgent", () => {

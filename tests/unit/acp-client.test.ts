@@ -8,6 +8,7 @@
 
 import { PassThrough, Readable, Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
+import { StartupTimeoutError } from "../../src/core/errors.js";
 import * as acp from "@agentclientprotocol/sdk";
 import {
   AppError,
@@ -375,6 +376,30 @@ describe("AcpClient prompt idle timeout", () => {
     expect((failure as AppError).message).toContain("timed out after 200ms");
 
     await client.close();
+    agent.close();
+  });
+});
+
+describe("AcpClient initialize startup budget", () => {
+  it("uses startupTimeoutMs for initialize and reports a StartupTimeoutError", async () => {
+    const agent = createInProcessAgent(
+      () => new Promise<acp.InitializeResponse>(() => undefined),
+    );
+    const client = new AcpClient({
+      process: agent.handle,
+      clientInfo: clientInfo(),
+      requestTimeoutMs: 10_000,
+      startupTimeoutMs: 100,
+    });
+
+    const failure: unknown = await client.start().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(StartupTimeoutError);
+    expect((failure as StartupTimeoutError).code).toBe("startup-timeout");
+    expect((failure as StartupTimeoutError).message).toContain("ACP initialize timed out after 100ms");
+    await client.close().catch(() => undefined);
     agent.close();
   });
 });

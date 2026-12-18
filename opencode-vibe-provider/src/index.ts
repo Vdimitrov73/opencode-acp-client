@@ -25,10 +25,12 @@ import { statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { Plugin } from "@opencode/plugin";
 import {
+  discoverExecutable,
   installReapOnlyGuard,
   type VibeAgent,
   type VibeCoreOptions,
 } from "vibe-acp-client/vibe";
+import { shouldRefreshCatalog } from "./catalog-cache.js";
 import { COMPACTION_FALLBACK, compactSummary } from "./compaction.js";
 import { readPrices, type Price } from "./cost.js";
 import { discoverModels, type Discovery } from "./discovery.js";
@@ -81,6 +83,8 @@ export interface ProviderPluginDeps {
     readonly agentArgs?: readonly string[];
     readonly cachePath?: string;
     readonly cacheKey?: string;
+    readonly resolvedExecutablePath?: string;
+    readonly refreshCatalog?: boolean;
     readonly now?: () => number;
   }) => Promise<Discovery>;
   /** Directory discovery runs in; defaults to the server process cwd. */
@@ -95,6 +99,8 @@ export interface ProviderPluginDeps {
   readonly sessionStorePath?: string;
   /** Attachment store directory override (tests). */
   readonly attachmentDir?: string;
+  /** Force a catalogue cache rebuild regardless of env (tests). */
+  readonly refreshCatalog?: boolean;
 }
 
 function createReapTarget(live: Set<AgentProcessManager>): AgentProcessManager {
@@ -305,6 +311,9 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         },
         ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
         ...(options.prestart === undefined ? {} : { prestart: options.prestart }),
+        ...(options.startupTimeoutMs === undefined
+          ? {}
+          : { startupTimeoutMs: options.startupTimeoutMs }),
         ...(options.promptIdleTimeoutMs === undefined
           ? {}
           : { promptIdleTimeoutMs: options.promptIdleTimeoutMs }),
@@ -331,6 +340,9 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         ...(createAgent === undefined ? {} : { createAgent }),
         ...(options.binary === undefined ? {} : { executablePath: options.binary }),
         ...(options.args === undefined ? {} : { agentArgs: options.args }),
+        ...(options.startupTimeoutMs === undefined
+          ? {}
+          : { startupTimeoutMs: options.startupTimeoutMs }),
         ...(options.promptIdleTimeoutMs === undefined
           ? {}
           : { promptIdleTimeoutMs: options.promptIdleTimeoutMs }),
@@ -339,6 +351,15 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
           taskCharsForContext(contextByModel.get(modelId)),
       };
 
+      let resolvedExecutablePath: string | undefined;
+      try {
+        const resolved = await discoverExecutable(options.binary);
+        if (resolved.found && resolved.executablePath !== null) {
+          resolvedExecutablePath = resolved.executablePath;
+        }
+      } catch {
+        // Discovery itself reports the not-installed placeholder below.
+      }
       const discovery = await discover({
         projectDir,
         ...(createAgent === undefined ? {} : { createAgent }),
@@ -347,6 +368,8 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         ...(options.minVersion === undefined ? {} : { minVersion: options.minVersion }),
         cachePath: deps.catalogCachePath ?? catalogCachePath(),
         cacheKey: options.binary ?? "path-default",
+        ...(resolvedExecutablePath === undefined ? {} : { resolvedExecutablePath }),
+        refreshCatalog: deps.refreshCatalog ?? shouldRefreshCatalog(process.env),
         onWarning: (message) => notifier.warn(message),
         ...(deps.now === undefined ? {} : { now: deps.now }),
       });

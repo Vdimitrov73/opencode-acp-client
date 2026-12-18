@@ -132,6 +132,30 @@ afterEach(async () => {
 });
 
 describe("core facade against the fake agent", () => {
+  it("reports the real package version in default initialize clientInfo", async () => {
+    const project = makeProject("vibe-int-clientinfo-");
+    const logPath = join(project, ".fake-requests.jsonl");
+    const manifest = JSON.parse(
+      readFileSync(join(process.cwd(), "package.json"), "utf8"),
+    ) as { readonly version: string };
+    const agent = await createVibeAgent({
+      projectDir: project,
+      executablePath: process.execPath,
+      args: [FAKE_AGENT, "--scenario", "default"],
+      env: { FAKE_AGENT_LOG: logPath, FAKE_AGENT_LOG_RESET: "1" },
+      logger: NULL_LOGGER,
+    });
+    agents.push(agent);
+    const initialize = readJsonl<{
+      readonly method: string;
+      readonly clientInfo?: { readonly name?: string; readonly version?: string };
+    }>(logPath).find((entry) => entry.method === "initialize");
+    expect(initialize?.clientInfo?.name).toBe("vibe-acp-client");
+    expect(initialize?.clientInfo?.version).toBe(manifest.version);
+    expect(initialize?.clientInfo?.version).not.toBe("0.0.0");
+    await expectReaped({ agent, project, eventsPath: "", logPath });
+  });
+
   it("runs createSession -> runTask with an allow_once permission -> dispose", async () => {
     const decisions: string[] = [];
     const fixture = await startAgent("permission", {

@@ -9,22 +9,22 @@
  * 7.11: 0 ok, 1 runtime or diagnostic failure, 2 usage error.
  */
 
-import { readFileSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   createConfigManager,
   type ClientConfig,
   type ConfigManager,
 } from "../config/index.js";
-import { AppError, isAppError, UsageError } from "../core/index.js";
+import { AppError, isAppError, readPackageVersion, UsageError } from "../core/index.js";
 import type { Logger } from "../core/logging.js";
 import { NULL_LOGGER, createLogger } from "../logging/index.js";
 import { TOOL_NAME, parseArgs, usageText, type CliOptions } from "./args.js";
 import { runCheck } from "./check.js";
+import { refreshProviderCatalogCache } from "./refresh.js";
 
 export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
-  const version = readToolVersion();
+  const version = readPackageVersion();
 
   let options: CliOptions;
   try {
@@ -42,10 +42,18 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     return 0;
   }
 
+  if (options.mode === "refresh-catalog") {
+    const refreshed = refreshProviderCatalogCache();
+    process.stdout.write(`${TOOL_NAME} --refresh-catalog\n`);
+    process.stdout.write(`cache: ${refreshed.cachePath}\n`);
+    process.stdout.write(`result: ${refreshed.removed ? "removed" : "already absent"}\n`);
+    return 0;
+  }
+
   if (options.mode !== "check") {
     return reportUsage(
       new UsageError(
-        "the interactive terminal UI was removed in this build; use --check for the diagnostic, or the opencode-vibe-provider OpenCode plugin for interactive sessions",
+        "the interactive terminal UI was removed in this build; use --check for the diagnostic, or an embedding provider plugin for interactive sessions",
       ),
       version,
     );
@@ -94,21 +102,6 @@ function reportUsage(error: unknown, version: string): number {
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function readToolVersion(): string {
-  try {
-    const here = dirname(fileURLToPath(import.meta.url));
-    const raw = readFileSync(join(here, "..", "..", "package.json"), "utf8");
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed !== null && typeof parsed === "object" && "version" in parsed) {
-      const value = (parsed as { version?: unknown }).version;
-      if (typeof value === "string" && value.length > 0) return value;
-    }
-  } catch {
-    // Running from a partial install: the version is cosmetic, not fatal.
-  }
-  return "0.0.0";
 }
 
 /** True only when this module is the process entry (`node dist/cli/main.js`). */

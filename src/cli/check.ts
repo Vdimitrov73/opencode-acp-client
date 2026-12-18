@@ -20,7 +20,13 @@ import {
   CLIENT_NAME,
   type CapabilityLedger,
 } from "../acp/index.js";
-import { AppError, isAppError, type DiscoveryResult, type Platform } from "../core/index.js";
+import {
+  AppError,
+  isAppError,
+  readPackageVersion,
+  type DiscoveryResult,
+  type Platform,
+} from "../core/index.js";
 import type { Logger } from "../core/logging.js";
 import type { ProcessHandle } from "../core/process.js";
 import { NULL_LOGGER } from "../logging/index.js";
@@ -129,7 +135,7 @@ export async function runCheck(options: CheckOptions): Promise<CheckResult> {
       process: handle,
       clientInfo: {
         name: CLIENT_NAME,
-        version: options.version ?? "0.0.0",
+        version: options.version ?? readPackageVersion(),
       },
       // Same root/handlers as the interactive run, so the printed client
       // capabilities are exactly what a real session would advertise.

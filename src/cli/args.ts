@@ -19,7 +19,7 @@ export const ENV_EXE = "VIBE_ACP_CLIENT_VIBE_ACP";
 
 export const TOOL_NAME = "vibe-acp-client";
 
-export type CliMode = "interactive" | "check";
+export type CliMode = "interactive" | "check" | "refresh-catalog";
 
 /** Result of the pure parse phase; the project dir is still unresolved. */
 export interface ParsedArgs {
@@ -57,6 +57,7 @@ export function parseArgv(
 ): ParsedArgs {
   let projectDirInput: string | null = null;
   let check = false;
+  let refreshCatalog = false;
   let help = false;
   let version = false;
   let flagExe: string | null = null;
@@ -74,6 +75,10 @@ export function parseArgv(
 
     if (token === "--check") {
       check = true;
+      continue;
+    }
+    if (token === "--refresh-catalog") {
+      refreshCatalog = true;
       continue;
     }
     if (token === "--help" || token === "-h") {
@@ -118,7 +123,7 @@ export function parseArgv(
 
   return {
     projectDirInput,
-    mode: check ? "check" : "interactive",
+    mode: refreshCatalog ? "refresh-catalog" : check ? "check" : "interactive",
     exePathOverride,
     agentArgs,
     help,
@@ -140,7 +145,7 @@ export async function parseArgs(
   const { projectDirInput, ...rest } = parsed;
   const exePathOverride = parsed.exePathOverride ?? undefined;
 
-  if (parsed.help || parsed.version) {
+  if (parsed.help || parsed.version || parsed.mode === "refresh-catalog") {
     return { ...rest, projectDir: resolve(cwd), exePathOverride };
   }
 
@@ -170,7 +175,7 @@ export function usageText(version: string): string {
     `${TOOL_NAME} ${version}`.trim(),
     "Headless diagnostic client for the official Mistral Vibe harness (vibe-acp).",
     "The interactive terminal UI was removed; --check is the remaining mode.",
-    "For interactive model sessions use the opencode-vibe-provider OpenCode plugin.",
+    "For interactive model sessions use an embedding provider plugin (for example opencode-vibe-provider).",
     "",
     "Usage:",
     `  ${TOOL_NAME} [projectDir] [options]`,
@@ -184,6 +189,8 @@ export function usageText(version: string): string {
     "                           negotiated protocol version, agent info and",
     "                           capabilities, then shut down. Never sends",
     "                           session/new or session/prompt.",
+    "  --refresh-catalog        Remove the provider's vibe-agent-catalog.json so",
+    "                           the next activation rediscovers models immediately.",
     `  --vibe-acp <path>        vibe-acp executable to use (or set ${ENV_EXE}).`,
     "  -- <args...>             Append the remaining arguments to the agent argv",
     "                           (after the configured extraArgs); passed verbatim.",

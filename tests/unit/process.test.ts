@@ -275,6 +275,62 @@ describe("executable discovery", () => {
     expect(result.source).toBe("known-location");
   });
 
+  it("checks the win32 APPDATA uv tool installed Scripts path", async () => {
+    const expected =
+      "C:\\Users\\tester\\AppData\\Roaming\\uv\\tools\\mistral-vibe\\Scripts\\vibe-acp.exe";
+    const seen: string[] = [];
+    const probe = async (candidate: string): Promise<DiscoveryProbe> => {
+      seen.push(candidate);
+      const executable = candidate === expected;
+      return { path: candidate, exists: executable, executable };
+    };
+
+    const result = await discoverExecutable(undefined, {
+      platform: "win32",
+      env: {
+        PATH: "C:\\nothing-here",
+        APPDATA: "C:\\Users\\tester\\AppData\\Roaming",
+        LOCALAPPDATA: "C:\\Users\\tester\\AppData\\Local",
+        USERPROFILE: "C:\\Users\\tester",
+      },
+      cwd: "C:\\work",
+      probe,
+    });
+
+    expect(result.found).toBe(true);
+    expect(result.executablePath).toBe(expected);
+    expect(result.source).toBe("known-location");
+    expect(seen).toContain(expected);
+  });
+
+  it("checks the win32 LOCALAPPDATA uv tool installed Scripts path", async () => {
+    const expected =
+      "C:\\Users\\tester\\AppData\\Local\\uv\\tools\\mistral-vibe\\Scripts\\vibe-acp.exe";
+    const seen: string[] = [];
+    const probe = async (candidate: string): Promise<DiscoveryProbe> => {
+      seen.push(candidate);
+      const executable = candidate === expected;
+      return { path: candidate, exists: executable, executable };
+    };
+
+    const result = await discoverExecutable(undefined, {
+      platform: "win32",
+      env: {
+        PATH: "C:\\nothing-here",
+        APPDATA: "C:\\Users\\tester\\AppData\\Roaming",
+        LOCALAPPDATA: "C:\\Users\\tester\\AppData\\Local",
+        USERPROFILE: "C:\\Users\\tester",
+      },
+      cwd: "C:\\work",
+      probe,
+    });
+
+    expect(result.found).toBe(true);
+    expect(result.executablePath).toBe(expected);
+    expect(result.source).toBe("known-location");
+    expect(seen).toContain(expected);
+  });
+
   it("searches caller-supplied known locations for a non-default bare name (N5)", async () => {
     const expected = "/opt/custom-bin/node";
     const probe = async (candidate: string): Promise<DiscoveryProbe> => {

@@ -32,8 +32,13 @@ client and nothing else:
 
 The ACP layer (process, acp, session, state, permissions) is UI-independent and
 testable headless; the state reducer produces an immutable view model for
-consumers. The same ACP layer is exposed as `src/vibe/index.ts` and consumed
-by the OpenCode provider plugin in `opencode-vibe-provider/` (section 2.1).
+consumers. The same ACP layer is exposed as `src/vibe/index.ts` for any ACP
+consumer (the OpenCode provider plugin in `opencode-vibe-provider/` and other
+host plugins such as a Hermes agent plugin; section 2.1). The facade is
+consumer-neutral: its default ACP `clientInfo` reports the real package version
+from `package.json`, core error messages carry no OpenCode-specific wording,
+and the `vibe-acp-client/vibe` export surface is typed and self-contained with
+no `src/cli/` imports.
 
 Mistral documents ACP integration of this harness with third-party IDE clients
 (https://docs.mistral.ai/vibe/code/use-vibe-in-other-ides). This client uses
@@ -43,7 +48,7 @@ only that documented interface.
 
 | # | Component | Real location | Owns |
 |---|---|---|---|
-| 1 | CLI entry / args / composition | `src/cli/` (`main.ts`, `args.ts`, `check.ts`) | argv parsing, diagnostic mode selection (`--check`), absolute project dir, exit codes |
+| 1 | CLI entry / args / composition | `src/cli/` (`main.ts`, `args.ts`, `check.ts`, `refresh.ts`) | argv parsing, diagnostic mode selection (`--check`), provider catalogue refresh (`--refresh-catalog`), absolute project dir, exit codes |
 | 2 | vibe-acp process manager | `src/process/` | discovery, spawn with arg arrays, stdio pipes, stderr capture, shutdown ladder, orphan guards |
 | 3 | ACP client | `src/acp/client.ts`, `src/acp/registry.ts` | SDK `client()` app, `ndJsonStream`, initialize handshake, capability ledger, typed requests/notifications, reverse-request registry |
 | 4 | Session manager | `src/session/` (`manager.ts`, `types.ts`) | `session/new`, `prompt`, `cancel`, capability-gated `load`/`list`/`close`, replay routing |
@@ -63,7 +68,8 @@ The ACP core is consumed through one headless facade, `src/vibe/index.ts`
 | Consumer | Entry point | Uses the facade for |
 |---|---|---|
 | A. Standalone diagnostic CLI | `src/cli/main.ts` (`--check`) | process discovery/spawn and the `initialize` handshake only |
-| C. OpenCode provider plugin | `opencode-vibe-provider/src/index.ts`, provider `vibe-agent` | throwaway discovery session (model/thinking choices, 6 h catalogue cache, `_meta.thinking_levels`, models.dev output limits), then persistent subprocess plus ACP session per OpenCode session with incremental delivery, `/compact` mirroring of host checkpoints, title hook, idle retirement + `session/load` resume, reasoning/tool/plan streaming, occupancy usage + spend tracking, generation routing across plugin reloads, a permission bridge, `vibe-agent.json` settings with file-only security keys, durable session rows with inflight/replay recovery, allowance gate, elicitation forms, an off-by-default host-tools MCP bridge with parks/wakes/steer, native fork/rewind lineage with foreign catch-up, a prestart spare, and diagnostics RPC/log; see `docs/vibe-provider.md` |
+| C. OpenCode provider plugin | `opencode-vibe-provider/src/index.ts`, provider `vibe-agent` | throwaway discovery session (model/thinking choices, fingerprint-keyed 6 h catalogue cache, `_meta.thinking_levels`, models.dev output limits), then persistent subprocess plus ACP session per OpenCode session with incremental delivery, `/compact` mirroring of host checkpoints, title hook, idle retirement + `session/load` resume, reasoning/tool/plan streaming, occupancy usage + spend tracking, generation routing across plugin reloads, a permission bridge, `vibe-agent.json` settings with file-only security keys, durable session rows with inflight/replay recovery, allowance gate, elicitation forms, an off-by-default host-tools MCP bridge with parks/wakes/steer, native fork/rewind lineage with foreign catch-up, a prestart spare, and diagnostics RPC/log; see `docs/vibe-provider.md` |
+| D. Other ACP consumers (e.g. Hermes host plugin) | `vibe-acp-client/vibe` | the same facade directly; default `clientInfo.version` comes from `package.json` and core errors are provider-neutral |
 
 The former `opencode-plugin/` delegate package was removed on 2026-12-12;
 its historical design record is archived at tag
@@ -435,8 +441,10 @@ export interface ProcessManager {
 Contract notes: `spawn` requires an absolute executable and `cwd`, passes a
 literal argv array, and always sets `shell: false`. posix spawns
 `detached: true` and signals the group; Windows uses
-`taskkill /pid <pid> /T /F`. Shutdown is memoized per child and escalates stdin
-EOF -> group SIGTERM -> group SIGKILL, then sweeps the tree.
+`taskkill /pid <pid> /T /F`; Windows known-location discovery also checks the
+`uv/tools/mistral-vibe/Scripts` directory under `APPDATA` and `LOCALAPPDATA`.
+Shutdown is memoized per child and escalates stdin EOF -> group SIGTERM ->
+group SIGKILL, then sweeps the tree.
 
 ### 7.2 ACP client (component 3)
 
@@ -473,7 +481,10 @@ Contract notes: advertised capabilities are exactly `fs` (read+write) and
 if an elicitation handler is supplied (none is today). `plan` is not
 advertised. `supports()` reads the ledger, never the agent version. Unknown
 reverse requests get `-32601`; `elicitation/create` answers `-32602` when no
-handler exists.
+handler exists. `startupTimeoutMs` bounds the `initialize` handshake (defaults
+to `requestTimeoutMs`); the facade also bounds the whole spawn plus initialize
+sequence with the same budget, kills the hung child process tree on expiry and
+surfaces `StartupTimeoutError`.
 
 ### 7.3 Session manager (component 4)
 
@@ -705,7 +716,7 @@ The view-model contract in section 8 remains implemented in `src/state/`.
 ```ts
 export interface CliOptions {
   readonly projectDir: string;        // absolute realpath
-  readonly mode: "interactive" | "check";
+  readonly mode: "interactive" | "check" | "refresh-catalog";
   readonly exePathOverride?: string;
   readonly agentArgs: readonly string[];
   readonly help: boolean;
@@ -718,13 +729,15 @@ export function usageText(version: string): string;
 export function main(argv?: readonly string[]): Promise<number>;
 ```
 
-Flags: `--check`, `--vibe-acp <path>` (or `--vibe-acp=<path>`), `-- <agent
-args>`, `-h/--help`, `-V/--version`. Unknown options and extra positionals are
-usage errors (exit 2). Executable precedence: flag > `VIBE_ACP_CLIENT_VIBE_ACP`
-> config > discovery. `main` returns 0 (ok), 1 (runtime/diagnostic failure),
-2 (usage/config). Invoking without `--check` is a usage error; the former
-interactive mode was removed. The `bin/` launcher uses 3 when `dist/` is
-missing.
+Flags: `--check`, `--refresh-catalog`, `--vibe-acp <path>` (or
+`--vibe-acp=<path>`), `-- <agent args>`, `-h/--help`, `-V/--version`. Unknown
+options and extra positionals are usage errors (exit 2). Executable
+precedence: flag > `VIBE_ACP_CLIENT_VIBE_ACP` > config > discovery. `main`
+returns 0 (ok), 1 (runtime/diagnostic failure), 2 (usage/config).
+`--refresh-catalog` removes the provider's `vibe-agent-catalog.json` and exits
+0; invoking without `--check` or `--refresh-catalog` is a usage error; the
+former interactive mode was removed. The `bin/` launcher uses 3 when `dist/`
+is missing.
 
 ## 8. View-model contract (state <-> consumers)
 

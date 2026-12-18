@@ -3,20 +3,22 @@
  * `src/catalog.ts` caching (MIT License; see NOTICE in this package).
  *
  * One bounded JSON file in OpenCode's config directory, keyed by the
- * configured binary (or the default resolution chain) and the runtime
- * version the cached discovery reported, with a 6-hour TTL and a schema
- * version. A hit skips the throwaway discovery session entirely; a stale,
- * mismatched, oversized or malformed file is a miss. Placeholder results
- * are never cached. The cache file is package state, not a credential
- * surface: it holds model ids, thinking levels and metadata only.
+ * configured binary (or the default resolution chain), the resolved binary
+ * path and its mtime, the Vibe `config.toml` path and mtime when present, and
+ * the cache schema version, with a 6-hour TTL. A hit skips the throwaway
+ * discovery session entirely; a stale, mismatched, oversized or malformed
+ * file is a miss. Placeholder results are never cached. The cache file is
+ * package state, not a credential surface: it holds model ids, thinking levels
+ * and metadata only.
  */
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { rmSync, readFileSync, writeFileSync } from "node:fs";
 import type { DiscoveredModel } from "./discovery.js";
 
-// v2 (F11): thinking levels are no longer filter-probed; cached v1
-// catalogues may have dropped advertised levels and must re-probe.
-export const CATALOG_CACHE_VERSION = 2;
+// v3: the cache key now carries the resolved binary path/mtime and the
+// config.toml path/mtime in addition to the schema version, so model changes
+// in config.toml or vibe-acp upgrades invalidate stale catalogues.
+export const CATALOG_CACHE_VERSION = 3;
 export const CATALOG_TTL_MS = 6 * 60 * 60_000;
 const MAX_CACHE_BYTES = 1024 * 1024;
 
@@ -27,6 +29,51 @@ export interface CatalogCacheRow {
   readonly version: string;
   readonly image: boolean;
   readonly models: readonly DiscoveredModel[];
+}
+
+export interface CatalogCacheKeyParts {
+  /** Configured binary (or "path-default") used by the discovery cache. */
+  readonly key: string;
+  /** Resolved `vibe-acp` executable path, when discovery found one. */
+  readonly resolvedBinaryPath?: string;
+  /** Mtime of the resolved binary; undefined when stat failed. */
+  readonly binaryMtimeMs?: number;
+  /** Path of the Vibe `config.toml` whose mtime is part of the key. */
+  readonly configTomlPath?: string;
+  /** Mtime of `config.toml`; undefined when the file is absent. */
+  readonly configTomlMtimeMs?: number;
+}
+
+/**
+ * Stable cache key carrying the schema version plus every runtime fingerprint
+ * that can change the advertised model catalogue.
+ */
+export function buildCatalogCacheKey(parts: CatalogCacheKeyParts): string {
+  return JSON.stringify({
+    v: CATALOG_CACHE_VERSION,
+    key: parts.key,
+    binaryPath: parts.resolvedBinaryPath ?? null,
+    binaryMtimeMs: parts.binaryMtimeMs ?? null,
+    configTomlPath: parts.configTomlPath ?? null,
+    configTomlMtimeMs: parts.configTomlMtimeMs ?? null,
+  });
+}
+
+/** True when the environment requests an explicit catalogue cache rebuild. */
+export function shouldRefreshCatalog(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  const value = env["VIBE_REFRESH_CATALOG"]?.trim().toLowerCase();
+  return value === "1" || value === "true" || value === "yes";
+}
+
+/** Best-effort removal of the cache file before an explicit refresh. */
+export function clearCatalogCache(path: string): void {
+  try {
+    rmSync(path, { force: true });
+  } catch {
+    // The read below still bypasses the cache; a failed unlink costs nothing.
+  }
 }
 
 function isDiscoveredModel(value: unknown): value is DiscoveredModel {

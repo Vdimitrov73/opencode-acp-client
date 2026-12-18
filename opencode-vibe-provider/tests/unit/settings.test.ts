@@ -86,15 +86,31 @@ describe("readSettingsFile", () => {
         hostTools: ["ok", 4],
         prestart: "yes",
         idleTimeout: "later",
+        startupTimeoutMs: 0,
       }),
     );
     const bad = readSettingsFile(badPath);
     expect(bad.settings).toEqual({});
-    expect(bad.warnings).toHaveLength(4);
+    expect(bad.warnings).toHaveLength(5);
     expect(bad.warnings.join(" ")).toContain("bridgeBinary");
     expect(bad.warnings.join(" ")).toContain("hostTools");
     expect(bad.warnings.join(" ")).toContain("prestart");
     expect(bad.warnings.join(" ")).toContain("idleTimeout");
+    expect(bad.warnings.join(" ")).toContain("startupTimeoutMs");
+  });
+
+  it("accepts a positive startupTimeoutMs from file or plugin options", () => {
+    const path = writeSettings(JSON.stringify({ startupTimeoutMs: 900 }));
+    expect(readSettingsFile(path).settings.startupTimeoutMs).toBe(900);
+    const resolved = resolveOptions({ startupTimeoutMs: 1200 }, {});
+    expect(resolved.warnings).toEqual([]);
+    expect(resolved.options.startupTimeoutMs).toBe(1200);
+    const fileWins = resolveOptions(
+      { startupTimeoutMs: 1200 },
+      { startupTimeoutMs: 700 },
+      "/cfg/vibe-agent.json",
+    );
+    expect(fileWins.options.startupTimeoutMs).toBe(700);
   });
 });
 

@@ -69,6 +69,7 @@ export interface StubCalls {
   readonly rewinds: string[];
   cancels: number;
   releaseRunTask: (() => void) | null;
+  rejectRunTask: ((reason?: unknown) => void) | null;
   readonly loads: string[];
   creates: number;
   disposed: number;
@@ -137,6 +138,7 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
     rewinds: [],
     cancels: 0,
     releaseRunTask: null,
+    rejectRunTask: null,
     loads: [],
     creates: 0,
     disposed: 0,
@@ -378,8 +380,9 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
         const holdLimit = config.holdRunTaskTimes ?? (config.holdRunTask === true ? 1 : 0);
         if (holdsUsed < holdLimit) {
           holdsUsed += 1;
-          await new Promise<void>((resolveHold) => {
+          await new Promise<void>((resolveHold, rejectHold) => {
             calls.releaseRunTask = resolveHold;
+            calls.rejectRunTask = rejectHold;
           });
         }
         for (const update of config.eventsOnRun ?? []) {

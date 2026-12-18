@@ -1,6 +1,6 @@
 /**
- * Reusable ACP core facade (consumers: the diagnostic CLI and the OpenCode
- * provider plugin over `vibe-acp-client/vibe`).
+ * Reusable ACP core facade (consumers: the diagnostic CLI, the OpenCode
+ * provider plugin, and other ACP consumers over `vibe-acp-client/vibe`).
  *
  * Contract: the provider-plugin architecture record, section 3 (archived at tag
  * `archive/process-docs-pre-v0.2.0`).
@@ -29,7 +29,12 @@ import {
   DEFAULT_REQUEST_TIMEOUT_MS,
   DEFAULT_STARTUP_TIMEOUT_MS,
 } from "../core/config.js";
-import { AppError, ElicitationRefusedConnectionEndedError } from "../core/errors.js";
+import {
+  AppError,
+  ElicitationRefusedConnectionEndedError,
+  StartupTimeoutError,
+} from "../core/errors.js";
+import { PACKAGE_VERSION } from "../core/version.js";
 import type { ConfigOption } from "../core/types.js";
 import type { Logger } from "../core/logging.js";
 import type { PendingPermission } from "../core/permissions.js";
@@ -100,8 +105,8 @@ export interface VibeCoreOptions {
   /**
    * ACP client handler overrides handed to `AcpClient`. Passing
    * `{ fs: false, terminal: false }` advertises neither client capability,
-   * so the agent keeps its native tools (plugin consumers do this so every
-   * operation flows through OpenCode permission asserts). Omitted keeps the
+   * so the agent keeps its native tools (provider consumers do this so every
+   * operation flows through host permission asserts). Omitted keeps the
    * CLI defaults: jail-guarded fs/terminal handlers for the project root.
    */
   readonly handlers?: AcpClientHandlers;
@@ -176,7 +181,7 @@ const SHUTDOWN_OPTIONS = {
   postExitDrainMs: 150,
 } as const;
 
-const DEFAULT_CLIENT_INFO = { name: CLIENT_NAME, version: "0.0.0" } as const;
+const DEFAULT_CLIENT_INFO = { name: CLIENT_NAME, version: PACKAGE_VERSION } as const;
 
 export async function createVibeAgent(
   options: VibeCoreOptions,
@@ -380,35 +385,91 @@ export async function createVibeAgent(
         : await processManager.resolveExecutablePath({
             executablePath: options.executablePath,
           });
+    const startupDeadline = Date.now() + startupTimeoutMs;
 
     const spawnAndStart = async (withElicitation: boolean) => {
-      const spawned = await processManager.spawnAgent({
-        executable: executablePath,
-        args: [...(options.args ?? [])],
-        cwd: projectDir,
-        env: options.env ?? {},
-        startupTimeoutMs,
-        label: CLIENT_NAME,
+      const remainingMs = startupDeadline - Date.now();
+      if (remainingMs <= 0) {
+        throw new StartupTimeoutError(
+          `vibe-acp startup timed out after ${startupTimeoutMs}ms (spawn + initialize handshake)`,
+        );
+      }
+      const starting: {
+        spawned: ManagedProcessHandle | null;
+        client: AcpClient | null;
+      } = { spawned: null, client: null };
+      let timedOut = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          const detail = starting.spawned?.stderrText(4_096) ?? "";
+          reject(
+            new StartupTimeoutError(
+              `vibe-acp startup timed out after ${startupTimeoutMs}ms (spawn + initialize handshake)`,
+              detail.length > 0 ? { detail } : {},
+            ),
+          );
+        }, Math.max(1, remainingMs));
+        timer.unref?.();
       });
-
-      const startedClient = new AcpClient({
-        process: spawned,
-        clientInfo: options.clientInfo ?? DEFAULT_CLIENT_INFO,
-        projectRoot: projectDir,
-        ...(options.handlers === undefined
-          ? {}
-          : {
-              handlers: withElicitation
-                ? options.handlers
-                : { ...options.handlers, elicitationCreate: undefined },
-            }),
-        logger,
-        requestTimeoutMs,
-      });
-      handle = spawned;
-      client = startedClient;
-      const startedLedger = await startedClient.start();
-      return { handle: spawned, client: startedClient, ledger: startedLedger };
+      const work = (async () => {
+        const handleSpawned = await processManager.spawnAgent({
+          executable: executablePath,
+          args: [...(options.args ?? [])],
+          cwd: projectDir,
+          env: options.env ?? {},
+          startupTimeoutMs: remainingMs,
+          label: CLIENT_NAME,
+        });
+        starting.spawned = handleSpawned;
+        if (timedOut) {
+          handleSpawned.kill("SIGKILL");
+          throw new StartupTimeoutError(
+            `vibe-acp startup timed out after ${startupTimeoutMs}ms (spawn + initialize handshake)`,
+          );
+        }
+        const nextClient = new AcpClient({
+          process: handleSpawned,
+          clientInfo: options.clientInfo ?? DEFAULT_CLIENT_INFO,
+          projectRoot: projectDir,
+          ...(options.handlers === undefined
+            ? {}
+            : {
+                handlers: withElicitation
+                  ? options.handlers
+                  : { ...options.handlers, elicitationCreate: undefined },
+              }),
+          logger,
+          requestTimeoutMs,
+          startupTimeoutMs: remainingMs,
+        });
+        starting.client = nextClient;
+        handle = handleSpawned;
+        client = nextClient;
+        const startedLedger = await nextClient.start();
+        return { handle: handleSpawned, client: nextClient, ledger: startedLedger };
+      })();
+      work.catch(() => undefined);
+      try {
+        return await Promise.race([work, timeout]);
+      } catch (error) {
+        if (error instanceof StartupTimeoutError) {
+          try {
+            await starting.client?.close({ reason: "startup-timeout" });
+          } catch {
+            // The connection may not have been established yet.
+          }
+          try {
+            starting.spawned?.kill("SIGKILL");
+          } catch {
+            // Best effort; the outer dispose path runs the shutdown ladder.
+          }
+        }
+        throw error;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
     };
 
     let started;

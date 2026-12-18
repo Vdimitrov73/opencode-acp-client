@@ -56,8 +56,11 @@ Symptoms: exit 1 with `--check failed: ...`, `ACP initialize timed out after
   JSON-RPC only.
 - Version mismatch: this client supports ACP v1 only. An agent answering v2 or
   another version is closed deliberately. Install a v1-compatible harness.
-- Handshake timeout: `--check` has a hard 15 s budget. A cold Python start can
-  be slow on a loaded machine; retry, then check the agent's own logs.
+- Handshake timeout: `--check` has a hard 15 s budget. The provider and facade
+  bound the full spawn plus `initialize` handshake with `startupTimeoutMs`
+  (default 15 s, configurable as a plugin option or `vibe-agent.json` key) and
+  kill the hung child process tree on expiry. A cold Python start can be slow
+  on a loaded machine; retry, then check the agent's own logs.
 - Crash during initialize: `--check` prints the agent's last 10 stderr lines.
   Use them; they usually name a missing runtime dependency or a broken install.
 - Non-JSON stdout: treated as a fatal protocol error by design. The harness must
@@ -177,6 +180,77 @@ immediately. For provider sessions:
 - If the consumer is running without an interactive listener (headless), requests are
   denied immediately rather than left hanging.
 
+## Model catalogue cache and explicit refresh
+
+The provider caches discovered models for 6 hours in
+`vibe-agent-catalog.json` under the OpenCode config directory
+(`OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`, else
+`~/.config/opencode`). The cache key includes the resolved `vibe-acp` binary
+path and mtime, the Vibe `config.toml` path and mtime when present, and the
+cache schema version. A fresh cache hit with the same fingerprint skips the
+discovery session; changing `config.toml` (for example adding a `[[models]]`
+entry) or upgrading `vibe-acp` changes the key and invalidates the entry
+automatically.
+
+If the model picker still looks stale (or after changing Vibe files outside
+normal editing), rebuild the cache explicitly:
+
+```sh
+npx vibe-acp-client --refresh-catalog
+```
+
+The command removes `vibe-agent-catalog.json` and reports its path; the next
+provider activation rediscovers and rewrites it. You can also start OpenCode
+with `VIBE_REFRESH_CATALOG=1` to bypass and rewrite the cache on that
+activation. Placeholder results (runtime missing or outdated) are never
+cached. If the provider itself never loads, see the next section.
+
+## Upgrading opencode-vibe-provider
+
+For an unpinned npm install (`"package": "opencode-vibe-provider"`), OpenCode
+resolves `@latest` into its plugin cache under
+`~/.cache/opencode/npm/opencode-vibe-provider*` (`$env:USERPROFILE\.cache\opencode\npm`
+on Windows). A running OpenCode can keep using the cached copy after a new
+version is published; check the cached version, clear the cache entry, and
+restart OpenCode.
+
+Check the cached plugin version:
+
+```sh
+# WSL / Linux / macOS
+ls -d ~/.cache/opencode/npm/opencode-vibe-provider*
+grep -H '"version"' ~/.cache/opencode/npm/opencode-vibe-provider*/package.json
+```
+
+```powershell
+# Windows PowerShell
+Get-ChildItem "$env:USERPROFILE\.cache\opencode\npm" -Filter "opencode-vibe-provider*" |
+  ForEach-Object { Get-Content (Join-Path $_.FullName "package.json") | Select-String '"version"' }
+```
+
+Clear the cached `opencode-vibe-provider@latest` entry (or every cached
+`opencode-vibe-provider*` copy) and restart OpenCode:
+
+```sh
+# WSL / Linux / macOS
+rm -rf ~/.cache/opencode/npm/opencode-vibe-provider@latest
+# or remove every cached copy of the provider:
+rm -rf ~/.cache/opencode/npm/opencode-vibe-provider*
+```
+
+```powershell
+# Windows PowerShell
+Remove-Item -Recurse -Force "$env:USERPROFILE\.cache\opencode\npm\opencode-vibe-provider@latest"
+# or remove every cached copy of the provider:
+Get-ChildItem "$env:USERPROFILE\.cache\opencode\npm" -Filter "opencode-vibe-provider*" |
+  Remove-Item -Recurse -Force
+```
+
+After upgrading, the catalogue cache invalidates automatically when the
+schema version, `vibe-acp` binary, or `config.toml` changes; use
+`npx vibe-acp-client --refresh-catalog` if you want to force a fresh model
+discovery immediately.
+
 ## Non-TTY mode (pipes, CI)
 
 The standalone binary is diagnostic-only. `--check` needs no TTY: it spawns
@@ -209,7 +283,7 @@ from stdin.
   is explicit and executable from WSL.
 - The OpenCode provider plugin on Windows (`opencode-vibe-provider`):
   its `node_modules/vibe-acp-client` must be resolvable by Windows Node/Bun.
-  The provider depends on `vibe-acp-client@^0.4.2` from the npm registry, so a
+  The provider depends on `vibe-acp-client@^0.5.0` from the npm registry, so a
   clean `npm ci` installs a real package copy. If a tree predates that rule or
   was created from WSL with an old `file:..` link, Windows may log
   `failed to load plugin` / `Cannot find package 'vibe-acp-client'` and

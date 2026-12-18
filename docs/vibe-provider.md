@@ -55,7 +55,7 @@ provider package next to any existing plugins, and restart OpenCode:
 ```
 
 The optional diagnostic CLI can be run with
-`npx vibe-acp-client@0.4.2 --check` without a global install.
+`npx vibe-acp-client@0.5.0 --check` without a global install.
 
 ### Source checkout
 
@@ -65,7 +65,7 @@ cd opencode-vibe-provider
 npm test         # headless verification
 ```
 
-The provider depends on the published `vibe-acp-client@^0.4.2` package.
+The provider depends on the published `vibe-acp-client@^0.5.0` package.
 `scripts/setup-source.mjs` packs the freshly built local root tarball and
 installs it over the provider's `node_modules/vibe-acp-client` copy with
 `--no-save --ignore-scripts`, so a source checkout always runs its own root
@@ -103,6 +103,7 @@ Options (all optional):
 | `minVersion` | Runtime floor for the outdated placeholder (default `3.2.0`); `null` disables the check. |
 | `idleTimeoutMinutes` | Legacy alias for `idleTimeout` (same default `5` minutes; `false`/`0` never retires). |
 | `concurrency` | Parallel model calls (one subprocess each); default 2, invalid values fall back to 2. |
+| `startupTimeoutMs` | Budget for the full spawn plus ACP `initialize` handshake of a child; default 15000 (the facade default). On expiry the hung child process tree is killed and a clear timeout error is surfaced. Invalid values are ignored with a warning. |
 | `promptIdleTimeoutMs` | Silence window for a streaming prompt before it is cancelled (default 300000, the facade default; invalid values are ignored with a warning). Turns with ongoing updates are not bounded by total duration. |
 | `elicitationUnseenGraceMs` | Seconds-converted ms a Vibe question form may stay unanswered before the bridge cancels it and lets Vibe continue in chat (default 120000; see F13 limitation below). |
 
@@ -112,8 +113,14 @@ At activation the plugin runs discovery once, in a throwaway session in the
 server process's working directory: `initialize`, `session/new`, then for
 each advertised `model` choice a `session/set_config_option` switch and a
 read-back of the advertised `thinking` choices. No prompt is ever sent, so
-discovery is never billable. Results are not cached across restarts (restart
-OpenCode to re-discover after upgrading Vibe or changing its configuration).
+discovery is never billable. Results are cached for 6 hours in
+`vibe-agent-catalog.json` (config dir) with a key that includes the resolved
+`vibe-acp` binary path and mtime, the Vibe `config.toml` path and mtime when
+present, and the cache schema version. A fresh matching entry skips discovery;
+changing `config.toml`, upgrading `vibe-acp`, or bumping the schema version
+invalidates it automatically. An explicit refresh bypasses and rewrites the
+cache: `npx vibe-acp-client --refresh-catalog` removes the cache file, and
+`VIBE_REFRESH_CATALOG=1` forces the next provider activation to rebuild it.
 
 ACP publishes no context lengths and advertises most models under both
 their canonical name and their alias. Discovery therefore also reads Vibe's
@@ -267,11 +274,13 @@ either streams the install/upgrade command as the reply and spawns nothing.
   `vibe-acp` spawn and handshake; later turns on the persistent child do
   not. Ephemeral fallback calls pay it every call.
 - **Discovery is cached for 6 hours** in `vibe-agent-catalog.json` (config
-  dir), keyed by the configured binary (or the default resolution chain)
-  and the reported runtime version; thinking levels come from
-  `_meta.thinking_levels` when advertised, else a per-model switch during
-  the one uncached discovery. Published output limits come from the
-  host's `mistral` models.dev record when it claims the model (exact id,
+  dir), keyed by the configured binary (or the default resolution chain),
+  the resolved binary path and mtime, the Vibe `config.toml` path and mtime
+  when present, the reported runtime version and the cache schema version;
+  thinking levels come from `_meta.thinking_levels` when advertised, else a
+  per-model switch during the one uncached discovery. `--refresh-catalog` or
+  `VIBE_REFRESH_CATALOG=1` forces a rebuild. Published output limits come from
+  the host's `mistral` models.dev record when it claims the model (exact id,
   then a unique agreeing alias), else OpenCode's 32,000 default.
 - **TUI toast entrypoint (Wave 4).** `exports["./tui"]` loads
   `dist/tui.js`, a pure Node ESM entrypoint that shows at most one startup
@@ -295,7 +304,9 @@ either streams the install/upgrade command as the reply and spawns nothing.
   `OPENCODE_CONFIG_DIR`, else `XDG_CONFIG_HOME/opencode`, else
   `~/.config/opencode`) and win over plugin options for shared keys
   (`binary`, `args`, `bridgeBinary`, `prestart`, `idleTimeout`,
-  `minVersion`, `idleTimeoutMinutes`, `concurrency`). `containment`,
+  `minVersion`, `idleTimeoutMinutes`, `concurrency`, `startupTimeoutMs`,
+  `promptIdleTimeoutMs`, `elicitationUnseenGraceMs`, `elicitationTransport`).
+  `containment`,
   `allowPayg`, `thinking`, `thinkingByModel` and `hostTools` are file-only:
   set in plugin options they are refused with a warning naming the file, so
   a cloned project cannot relax them. `thinking`/`thinkingByModel` set the
@@ -308,7 +319,9 @@ either streams the install/upgrade command as the reply and spawns nothing.
   fingerprints = SHA-256 over rendered text + ordered image identities),
   journal counts, inflight markers, usage baselines, spend and titles
   persist in `vibe-agent-sessions.json` (config dir, capped 50 rows) -
-  ids/counts/hashes/references only, never message text. An inflight
+  ids/counts/hashes/references only, never message text. Pending fork and
+  revert cuts and journal ids filled by `ensureJournalIds` loads are persisted
+  atomically with the row so branch operations survive reload/restart. An inflight
   marker is written before dispatch; pre-admission refusals unmark,
   stale-turn refusals cancel-and-resend under bounded backoff, and any
   other interrupted turn must be proven against a `session/load` replay
