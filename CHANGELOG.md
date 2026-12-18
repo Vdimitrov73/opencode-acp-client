@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Per-turn reuse/rebuild diagnostics for persistent Vibe sessions: one
+  fixed-vocabulary reason and outcome per settled logical turn, a bounded
+  in-memory ring exposed through `rpc.opencode-vibe-provider.turns` and the
+  optional `turn` event, an opt-in `VIBE_ACP_DEBUG=<absolute-path>` JSONL
+  trace (fixed fields only, 1 MiB cap, fail-open), and the standalone
+  `vibe-provider-trace` status command. Parked turns and steer follow-ups
+  share one record; torn/malformed lines are skipped by the summarizer.
+
 ### Fixed
 
 - Thinking selection now resolves against the live session's advertised levels

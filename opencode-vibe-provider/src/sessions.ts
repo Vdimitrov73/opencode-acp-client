@@ -96,6 +96,7 @@ import {
 import { TurnConverter } from "./stream.js";
 import { resolveThinking } from "./thinking.js";
 import { cleanTitle } from "./title.js";
+import type { TurnOutcome, TurnReason, TurnTraceSink } from "./turn-trace.js";
 import { EMPTY_USAGE, UsageTracker, type Counts } from "./usage.js";
 import { readingFor } from "./cost.js";
 
@@ -183,6 +184,8 @@ export interface SessionRegistryDeps {
   readonly getPrice?: (modelId: string) => Price | undefined;
   /** Session spend moved (USD, 6dp-rounded); fires only on movement. */
   readonly onCost?: (sessionID: string, usd: number) => void;
+  /** Optional per-turn reuse/rebuild trace sink (fixed vocabulary only). */
+  readonly trace?: TurnTraceSink;
   /** Idle retirement in ms; 0 disables. Default 5 minutes. */
   readonly idleTimeoutMs?: number;
   /** Spawn + initialize budget forwarded to the facade config (default 45 s there). */
@@ -271,6 +274,8 @@ interface LiveEntry {
   acceptedTurn: boolean;
   /** A dispatch (or parked continuation) is in flight; retirement waits. */
   turnInFlight: boolean;
+  /** In-progress logical turn trace, retained across a bridged-call park. */
+  turnTrace?: TurnTraceState;
   /** Pending host elicitation/question requests; retirement waits. */
   pendingElicitations: number;
   turnSignal?: AbortSignal;
@@ -328,6 +333,21 @@ interface ParkState {
   readonly id: string;
   readonly rpcId: string;
   readonly tool: string;
+}
+
+interface TurnTraceState {
+  reason: TurnReason | null;
+  readonly startedAt: number;
+  recorded: boolean;
+  refused: boolean;
+}
+
+type RefusalError = Error & { readonly turnRefused?: true };
+
+function refusalError(message: string): RefusalError {
+  const error = new Error(message) as RefusalError;
+  (error as { turnRefused?: true }).turnRefused = true;
+  return error;
 }
 
 interface ActiveTurn {
@@ -639,7 +659,102 @@ export class SessionRegistry {
 
   /** Serialized per OpenCode session; different sessions run in parallel. */
   run(input: SessionRunInput): Promise<SessionRunResult> {
-    return this.enqueue(input.sessionID, () => this.turn(input));
+    return this.enqueue(input.sessionID, () => this.tracedTurn(input));
+  }
+
+  /**
+   * One logical turn gets one trace record at settlement. A parked turn stays
+   * open until its continuation settles; a steered follow-up inside that
+   * continuation shares the same record (never a duplicate).
+   */
+  private async tracedTurn(input: SessionRunInput): Promise<SessionRunResult> {
+    const parked = this.entries.get(input.sessionID);
+    if (parked?.kind === "live" && parked.park !== undefined) {
+      const trace =
+        parked.turnTrace ??
+        ({
+          reason: "continued_parked",
+          startedAt: Date.now(),
+          recorded: false,
+          refused: false,
+        } satisfies TurnTraceState);
+      trace.reason = "continued_parked";
+      parked.turnTrace = trace;
+      try {
+        const result = await this.continueParked(parked, input);
+        if (result.parked === true || parked.park !== undefined) return result;
+        this.finishTurnTrace(trace, "ok", parked);
+        return result;
+      } catch (error) {
+        this.finishTurnTrace(trace, this.outcomeFor(error, input.signal, trace), parked);
+        throw error;
+      }
+    }
+    const trace: TurnTraceState = {
+      reason: null,
+      startedAt: Date.now(),
+      recorded: false,
+      refused: false,
+    };
+    try {
+      const result = await this.turn(input, trace);
+      if (result.parked === true) return result;
+      const entry = this.entries.get(input.sessionID);
+      this.finishTurnTrace(
+        trace,
+        "ok",
+        entry?.kind === "live" ? entry : undefined,
+      );
+      return result;
+    } catch (error) {
+      const entry = this.entries.get(input.sessionID);
+      this.finishTurnTrace(
+        trace,
+        this.outcomeFor(error, input.signal, trace),
+        entry?.kind === "live" ? entry : undefined,
+      );
+      throw error;
+    }
+  }
+
+  private finishTurnTrace(
+    trace: TurnTraceState,
+    outcome: TurnOutcome,
+    live?: LiveEntry,
+  ): void {
+    if (trace.recorded) return;
+    trace.recorded = true;
+    if (live?.turnTrace === trace) live.turnTrace = undefined;
+    const reason = trace.reason;
+    if (reason === null) return;
+    try {
+      this.deps.trace?.record({
+        reason,
+        outcome,
+        durationMs: Math.max(0, Date.now() - trace.startedAt),
+      });
+    } catch {
+      // Diagnostics never break a turn.
+    }
+  }
+
+  private outcomeFor(
+    error: unknown,
+    signal: AbortSignal | undefined,
+    trace: TurnTraceState,
+  ): TurnOutcome {
+    if (trace.refused) return "refused";
+    if (
+      signal?.aborted === true ||
+      (error instanceof Error && error.name === "AbortError")
+    ) {
+      return "aborted";
+    }
+    if (error instanceof Error && (error as RefusalError).turnRefused === true) {
+      return "refused";
+    }
+    if (isAllowanceExhausted(error)) return "refused";
+    return "failed";
   }
 
   /**
@@ -1847,7 +1962,10 @@ export class SessionRegistry {
     }
   }
 
-  private async turn(input: SessionRunInput): Promise<SessionRunResult> {
+  private async turn(
+    input: SessionRunInput,
+    trace: TurnTraceState,
+  ): Promise<SessionRunResult> {
     if (this.disposed) {
       throw new Error("vibe-agent: the session registry is disposed");
     }
@@ -1855,15 +1973,16 @@ export class SessionRegistry {
     if (this.disposed) {
       throw new Error("vibe-agent: the session registry is disposed");
     }
-    const existingPark = this.entries.get(input.sessionID);
-    if (existingPark?.kind === "live" && existingPark.park !== undefined) {
-      return this.continueParked(existingPark, input);
-    }
+    const choose = (reason: TurnReason, force = false): void => {
+      if (force || trace.reason === null) trace.reason = reason;
+    };
     const advertTools = this.advertisedToolsFor(input.tools);
     this.advertisedPending.set(input.sessionID, advertTools);
     const planned = plannedMessagesOf(input.prompt).messages;
     let entry = this.entries.get(input.sessionID);
     if (entry?.stale === true) {
+      choose("refused_stale", true);
+      trace.refused = true;
       throw new Error(
         "vibe-agent: this session's delivery state could not be proven after an interrupted turn, so it is refused rather than risking a duplicate. Start a new OpenCode session to continue.",
       );
@@ -1871,6 +1990,15 @@ export class SessionRegistry {
     if (input.wakes !== undefined) {
       const committed = new Set(entry?.committedWakes ?? []);
       if (input.wakes.some((id) => committed.has(id))) {
+        choose(
+          entry?.kind === "live"
+            ? "reused"
+            : entry?.kind === "retired"
+              ? "resumed_loaded"
+              : "created_initial",
+          true,
+        );
+        trace.refused = true;
         throw new Error(
           "vibe-agent: this request carries a background result that was already delivered; refusing to replay it.",
         );
@@ -1915,6 +2043,18 @@ export class SessionRegistry {
       }
     }
     let plan = planDelivery(this.stateOf(entry), planned);
+    if (entry?.kind === "live") {
+      if (entry.forkFallback) choose("rebuilt_fork_fallback", true);
+      else if (plan.restart) {
+        choose(
+          entry.unplaced ? "rebuilt_history_unplaced" : "rebuilt_transcript_diverged",
+          true,
+        );
+      } else choose("reused", true);
+    } else if (entry?.kind === "retired") {
+      if (entry.unplaced === true) choose("rebuilt_history_unplaced", true);
+      else if (plan.restart) choose("rebuilt_transcript_diverged", true);
+    }
     const forkFallbackSeed =
       (entry?.kind === "live" && entry.forkFallback) || plan.restart;
 
@@ -1925,18 +2065,29 @@ export class SessionRegistry {
       entry = undefined;
     }
     if (entry?.kind !== "live") {
-      entry = await this.openEntry(input, entry, plan);
+      entry = await this.openEntry(input, entry, plan, choose);
+      if (entry.forkFallback) choose("rebuilt_fork_fallback", true);
       // Opening may have confirmed an inflight delivery (or seeded fresh);
       // re-plan against the state that is actually live now.
       plan = planDelivery(this.stateOf(entry), planned);
       if (plan.restart && !entry.seedPending) {
+        choose(
+          entry.forkFallback
+            ? "rebuilt_fork_fallback"
+            : entry.unplaced
+              ? "rebuilt_history_unplaced"
+              : "rebuilt_transcript_diverged",
+          true,
+        );
         await this.disposeLive(entry);
         this.entries.delete(input.sessionID);
-        entry = await this.openEntry(input, undefined, plan);
+        entry = await this.openEntry(input, undefined, plan, choose);
+        if (entry.forkFallback) choose("rebuilt_fork_fallback", true);
         plan = planDelivery(this.stateOf(entry), planned);
       }
     }
     const live = entry as LiveEntry;
+    choose("reused");
     live.advertTools = advertTools;
     this.advertisedPending.delete(input.sessionID);
 
@@ -2133,6 +2284,7 @@ export class SessionRegistry {
       for (const part of converter.handle(event)) input.onPart?.(part);
     };
     live.turnSignal = input.signal;
+    live.turnTrace = trace;
     try {
       live.tracker.beginTurn();
       // Idle retirement must never fire mid-turn (F2): disarm the settle
@@ -2342,6 +2494,7 @@ export class SessionRegistry {
     input: SessionRunInput,
     existing: Entry | undefined,
     plan: DeliveryPlan,
+    onReason?: (reason: TurnReason, force?: boolean) => void,
   ): Promise<LiveEntry> {
     if (this.disposed) {
       throw new Error("vibe-agent: the session registry is disposed");
@@ -2443,12 +2596,14 @@ export class SessionRegistry {
     };
     const bridgeServers = this.bridgeServers(input.sessionID);
     let agent: VibeAgent;
+    let adoptedSpare = false;
     const spare = this.spare;
     if (
       spare !== undefined &&
       this.sameCwd(spare.cwd, input.cwd) &&
       this.spareAlive(spare.agent)
     ) {
+      adoptedSpare = true;
       // Adopt the prestart spare (R17): rewire its holder to this entry,
       // then warm the next one behind the adoption.
       this.spare = undefined;
@@ -2544,8 +2699,10 @@ export class SessionRegistry {
       }
       if (loaded === undefined) {
         if (retired.inflight !== undefined) {
+          onReason?.("refused_unproven", true);
           await this.refuseUnproven(entry, loadError);
         } else {
+          onReason?.("rebuilt_load_failed", true);
           this.deps.onNotice?.(
             "warning",
             `vibe-agent: could not reopen Vibe session ${retired.vibeSessionId} with session/load${
@@ -2561,12 +2718,15 @@ export class SessionRegistry {
         if (retired.inflight !== undefined) {
           this.confirmInflight(entry, retired.inflight, replay ?? []);
           if (entry.stale) {
+            onReason?.("refused_unproven", true);
             await this.refuseUnproven(entry, undefined);
           }
         }
+        onReason?.("resumed_loaded");
       }
     }
     if (!opened) {
+      onReason?.(adoptedSpare ? "adopted_prewarm" : "created_initial");
       const created = await agent.createSession({
         mcpServers: [...bridgeServers],
       });
@@ -2653,7 +2813,7 @@ export class SessionRegistry {
     if (!this.disposed) this.entries.set(entry.sessionID, retired);
     await this.disposeLive(entry).catch(() => undefined);
     if (!this.disposed) await this.persistAll().catch(() => undefined);
-    throw new Error(
+    throw refusalError(
       `vibe-agent: the previous turn's outcome could not be proven${
         cause === undefined ? "" : ` (${errorText(cause)})`
       }; refusing to risk a duplicate execution. Start a new OpenCode session to continue.`,

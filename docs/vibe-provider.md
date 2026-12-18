@@ -292,6 +292,21 @@ either streams the install/upgrade command as the reply and spawns nothing.
   forces a synchronous rebuild. Published output limits come from
   the host's `mistral` models.dev record when it claims the model (exact id,
   then a unique agreeing alias), else OpenCode's 32,000 default.
+- **Per-turn reuse/rebuild diagnostics (Phase 1).** Every settled logical
+  turn records one fixed-vocabulary reason (`reused`, `adopted_prewarm`,
+  `created_initial`, `resumed_loaded`, `rebuilt_transcript_diverged`,
+  `rebuilt_history_unplaced`, `rebuilt_load_failed`,
+  `rebuilt_fork_fallback`, `continued_parked`, `refused_unproven`,
+  `refused_stale`) and outcome (`ok`, `failed`, `aborted`, `refused`). A
+  parked turn stays open until its continuation settles; steer follow-ups do
+  not add duplicate records. The bounded in-memory ring (50) is exposed as
+  `rpc.opencode-vibe-provider.turns` and the optional `turn` event. Setting
+  `VIBE_ACP_DEBUG` to an absolute path appends JSONL records containing only
+  the enums, a small sequence number, and a duration bucket - never prompt
+  text, paths, session ids, model/config values, environment values, or
+  error text. File writes fail open after one warning and stop at a 1 MiB
+  cap. `npx vibe-provider-trace <trace-file>` prints counts by reason and
+  outcome and skips torn or malformed lines.
 - **TUI toast entrypoint (Wave 4).** `exports["./tui"]` loads
   `dist/tui.js`, a pure Node ESM entrypoint that shows at most one startup
   toast titled `Vibe Agent`: an `error`/`warning` with the install or upgrade

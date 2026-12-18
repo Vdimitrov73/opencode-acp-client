@@ -43,6 +43,7 @@ describe("provider RPC handlers", () => {
     const handlers = createProviderRpcHandlers({
       notifier,
       costFor: (sessionID) => (sessionID === "ses-1" ? 1.5 : undefined),
+      turns: () => [],
     });
     await expect(handlers.pending()).resolves.toEqual({
       notices: [{ level: "warning", message: "first" }],
@@ -56,5 +57,25 @@ describe("provider RPC handlers", () => {
       usd: null,
     });
     await expect(handlers.cost({ nope: 1 })).resolves.toEqual({ sessionID: "", usd: null });
+  });
+
+  it("returns the bounded trace ring and caps oversized provider input", async () => {
+    const notifier = new Notifier({ write: () => undefined } as unknown as ProviderLog);
+    const record = (seq: number) => ({
+      v: 1 as const,
+      seq,
+      reason: "reused" as const,
+      outcome: "ok" as const,
+      durationBucket: "under_100ms" as const,
+    });
+    const handlers = createProviderRpcHandlers({
+      notifier,
+      costFor: () => undefined,
+      turns: () => Array.from({ length: 60 }, (_, index) => record(index + 1)),
+    });
+    const result = await handlers.turns();
+    expect(result.turns).toHaveLength(50);
+    expect(result.turns[0]?.seq).toBe(11);
+    expect(result.turns.at(-1)?.seq).toBe(60);
   });
 });

@@ -301,6 +301,26 @@ copy when upgrading is described under "Upgrading opencode-vibe-provider" in
 [`../README.md`](../README.md) and
 [`../docs/troubleshooting.md`](../docs/troubleshooting.md).
 
+## Turn diagnostics
+
+Each settled persistent turn records one fixed-vocabulary reuse/rebuild
+reason and outcome in a bounded in-memory ring exposed through
+`rpc.opencode-vibe-provider.turns` (and the optional `turn` event). For an
+on-disk JSONL trace, set `VIBE_ACP_DEBUG` to an absolute path before starting
+OpenCode:
+
+```sh
+VIBE_ACP_DEBUG=/absolute/path/vibe-turns.jsonl opencode
+npx vibe-provider-trace /absolute/path/vibe-turns.jsonl
+```
+
+The trace contains only enums, a sequence counter, and a duration bucket -
+never prompts, paths, session ids, model/config values, environment values,
+or error messages. It is bounded at 1 MiB; a relative path or I/O failure
+disables the file after one warning without affecting turns. The status
+command reads only the file passed to it, skips torn or malformed lines, and
+prints counts by reason and outcome.
+
 ## Security in one paragraph
 
 Vibe's own builtin tools run inside the `vibe-acp` process and are **not

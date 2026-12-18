@@ -29,9 +29,13 @@
     "LICENSE",
     "NOTICE"
   ],
+  "bin": {
+    "vibe-provider-trace": "./dist/trace-cli.js"
+  },
   "exports": {
     ".": "./dist/index.js",
-    "./tui": "./dist/tui.js"
+    "./tui": "./dist/tui.js",
+    "./trace": "./dist/trace-status.js"
   },
   "engines": {
     "node": ">=22.19.0"

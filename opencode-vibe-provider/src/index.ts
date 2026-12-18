@@ -69,6 +69,7 @@ import { fallbackTitle } from "./title.js";
 import { buildCatalog, PACKAGE_NAME, PROVIDER_ID, PROVIDER_PACKAGE } from "./publish.js";
 import { createSemaphore } from "./semaphore.js";
 import { resolveThinking } from "./thinking.js";
+import { createTurnTrace, tracePathFromEnv } from "./turn-trace.js";
 
 const PLUGIN_ID = "opencode-vibe-provider";
 const AGENT_HEADER = "x-vibe-agent-agent";
@@ -151,6 +152,11 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         }
       };
       notifier.setSink((level, message) => emitRpc("notice", { level, message }));
+      const turnTrace = createTurnTrace({
+        path: tracePathFromEnv(process.env),
+        onWarning: (message) => notifier.warn(message),
+        onRecord: (record) => emitRpc("turn", record),
+      });
       // Bundled host-tools skill (Wave 2): registered in-process when the host
       // exposes ctx.skill.transform; absent API degrades with one notice.
       const skillRegistration = await registerBundledHostToolsSkill(ctx, (message) =>
@@ -277,6 +283,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         trackAgent,
         getPrice: (modelId) => prices.get(modelId),
         onCost: (sessionID, usd) => emitRpc("cost", { sessionID, usd }),
+        trace: turnTrace,
         store: new FileSessionStore(
           deps.sessionStorePath ?? sessionStorePath(configDir),
         ),
@@ -464,6 +471,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
           )(PROVIDER_RPC, createProviderRpcHandlers({
             notifier,
             costFor: (sessionID) => sessions.costFor(sessionID),
+            turns: () => turnTrace.list(),
           }))) as typeof rpcRegistration;
         }
       } catch {
@@ -665,6 +673,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         await providerRegistration.dispose();
         retireGeneration(generation, sessions);
         await sessions.disposeAll();
+        await turnTrace.flush().catch(() => undefined);
         detachGuard();
       };
     },

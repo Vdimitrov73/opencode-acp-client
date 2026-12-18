@@ -8,6 +8,13 @@
  */
 
 import type { Notifier } from "./notify.js";
+import {
+  TURN_DURATION_BUCKETS,
+  TURN_OUTCOMES,
+  TURN_REASONS,
+  TURN_RING_LIMIT,
+  type TurnTraceRecord,
+} from "./turn-trace.js";
 
 export const PROVIDER_RPC_ID = "opencode-vibe-provider";
 
@@ -55,21 +62,46 @@ const PENDING_OUTPUT = {
   additionalProperties: false,
 } as const;
 
+const TURN_SCHEMA = {
+  type: "object",
+  properties: {
+    v: { type: "integer", enum: [1] },
+    seq: { type: "integer", minimum: 0, maximum: 1_000_000_000 },
+    reason: { type: "string", enum: TURN_REASONS },
+    outcome: { type: "string", enum: TURN_OUTCOMES },
+    durationBucket: { type: "string", enum: TURN_DURATION_BUCKETS },
+  },
+  required: ["v", "seq", "reason", "outcome", "durationBucket"],
+  additionalProperties: false,
+} as const;
+
+const TURNS_OUTPUT = {
+  type: "object",
+  properties: {
+    turns: { type: "array", maxItems: TURN_RING_LIMIT, items: TURN_SCHEMA },
+  },
+  required: ["turns"],
+  additionalProperties: false,
+} as const;
+
 export const PROVIDER_RPC = {
   id: PROVIDER_RPC_ID,
   methods: {
     pending: { input: EMPTY_INPUT, output: PENDING_OUTPUT },
     cost: { input: SESSION_INPUT, output: COST_SCHEMA },
+    turns: { input: EMPTY_INPUT, output: TURNS_OUTPUT },
   },
   events: {
     notice: { schema: NOTICE_SCHEMA },
     cost: { schema: COST_SCHEMA },
+    turn: { schema: TURN_SCHEMA },
   },
 } as const;
 
 export interface ProviderRpcHandlersDeps {
   readonly notifier: Notifier;
   readonly costFor: (sessionID: string) => number | undefined;
+  readonly turns: () => readonly TurnTraceRecord[];
 }
 
 function readSessionID(input: unknown): string {
@@ -90,6 +122,14 @@ export function createProviderRpcHandlers(deps: ProviderRpcHandlersDeps) {
     async cost(input: unknown): Promise<{ sessionID: string; usd: number | null }> {
       const sessionID = readSessionID(input);
       return { sessionID, usd: deps.costFor(sessionID) ?? null };
+    },
+    async turns(): Promise<{ turns: TurnTraceRecord[] }> {
+      return {
+        turns: deps
+          .turns()
+          .slice(-TURN_RING_LIMIT)
+          .map((record) => ({ ...record })),
+      };
     },
   };
 }
