@@ -23,6 +23,7 @@ import {
   AppError,
   AuthRequiredError,
   CapabilityError,
+  ConfigOptionRejectedError,
   PromptIdleTimeoutError,
   toSessionId,
 } from "../core/index.js";
@@ -276,6 +277,16 @@ export class SessionManager {
           { sessionId: handle.sessionId, configId, value },
         );
       } catch (error) {
+        if (
+          error instanceof acp.RequestError &&
+          !isAuthFailure(error) &&
+          (error.code === -32602 || error.code === -32002)
+        ) {
+          // The agent refused this specific option/value. Do not carry the
+          // raw agent text; callers distinguish this from local validation
+          // and transport failures by type.
+          throw new ConfigOptionRejectedError(configId, value);
+        }
         throw this.sessionFailure(error, "session/set_config_option");
       }
     };

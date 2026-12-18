@@ -41,7 +41,9 @@ import type {
   LanguageModelV3Usage,
 } from "@ai-sdk/provider";
 import {
+  ConfigOptionRejectedError,
   createVibeAgent,
+  type ConfigOption,
   type PendingPermission,
   type PromptBlock,
   type SessionUpdateEvent,
@@ -92,6 +94,7 @@ import {
   type SessionStore,
 } from "./store.js";
 import { TurnConverter } from "./stream.js";
+import { resolveThinking } from "./thinking.js";
 import { cleanTitle } from "./title.js";
 import { EMPTY_USAGE, UsageTracker, type Counts } from "./usage.js";
 import { readingFor } from "./cost.js";
@@ -235,6 +238,10 @@ interface LiveEntry {
   cwd: string;
   modelId: string;
   thinking: string | null;
+  /** This session/model's thinking write was rejected; do not retry it. */
+  thinkingPinned: boolean;
+  /** One visible thinking selection warning per session/model. */
+  thinkingWarned: boolean;
   deliveredFingerprints: string[];
   deliveredImages: ImageRef[][];
   messages: number;
@@ -486,6 +493,16 @@ function abortErrorOf(signal: AbortSignal): Error {
   if (reason instanceof Error) return reason;
   if (typeof reason === "string" && reason.length > 0) return new Error(reason);
   return new Error("aborted");
+}
+
+/** The live session's thought-level option, resolved by category then id. */
+function thinkingConfigOption(
+  configOptions: readonly ConfigOption[] | null | undefined,
+): ConfigOption | undefined {
+  return (
+    configOptions?.find((option) => option.category === "thought_level") ??
+    configOptions?.find((option) => option.id === "thinking")
+  );
 }
 
 type DetachedOutcome =
@@ -1089,8 +1106,15 @@ export class SessionRegistry {
     if (update["sessionUpdate"] !== "config_option_update") return;
     if (event.sessionId !== entry.vibeSessionId) return;
     entry.modelId = "";
-    entry.thinking = null;
+    this.resetThinkingState(entry);
     entry.checkedModel = undefined;
+  }
+
+  /** Drops the cached thinking level and any external-pin verdict. */
+  private resetThinkingState(entry: LiveEntry): void {
+    entry.thinking = null;
+    entry.thinkingPinned = false;
+    entry.thinkingWarned = false;
   }
 
   /**
@@ -1376,6 +1400,7 @@ export class SessionRegistry {
       entry.seedPending = false;
       entry.forkFallback = false;
       entry.behind = [];
+      this.resetThinkingState(entry);
       await this.persistEntry(entry).catch(() => undefined);
     } catch {
       if (childSessionID !== undefined) return;
@@ -1423,6 +1448,7 @@ export class SessionRegistry {
       await entry.agent.rewindTo(entry.vibeSessionId, journalId);
       this.trimToCut(entry, at.retained);
       entry.behind = [];
+      this.resetThinkingState(entry);
       await this.persistEntry(entry).catch(() => undefined);
     } catch {
       entry.forkFallback = true;
@@ -1925,29 +1951,72 @@ export class SessionRegistry {
     if (pinnedAgentId !== null) {
       await live.agent.setConfigOption(pinnedAgentId, "default");
       live.modelId = "";
-      live.thinking = null;
+      this.resetThinkingState(live);
     }
 
-    // Model / thinking pinning: a fresh child always writes both (its
+    // Model / thinking pinning: a fresh child writes both (its
     // modelId/thinking start empty, and Vibe persists both in shared user
     // config, so an unwritten value could be another session's pick);
-    // later turns repeat the write only when the value changed. The
-    // thinking write resolves its option id by ACP category and is NOT
-    // swallowed: the facade confirms the returned snapshot, and a level
-    // Vibe does not hold refuses the turn before any prompt is sent rather
-    // than silently running at a different effort.
+    // later turns repeat the write only when the value changed. Thinking is
+    // resolved against the LIVE session's advertised option, never the
+    // possibly stale catalogue cache. A config-pinned rejection is recorded
+    // once per session/model and the turn proceeds at the configured level.
     if (live.modelId !== input.modelId) {
       await live.agent.setModel(input.modelId);
       live.modelId = input.modelId;
-      live.thinking = null;
+      this.resetThinkingState(live);
     }
-    if (input.thinking !== undefined && input.thinking !== null && live.thinking !== input.thinking) {
-      await live.agent.setConfigOption(
-        thinkingOptionId(live.agent.session.active?.configOptions),
+    if (!live.thinkingPinned) {
+      const configOptions = live.agent.session.active?.configOptions;
+      const option = thinkingConfigOption(configOptions);
+      const levels = option?.options?.map((choice) => choice.value) ?? [];
+      const defaultLevel =
+        typeof option?.value === "string" ? option.value : undefined;
+      const resolution = resolveThinking(
         input.thinking,
+        levels,
+        defaultLevel,
       );
-      live.thinking = input.thinking;
+      if (resolution.level === null) {
+        live.thinking = null;
+        if (
+          input.thinking !== undefined &&
+          input.thinking !== null &&
+          input.thinking !== "off" &&
+          !live.thinkingWarned
+        ) {
+          live.thinkingWarned = true;
+          this.deps.onNotice?.(
+            "warning",
+            `thinking level "${input.thinking}" is not available for model "${input.modelId}"; no thinking option was sent`,
+          );
+        }
+      } else {
+        if (resolution.clamped && !live.thinkingWarned) {
+          live.thinkingWarned = true;
+          this.deps.onNotice?.(
+            "warning",
+            `thinking level "${String(resolution.requested)}" is not advertised for model "${input.modelId}"; using "${resolution.level}"`,
+          );
+        }
+      }
+      if (resolution.level !== null && resolution.level !== live.thinking) {
+        const optionId = option?.id ?? thinkingOptionId(configOptions);
+        try {
+          await live.agent.setConfigOption(optionId, resolution.level);
+          live.thinking = resolution.level;
+        } catch (error) {
+          if (!(error instanceof ConfigOptionRejectedError)) throw error;
+          live.thinkingPinned = true;
+          live.thinking = null;
+          this.deps.onNotice?.(
+            "warning",
+            `thinking level "${resolution.level}" for model "${input.modelId}" was rejected by vibe-acp; continuing at the level fixed by Vibe configuration`,
+          );
+        }
+      }
     }
+    if (input.signal?.aborted === true) throw abortErrorOf(input.signal);
 
     await this.allowanceGate(live);
 
@@ -2290,6 +2359,8 @@ export class SessionRegistry {
       cwd: input.cwd,
       modelId: "",
       thinking: null,
+      thinkingPinned: false,
+      thinkingWarned: false,
       deliveredFingerprints: [...(existing?.deliveredFingerprints ?? [])],
       deliveredImages: (existing?.deliveredImages ?? []).map((refs) => [...refs]),
       messages: existing?.messages ?? 0,
@@ -2518,7 +2589,7 @@ export class SessionRegistry {
       entry.spend = { ...NOTHING };
     }
     entry.modelId = "";
-    entry.thinking = null;
+    this.resetThinkingState(entry);
     if (entry.pendingForkCut !== undefined) {
       const cut = entry.pendingForkCut;
       entry.pendingForkCut = undefined;

@@ -465,17 +465,145 @@ describe("SessionRegistry", () => {
     expect(stub.calls.prompts).toHaveLength(2);
   });
 
-  it("surfaces a rejected thinking write instead of running at another effort", async () => {
+  it("falls back once when the agent rejects a config-pinned thinking write", async () => {
     const stub = makeStubCreateAgent({
       chunks: ["ok"],
       thinkingByModel: { "fake-model-a": ["low", "high"] },
       failSetConfigOption: true,
     });
-    const registry = makeRegistry(stub);
+    const notices: Array<{ level: string; message: string }> = [];
+    const registry = new SessionRegistry({
+      createAgent: stub.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      onNotice: (level, message) => notices.push({ level, message }),
+    });
+    registries.push(registry);
 
-    await expect(
-      registry.run(runInput("ses-1", ["first"], { thinking: "high" })),
-    ).rejects.toThrow(/unknown thinking 'high'/);
+    await registry.run(runInput("ses-1", ["first"], { thinking: "high" }));
+    expect(stub.calls.prompts).toHaveLength(1);
+    expect(stub.calls.setConfigOption).toEqual([
+      { configId: "thinking", value: "high" },
+    ]);
+    expect(
+      notices.filter((notice) => /rejected by vibe-acp/.test(notice.message)),
+    ).toHaveLength(1);
+
+    // The pin verdict is cached for this session/model: no retry or warning.
+    await registry.run(runInput("ses-1", ["first", "second"], { thinking: "low" }));
+    expect(stub.calls.prompts).toHaveLength(2);
+    expect(stub.calls.setConfigOption).toHaveLength(1);
+    expect(
+      notices.filter((notice) => /rejected by vibe-acp/.test(notice.message)),
+    ).toHaveLength(1);
+  });
+
+  it("clamps a thinking level against the live session and warns", async () => {
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      thinkingByModel: { "fake-model-a": ["low", "high"] },
+    });
+    const notices: string[] = [];
+    const registry = new SessionRegistry({
+      createAgent: stub.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      onNotice: (_level, message) => notices.push(message),
+    });
+    registries.push(registry);
+
+    await registry.run(runInput("ses-1", ["first"], { thinking: "max" }));
+    expect(stub.calls.setConfigOption).toEqual([
+      { configId: "thinking", value: "high" },
+    ]);
+    expect(notices.some((message) => /"max".*"high"/.test(message))).toBe(true);
+    expect(stub.calls.prompts).toHaveLength(1);
+  });
+
+  it("pins the live default when no variant is selected and omits explicit off without an option", async () => {
+    const pin = makeStubCreateAgent({
+      chunks: ["ok"],
+      thinkingByModel: { "fake-model-a": ["low", "high"] },
+      defaultThinkingByModel: { "fake-model-a": "low" },
+    });
+    const pinRegistry = makeRegistry(pin);
+    await pinRegistry.run(runInput("ses-1", ["first"]));
+    expect(pin.calls.setConfigOption).toEqual([
+      { configId: "thinking", value: "low" },
+    ]);
+
+    const off = makeStubCreateAgent({
+      chunks: ["ok"],
+      thinkingByModel: { "fake-model-a": ["low", "high"] },
+    });
+    const offRegistry = makeRegistry(off);
+    await offRegistry.run(runInput("ses-1", ["first"], { thinking: "off" }));
+    expect(off.calls.setConfigOption).toEqual([]);
+    expect(off.calls.prompts).toHaveLength(1);
+  });
+
+  it("resets cached thinking and pin verdict on a model switch", async () => {
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      thinkingByModel: {
+        "fake-model-a": ["low", "high"],
+        "fake-model-b": ["low", "high"],
+      },
+      failThinkingForModels: new Set(["fake-model-a"]),
+    });
+    const notices: string[] = [];
+    const registry = new SessionRegistry({
+      createAgent: stub.createAgent,
+      idleTimeoutMs: 0,
+      prestart: false,
+      onNotice: (_level, message) => notices.push(message),
+    });
+    registries.push(registry);
+
+    await registry.run(runInput("ses-1", ["one"], { thinking: "high" }));
+    await registry.run(
+      runInput("ses-1", ["one", "two"], {
+        modelId: "fake-model-b",
+        thinking: "high",
+      }),
+    );
+    await registry.run(
+      runInput("ses-1", ["one", "two", "three"], {
+        modelId: "fake-model-a",
+        thinking: "high",
+      }),
+    );
+
+    expect(stub.calls.setConfigOption).toEqual([
+      { configId: "thinking", value: "high" },
+      { configId: "thinking", value: "high" },
+      { configId: "thinking", value: "high" },
+    ]);
+    expect(
+      notices.filter((message) => /rejected by vibe-acp/.test(message)),
+    ).toHaveLength(2);
+  });
+
+  it("aborts during a config write without dispatching a prompt", async () => {
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      thinkingByModel: { "fake-model-a": ["low", "high"] },
+      holdSetConfigOption: true,
+    });
+    const registry = makeRegistry(stub);
+    const controller = new AbortController();
+    const running = registry.run(
+      runInput("ses-1", ["first"], {
+        thinking: "high",
+        signal: controller.signal,
+      }),
+    );
+    await viWaitFor(() => {
+      if (stub.calls.setConfigOption.length === 0) throw new Error("config write not started");
+    });
+    controller.abort();
+    stub.calls.releaseSetConfigOption?.();
+    await expect(running).rejects.toThrow(/abort/i);
     expect(stub.calls.prompts).toEqual([]);
   });
 

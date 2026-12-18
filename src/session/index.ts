@@ -14,6 +14,7 @@ export {
   type PromptOptions,
   type SessionManagerOptions,
 } from "./manager.js";
+export { ConfigOptionRejectedError } from "../core/index.js";
 export {
   AuthError,
   PromptInFlightError,

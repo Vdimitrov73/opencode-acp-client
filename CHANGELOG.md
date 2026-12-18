@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Thinking selection now resolves against the live session's advertised levels
+  and clamps an unsupported level upward first, then downward, with a visible
+  warning. An unset variant pins the effective default when known, explicit
+  `off` maps to no thinking option when unadvertised, and a config/admin-pinned
+  rejection is recorded once per session/model so the prompt proceeds at the
+  pinned level without replay. Model switches, new sessions, `session/load`,
+  fork, and revert reset the cached thinking and pin state. Published
+  `thinking`/`thinkingByModel` defaults use the same clamp policy.
+- An agent rejection of `session/set_config_option` now surfaces as
+  `ConfigOptionRejectedError` (`configId` and requested value only, no raw
+  agent text), distinct from local validation and transport failures.
+
 ## [0.5.3] - 2026-12-18
 
 ### Changed

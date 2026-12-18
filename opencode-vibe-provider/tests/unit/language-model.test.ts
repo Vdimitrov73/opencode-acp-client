@@ -24,7 +24,10 @@ function callOptions(
 
 describe("VibeLanguageModel", () => {
   it("doGenerate selects the model, applies thinking, and maps text and usage", async () => {
-    const stub = makeStubCreateAgent({ chunks: ["Hel", "lo"] });
+    const stub = makeStubCreateAgent({
+      chunks: ["Hel", "lo"],
+      thinkingByModel: { "fake-model-b": ["low", "high"] },
+    });
     const model = new VibeLanguageModel("fake-model-b", {
       semaphore: createSemaphore(1),
       createAgent: stub.createAgent,
@@ -46,6 +49,32 @@ describe("VibeLanguageModel", () => {
     expect(stub.calls.setConfigOption).toEqual([{ configId: "thinking", value: "high" }]);
     expect(stub.calls.prompts[0]).toContain("User: hi");
     expect(stub.calls.disposed).toBe(1);
+  });
+
+  it("clamps thinking and proceeds once when a pinned config write is rejected", async () => {
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      thinkingByModel: { "fake-model-a": ["low", "high"] },
+      failSetConfigOption: true,
+    });
+    const notices: string[] = [];
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore: createSemaphore(1),
+      createAgent: stub.createAgent,
+      onNotice: (_level, message) => notices.push(message),
+    });
+    const result = await model.doGenerate(
+      callOptions({
+        providerOptions: { "vibe-agent": { thinking: "max" } },
+      }),
+    );
+    expect(result.content).toEqual([{ type: "text", text: "ok" }]);
+    expect(stub.calls.setConfigOption).toEqual([
+      { configId: "thinking", value: "high" },
+    ]);
+    expect(stub.calls.prompts).toHaveLength(1);
+    expect(notices.some((message) => /"max".*"high"/.test(message))).toBe(true);
+    expect(notices.some((message) => /rejected by vibe-acp/.test(message))).toBe(true);
   });
 
   it("doStream emits stream-start, text parts and a finish part", async () => {

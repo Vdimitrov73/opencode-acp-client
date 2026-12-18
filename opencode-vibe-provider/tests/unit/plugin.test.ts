@@ -373,6 +373,38 @@ describe("provider plugin setup", () => {
     expect(degradedStub.calls.creates).toBe(0);
     await degradedCleanup();
   });
+
+  it("clamps a configured thinking default with the same policy as live turns", async () => {
+    const sessionDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
+    dirs.push(sessionDir);
+    writeFileSync(
+      join(sessionDir, "vibe-agent.json"),
+      JSON.stringify({ thinking: "medium" }),
+      "utf8",
+    );
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
+    const { ctx, added } = makeContext(sessionDir);
+    const plugin = createProviderPlugin({
+      settingsPath: join(sessionDir, "vibe-agent.json"),
+      catalogCachePath: join(sessionDir, "catalog.json"),
+      sessionStorePath: join(sessionDir, "sessions.json"),
+      attachmentDir: join(sessionDir, "attachments"),
+      createAgent: stub.createAgent,
+      discover: async () => ({
+        kind: "ok",
+        image: true,
+        models: [{ id: "fake-model-a", thinking: ["low", "high"] }],
+      }),
+    });
+    const cleanup = await plugin.setup(ctx as never);
+    if (cleanup === undefined) throw new Error("setup must return a cleanup");
+    try {
+      const model = added[0]?.models[0] ?? {};
+      expect(model["settings"]).toMatchObject({ thinking: "high" });
+    } finally {
+      await cleanup();
+    }
+  });
 });
 
 async function waitFor(assertion: () => void): Promise<void> {

@@ -3,10 +3,11 @@
  * provider makes and replays scripted text chunks through the captured
  * onEvent handler during runTask.
  */
-import type {
-  SessionHandle,
-  VibeAgent,
-  VibeCoreOptions,
+import {
+  ConfigOptionRejectedError,
+  type SessionHandle,
+  type VibeAgent,
+  type VibeCoreOptions,
 } from "vibe-acp-client/vibe";
 
 export interface StubConfig {
@@ -24,8 +25,12 @@ export interface StubConfig {
   readonly thinkingOptionId?: string;
   /** ACP category advertised on the thinking option, when any. */
   readonly thinkingCategory?: string;
-  /** When true, setConfigOption rejects (surfaced, never swallowed). */
+  /** When true, setConfigOption rejects with ConfigOptionRejectedError. */
   readonly failSetConfigOption?: boolean;
+  /** Reject thinking writes only while one of these models is active. */
+  readonly failThinkingForModels?: ReadonlySet<string>;
+  /** Hold thinking writes until calls.releaseSetConfigOption() (abort tests). */
+  readonly holdSetConfigOption?: boolean;
   /** session_info_update title emitted at the start of every runTask. */
   readonly titleOnRun?: string;
   /** workspaceTrust reported on created/loaded session handles. */
@@ -69,6 +74,7 @@ export interface StubCalls {
   readonly rewinds: string[];
   cancels: number;
   releaseRunTask: (() => void) | null;
+  releaseSetConfigOption: (() => void) | null;
   rejectRunTask: ((reason?: unknown) => void) | null;
   readonly loads: string[];
   creates: number;
@@ -138,6 +144,7 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
     rewinds: [],
     cancels: 0,
     releaseRunTask: null,
+    releaseSetConfigOption: null,
     rejectRunTask: null,
     loads: [],
     creates: 0,
@@ -314,8 +321,21 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
       },
       setConfigOption: async (configId: string, value: string) => {
         calls.setConfigOption.push({ configId, value });
-        if (config.failSetConfigOption === true) {
-          throw new Error(`unknown ${configId} '${value}'`);
+        if (config.holdSetConfigOption === true && configId === "thinking") {
+          await new Promise<void>((resolveHold) => {
+            calls.releaseSetConfigOption = resolveHold;
+          });
+        }
+        const activeModel = active?.configOptions?.find(
+          (option) => option.id === "model",
+        )?.value;
+        if (
+          config.failSetConfigOption === true ||
+          (configId === "thinking" &&
+            typeof activeModel === "string" &&
+            config.failThinkingForModels?.has(activeModel) === true)
+        ) {
+          throw new ConfigOptionRejectedError(configId, value);
         }
         if (configId === "agent" && active !== null) {
           const handle = active as SessionHandle;
@@ -420,17 +440,33 @@ export function makeStubCreateAgent(config: StubConfig = {}) {
       },
       fork: async (_sessionId: string, messageId: string) => {
         calls.forks.push(messageId);
+        const previousModel = active?.configOptions?.find(
+          (option) => option.id === "model",
+        )?.value;
+        const modelId =
+          typeof previousModel === "string" ? previousModel : (models[0] ?? "");
+        const levels = config.thinkingByModel?.[modelId] ?? [];
         active = {
           sessionId: "sess-forked",
           cwd: options.projectDir,
           createdAt: 0,
           modes: null,
           configOptions: [
-              modelOption(models, models[0] ?? "", config.thinkingLevelsByModel),
-              ...(config.pinnedAgent === undefined
-                ? []
-                : [agentOption(config.pinnedAgent, config.pinnedAgent)]),
-            ],
+            modelOption(models, modelId, config.thinkingLevelsByModel),
+            ...(levels.length > 0
+              ? [
+                  thinkingOption(
+                    levels,
+                    config.thinkingOptionId,
+                    config.thinkingCategory,
+                    config.defaultThinkingByModel?.[modelId],
+                  ),
+                ]
+              : []),
+            ...(config.pinnedAgent === undefined
+              ? []
+              : [agentOption(config.pinnedAgent, config.pinnedAgent)]),
+          ],
           resumed: false,
         } as SessionHandle;
         return active;

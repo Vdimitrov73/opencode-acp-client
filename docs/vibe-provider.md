@@ -320,8 +320,12 @@ either streams the install/upgrade command as the reply and spawns nothing.
   `allowPayg`, `thinking`, `thinkingByModel` and `hostTools` are file-only:
   set in plugin options they are refused with a warning naming the file, so
   a cloned project cannot relax them. `thinking`/`thinkingByModel` set the
-  published default variant (unadvertised levels fall back to the model's
-  strongest, with a warning); `allowPayg` gates PAYG draw (Phase 2,
+  published default variant; an unadvertised level is clamped to the nearest
+  advertised level (upward first, then downward) with a visible warning.
+  Runtime turns resolve thinking against the live session's advertised
+  levels, pin the effective default when known, and fall back once per
+  session/model if Vibe rejects a write because config or admin TOML fixes
+  that level; `allowPayg` gates PAYG draw (Phase 2,
   default false - see Trust boundary); `hostTools` as a name list enables
   the Phase 3 bridge for exactly those tools (absent/null = off);
   `containment` is decoded and reserved, no effect yet.

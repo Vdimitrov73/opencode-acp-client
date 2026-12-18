@@ -17,6 +17,7 @@ export type AppErrorCode =
   | "auth-required"
   | "request-cancelled"
   | "prompt-idle-timeout"
+  | "config-option-rejected"
   | "not-installed"
   | "elicitation-refused-ended"
   | "internal";
@@ -41,6 +42,7 @@ const DEFAULT_EXIT_CODES: Readonly<Record<AppErrorCode, ExitCode>> = {
   "auth-required": 1,
   "request-cancelled": 1,
   "prompt-idle-timeout": 1,
+  "config-option-rejected": 1,
   "not-installed": 3,
   "elicitation-refused-ended": 1,
   internal: 1,
@@ -128,6 +130,26 @@ export class PromptIdleTimeoutError extends AppError {
 export class RequestCancelledError extends AppError {
   constructor(message: string, options: Omit<AppErrorOptions, "exitCode"> = {}) {
     super({ code: "request-cancelled", message, ...options });
+  }
+}
+
+/**
+ * The agent rejected a `session/set_config_option` request. Distinct from
+ * local choice validation and transport failures. The raw agent error text is
+ * deliberately not carried: consumers only need the option id and value they
+ * requested to apply the pin/fallback policy.
+ */
+export class ConfigOptionRejectedError extends AppError {
+  readonly configId: string;
+  readonly value: string;
+
+  constructor(configId: string, value: string) {
+    super({
+      code: "config-option-rejected",
+      message: `agent rejected config option '${configId}' value '${value}'`,
+    });
+    this.configId = configId;
+    this.value = value;
   }
 }
 

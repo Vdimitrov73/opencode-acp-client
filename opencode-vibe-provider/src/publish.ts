@@ -7,27 +7,12 @@
 
 import { Model, Provider } from "@opencode/plugin";
 import type { Discovery, DiscoveredModel } from "./discovery.js";
+import { selectDefaultThinking } from "./thinking.js";
 
 export const PROVIDER_ID = "vibe-agent";
 export const PROVIDER_NAME = "Vibe Agent";
 export const PACKAGE_NAME = "opencode-vibe-provider";
 export const PROVIDER_PACKAGE = `aisdk:${PACKAGE_NAME}`;
-
-const THINKING_RANK = ["off", "low", "medium", "high", "xhigh", "max"] as const;
-
-export function strongestThinking(levels: readonly string[]): string | null {
-  if (levels.length === 0) return null;
-  let best: string | null = null;
-  let bestRank = -1;
-  for (const level of levels) {
-    const rank = (THINKING_RANK as readonly string[]).indexOf(level);
-    if (rank > bestRank) {
-      bestRank = rank;
-      best = level;
-    }
-  }
-  return best ?? (levels[levels.length - 1] ?? null);
-}
 
 export interface ProviderCatalog {
   readonly info: Provider.Info;
@@ -134,15 +119,14 @@ function modelInfo(input: {
   const base = (defaults ?? {}) as Record<string, unknown>;
   const capabilities = (base["capabilities"] ?? {}) as Record<string, unknown>;
   const limit = (base["limit"] ?? {}) as Record<string, unknown>;
-  const strongest =
-    input.thinkingDefault === null
-      ? null
-      : input.thinkingDefault !== undefined && input.thinking.includes(input.thinkingDefault)
-        ? input.thinkingDefault
-        : input.confirmedThinking !== undefined &&
-            input.thinking.includes(input.confirmedThinking)
-          ? input.confirmedThinking
-          : strongestThinking(input.thinking);
+  const strongest = selectDefaultThinking(input.thinking, {
+    ...(input.thinkingDefault === undefined
+      ? {}
+      : { configured: input.thinkingDefault }),
+    ...(input.confirmedThinking === undefined
+      ? {}
+      : { confirmed: input.confirmedThinking }),
+  });
   return {
     ...base,
     name: input.name,

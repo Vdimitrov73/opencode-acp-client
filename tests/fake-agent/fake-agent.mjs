@@ -69,6 +69,7 @@ function persistState() {
       counter: sessionCounter,
       sessions: [...sessions.entries()].map(([id, s]) => [id, {
         cwd: s.cwd, turns: s.turns ?? 0, model: s.model ?? MODEL_DEFAULT,
+        thinking: s.thinking ?? THINKING_DEFAULT,
         journal: s.journal ?? [], mcpServers: s.mcpServers ?? [],
       }]),
     };
@@ -128,6 +129,9 @@ const MODIFIER_SCENARIOS = new Set([
   "retrying",
   "profile-switch",
   "model",
+  "thinking",
+  "thinking-reject",
+  "slow-thinking",
 ]);
 
 // `model` scenario: session/new advertises a selectable `model` config option
@@ -135,6 +139,31 @@ const MODIFIER_SCENARIOS = new Set([
 // event). Any other config id or value is rejected with -32602, like vibe-acp.
 const MODEL_VALUES = ["fake-model-a", "fake-model-b"];
 const MODEL_DEFAULT = MODEL_VALUES[0];
+const THINKING_VALUES = ["low", "high"];
+const THINKING_DEFAULT = "high";
+
+function hasThinkingScenario() {
+  return (
+    hasScenario("thinking") ||
+    hasScenario("thinking-reject") ||
+    hasScenario("slow-thinking")
+  );
+}
+
+function hasConfigOptions() {
+  return hasScenario("model") || hasThinkingScenario();
+}
+
+function thinkingConfigOption(current = THINKING_DEFAULT) {
+  return {
+    id: "thinking",
+    name: "Thinking",
+    type: "select",
+    category: "thought_level",
+    currentValue: THINKING_VALUES.includes(current) ? current : THINKING_DEFAULT,
+    options: THINKING_VALUES.map((value) => ({ value, name: value })),
+  };
+}
 
 function modelConfigOption(current) {
   return {
@@ -175,6 +204,9 @@ function configOptionsFor(session) {
   // While pinned, the snapshot always shows the agent's pinned model.
   const shown = isAgentPinned(session) ? MODEL_DEFAULT : session.model;
   const options = [modelConfigOption(shown)];
+  if (hasThinkingScenario()) {
+    options.push(thinkingConfigOption(session?.thinking));
+  }
   if (hasScenario("agent-pinned")) {
     options.push(agentConfigOption(session.agent ?? AGENT_PINNED_NAME));
   }
@@ -1312,21 +1344,44 @@ handleRequest(methods.agent.session.new, (ctx) => {
   sessionCounter += 1;
   const sessionId = `sess-fake-${sessionCounter}`;
   const cwd = ctx.params.cwd;
-  sessions.set(sessionId, { cwd, cancelled: false, turns: 0, model: MODEL_DEFAULT, journal: [], mcpServers: ctx.params.mcpServers ?? [], ...(hasScenario("agent-pinned") ? { agent: AGENT_PINNED_NAME } : {}) });
+  sessions.set(sessionId, { cwd, cancelled: false, turns: 0, model: MODEL_DEFAULT, thinking: THINKING_DEFAULT, journal: [], mcpServers: ctx.params.mcpServers ?? [], ...(hasScenario("agent-pinned") ? { agent: AGENT_PINNED_NAME } : {}) });
   recordEvent("session_new", { sessionId, cwd });
   persistState();
-  if (hasScenario("model")) {
+  if (hasConfigOptions()) {
     return { sessionId, configOptions: configOptionsFor(sessions.get(sessionId)) };
   }
   return { sessionId };
 });
 
-handleRequest(methods.agent.session.setConfigOption, (ctx) => {
+handleRequest(methods.agent.session.setConfigOption, async (ctx) => {
   const { sessionId, configId, value } = ctx.params;
   recordEvent("set_config_option", { sessionId, configId, value });
   const session = sessions.get(sessionId);
-  if (!hasScenario("model") || !session) {
+  if (!hasConfigOptions() || !session) {
     throw new RequestError(-32602, `Unknown session: ${sessionId}`, { sessionId });
+  }
+  if (configId === "thinking") {
+    if (!hasThinkingScenario()) {
+      throw new RequestError(-32602, `Unknown config option: ${configId}`);
+    }
+    if (hasScenario("slow-thinking")) {
+      const delayMs = Number(process.env.FAKE_AGENT_SLOW_CONFIG_MS ?? 150);
+      if (Number.isFinite(delayMs) && delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+    if (hasScenario("thinking-reject")) {
+      throw new RequestError(
+        -32602,
+        `Thinking is fixed by configuration: ${configId}=${value}`,
+      );
+    }
+    if (!THINKING_VALUES.includes(value)) {
+      throw new RequestError(-32602, `Unknown config option value: ${configId}=${value}`);
+    }
+    session.thinking = value;
+    persistState();
+    return { configOptions: configOptionsFor(session) };
   }
   if (configId === "agent" && hasScenario("agent-pinned")) {
     if (!["default", AGENT_PINNED_NAME].includes(value)) {
@@ -1355,7 +1410,11 @@ handleRequest(methods.agent.session.setConfigOption, (ctx) => {
     : hasScenario("stale-model")
       ? previous
       : value;
-  return { configOptions: [modelConfigOption(shown), ...(hasScenario("agent-pinned") ? [agentConfigOption(session.agent ?? AGENT_PINNED_NAME)] : [])] };
+  return { configOptions: [
+    modelConfigOption(shown),
+    ...(hasThinkingScenario() ? [thinkingConfigOption(session.thinking)] : []),
+    ...(hasScenario("agent-pinned") ? [agentConfigOption(session.agent ?? AGENT_PINNED_NAME)] : []),
+  ] };
 });
 
 // session/fork is UNSTABLE ACP (absent from this SDK's method map), so it
@@ -1386,7 +1445,7 @@ app.onRequest("session/fork", (params) => params, async (ctx) => {
     newSessionId: forkedId,
   });
   persistState();
-  if (hasScenario("model")) {
+  if (hasConfigOptions()) {
     return { sessionId: forkedId, configOptions: configOptionsFor(sessions.get(forkedId)) };
   }
   return { sessionId: forkedId };
@@ -1440,7 +1499,7 @@ handleRequest(methods.agent.session.load, async (ctx) => {
         messageId: `journal-${index}`,
       });
     }
-    return hasScenario("model")
+    return hasConfigOptions()
       ? { configOptions: configOptionsFor(sessions.get(sessionId) ?? { model: MODEL_DEFAULT }) }
       : {};
   }
@@ -1456,7 +1515,7 @@ handleRequest(methods.agent.session.load, async (ctx) => {
     content: { type: "text", text: "Replayed answer." },
     messageId: "hist-2",
   });
-  return hasScenario("model")
+  return hasConfigOptions()
     ? { configOptions: configOptionsFor(sessions.get(sessionId) ?? { model: MODEL_DEFAULT }) }
     : {};
 });

@@ -15,7 +15,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import { NotInstalledError } from "../../src/core/errors.js";
 import { PACKAGE_VERSION, readPackageVersion } from "../../src/core/version.js";
 import { NULL_LOGGER } from "../../src/logging/index.js";
-import { createVibeAgent } from "../../src/vibe/index.js";
+import {
+  ConfigOptionRejectedError,
+  createVibeAgent,
+} from "../../src/vibe/index.js";
+
+const FAKE_AGENT = join(process.cwd(), "tests", "fake-agent", "fake-agent.mjs");
 
 const TMP_ROOT = tmpdir();
 const projects: string[] = [];
@@ -56,5 +61,44 @@ describe("createVibeAgent", () => {
 
     expect(error).toBeInstanceOf(NotInstalledError);
     expect(process.listenerCount("exit")).toBe(exitListenersBefore);
+  });
+
+  it("surfaces an agent config rejection as ConfigOptionRejectedError without a prompt", async () => {
+    const project = makeProject("vibe-unit-config-reject-");
+    const logPath = join(project, ".requests.jsonl");
+    const agent = await createVibeAgent({
+      projectDir: project,
+      executablePath: process.execPath,
+      args: [
+        FAKE_AGENT,
+        "--scenario",
+        "model",
+        "--scenario",
+        "thinking-reject",
+      ],
+      env: {
+        FAKE_AGENT_LOG: logPath,
+        FAKE_AGENT_LOG_RESET: "1",
+      },
+      logger: NULL_LOGGER,
+    });
+    try {
+      await agent.createSession();
+      const rejection = await agent
+        .setConfigOption("thinking", "high")
+        .catch((reason: unknown) => reason);
+      expect(rejection).toBeInstanceOf(ConfigOptionRejectedError);
+      const typed = rejection as ConfigOptionRejectedError;
+      expect(typed.configId).toBe("thinking");
+      expect(typed.value).toBe("high");
+      expect(typed.message).not.toContain("fixed by configuration");
+    } finally {
+      await agent.dispose();
+    }
+    const lines = readFileSync(logPath, "utf8")
+      .split("\n")
+      .filter((line) => line.trim().length > 0)
+      .map((line) => JSON.parse(line) as { readonly method?: string });
+    expect(lines.some((line) => line.method === "session/prompt")).toBe(false);
   });
 });

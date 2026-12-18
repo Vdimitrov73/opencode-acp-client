@@ -490,6 +490,264 @@ describe("vibe provider against the fake agent", () => {
     expect(modelWrites).toHaveLength(2);
   });
 
+  it("clamps thinking against live session levels and warns once", async () => {
+    const dir = project();
+    const eventsPath = join(dir, ".events.jsonl");
+    const notices: string[] = [];
+    const registry = new SessionRegistry({
+      prestart: false,
+      executablePath: process.execPath,
+      agentArgs: [FAKE_AGENT, "--scenario", "model", "--scenario", "thinking"],
+      env: { FAKE_AGENT_EVENTS: eventsPath },
+      onNotice: (_level, message) => notices.push(message),
+    });
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore: createSemaphore(1),
+      sessions: registry,
+    });
+    const headers = {
+      "x-opencode-session-id": "ses-thinking-clamp-1",
+      "x-vibe-agent-cwd": dir,
+    };
+    const u = (text: string) => ({
+      role: "user" as const,
+      content: [{ type: "text" as const, text }],
+    });
+    try {
+      await model.doGenerate({
+        prompt: [u("one")],
+        headers,
+        providerOptions: { "vibe-agent": { thinking: "max" } },
+      });
+      await model.doGenerate({
+        prompt: [u("one"), u("two")],
+        headers,
+        providerOptions: { "vibe-agent": { thinking: "max" } },
+      });
+    } finally {
+      await registry.disposeAll();
+    }
+    const events = readJsonl(eventsPath);
+    const thinkingWrites = events.filter(
+      (event) =>
+        event["event"] === "set_config_option" &&
+        event["configId"] === "thinking",
+    );
+    expect(thinkingWrites).toHaveLength(1);
+    expect(thinkingWrites[0]).toMatchObject({ value: "high" });
+    expect(
+      events.filter((event) => event["event"] === "session_prompt"),
+    ).toHaveLength(2);
+    expect(notices.filter((message) => /"max".*"high"/.test(message))).toHaveLength(1);
+  });
+
+  it("falls back once when the agent rejects a pinned thinking write", async () => {
+    const dir = project();
+    const eventsPath = join(dir, ".events.jsonl");
+    const notices: string[] = [];
+    const registry = new SessionRegistry({
+      prestart: false,
+      executablePath: process.execPath,
+      agentArgs: [
+        FAKE_AGENT,
+        "--scenario",
+        "model",
+        "--scenario",
+        "thinking-reject",
+      ],
+      env: { FAKE_AGENT_EVENTS: eventsPath },
+      onNotice: (_level, message) => notices.push(message),
+    });
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore: createSemaphore(1),
+      sessions: registry,
+    });
+    const headers = {
+      "x-opencode-session-id": "ses-thinking-pin-1",
+      "x-vibe-agent-cwd": dir,
+    };
+    const u = (text: string) => ({
+      role: "user" as const,
+      content: [{ type: "text" as const, text }],
+    });
+    const options = { "vibe-agent": { thinking: "high" } };
+    try {
+      await model.doGenerate({ prompt: [u("one")], headers, providerOptions: options });
+      expect(
+        readJsonl(eventsPath).filter(
+          (event) => event["event"] === "session_prompt",
+        ),
+      ).toHaveLength(1);
+      await model.doGenerate({
+        prompt: [u("one"), u("two")],
+        headers,
+        providerOptions: options,
+      });
+    } finally {
+      await registry.disposeAll();
+    }
+    const events = readJsonl(eventsPath);
+    const thinkingWrites = events.filter(
+      (event) =>
+        event["event"] === "set_config_option" &&
+        event["configId"] === "thinking",
+    );
+    expect(thinkingWrites).toHaveLength(1);
+    expect(
+      events.filter((event) => event["event"] === "session_prompt"),
+    ).toHaveLength(2);
+    expect(
+      notices.filter((message) => /rejected by vibe-acp/.test(message)),
+    ).toHaveLength(1);
+  });
+
+  it("resets cached thinking state on model switch, fork, and revert", async () => {
+    const dir = project();
+    const eventsPath = join(dir, ".events.jsonl");
+    const registry = new SessionRegistry({
+      prestart: false,
+      executablePath: process.execPath,
+      agentArgs: [FAKE_AGENT, "--scenario", "model", "--scenario", "thinking"],
+      env: {
+        FAKE_AGENT_EVENTS: eventsPath,
+        FAKE_AGENT_STATE_DIR: join(dir, "state"),
+      },
+    });
+    const modelA = new VibeLanguageModel("fake-model-a", {
+      semaphore: createSemaphore(1),
+      sessions: registry,
+    });
+    const modelB = new VibeLanguageModel("fake-model-b", {
+      semaphore: createSemaphore(1),
+      sessions: registry,
+    });
+    const headers = {
+      "x-opencode-session-id": "ses-thinking-reset-1",
+      "x-vibe-agent-cwd": dir,
+    };
+    const u = (text: string) => ({
+      role: "user" as const,
+      content: [{ type: "text" as const, text }],
+    });
+    const options = { "vibe-agent": { thinking: "high" } };
+    try {
+      await modelA.doGenerate({ prompt: [u("one")], headers, providerOptions: options });
+      await modelA.doGenerate({
+        prompt: [u("one"), u("two")],
+        headers,
+        providerOptions: options,
+      });
+      await modelB.doGenerate({
+        prompt: [u("one"), u("two"), u("three")],
+        headers,
+        providerOptions: options,
+      });
+      registry.observeContext("ses-thinking-reset-1", [
+        { id: "u1", role: "user" },
+        { id: "a1", role: "assistant", providerID: "vibe-agent" },
+        { id: "u2", role: "user" },
+        { id: "a2", role: "assistant", providerID: "vibe-agent" },
+        { id: "u3", role: "user" },
+      ]);
+      await registry.applyFork("ses-thinking-reset-1", {
+        type: "through",
+        messageID: "u2",
+      });
+      await modelB.doGenerate({
+        prompt: [u("one"), u("two"), u("three")],
+        headers,
+        providerOptions: options,
+      });
+      const beforeRevert = readJsonl(eventsPath).filter(
+        (event) =>
+          event["event"] === "set_config_option" &&
+          event["configId"] === "thinking",
+      ).length;
+      await registry.applyRevert("ses-thinking-reset-1", "u3");
+      await modelB.doGenerate({
+        prompt: [u("one"), u("two"), u("three")],
+        headers,
+        providerOptions: options,
+      });
+      const afterRevert = readJsonl(eventsPath).filter(
+        (event) =>
+          event["event"] === "set_config_option" &&
+          event["configId"] === "thinking",
+      ).length;
+      expect(afterRevert).toBeGreaterThan(beforeRevert);
+    } finally {
+      await registry.disposeAll();
+    }
+    const events = readJsonl(eventsPath);
+    const thinkingWrites = events.filter(
+      (event) =>
+        event["event"] === "set_config_option" &&
+        event["configId"] === "thinking",
+    );
+    // First child, model switch, fork, and revert each re-apply the pin.
+    expect(thinkingWrites.length).toBeGreaterThanOrEqual(4);
+    expect(events.some((event) => event["event"] === "session_fork")).toBe(true);
+    expect(events.some((event) => event["event"] === "session_rewind")).toBe(true);
+  });
+
+  it("aborts during a thinking config write without dispatching a prompt", async () => {
+    const dir = project();
+    const eventsPath = join(dir, ".events.jsonl");
+    const registry = new SessionRegistry({
+      prestart: false,
+      executablePath: process.execPath,
+      agentArgs: [
+        FAKE_AGENT,
+        "--scenario",
+        "model",
+        "--scenario",
+        "thinking",
+        "--scenario",
+        "slow-thinking",
+      ],
+      env: {
+        FAKE_AGENT_EVENTS: eventsPath,
+        FAKE_AGENT_SLOW_CONFIG_MS: "250",
+      },
+      onNotice: () => undefined,
+    });
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore: createSemaphore(1),
+      sessions: registry,
+    });
+    const controller = new AbortController();
+    const headers = {
+      "x-opencode-session-id": "ses-thinking-abort-1",
+      "x-vibe-agent-cwd": dir,
+    };
+    const running = model.doGenerate({
+      prompt: [{ role: "user", content: [{ type: "text", text: "one" }] }],
+      headers,
+      providerOptions: { "vibe-agent": { thinking: "high" } },
+      abortSignal: controller.signal,
+    });
+    try {
+      const deadline = Date.now() + 5_000;
+      for (;;) {
+        const seen = readJsonl(eventsPath).some(
+          (event) =>
+            event["event"] === "set_config_option" &&
+            event["configId"] === "thinking",
+        );
+        if (seen) break;
+        if (Date.now() > deadline) throw new Error("thinking config write did not start");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      controller.abort(new Error("stop during config write"));
+      await expect(running).rejects.toThrow(/stop during config write|abort/i);
+    } finally {
+      await registry.disposeAll();
+    }
+    expect(
+      readJsonl(eventsPath).some((event) => event["event"] === "session_prompt"),
+    ).toBe(false);
+  });
+
   it("surfaces _session/retrying as one sanitized capped line (N10)", async () => {
     const dir = project();
     const eventsPath = join(dir, ".events.jsonl");

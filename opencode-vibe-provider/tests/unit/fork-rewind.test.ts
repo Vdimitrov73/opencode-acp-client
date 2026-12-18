@@ -171,6 +171,48 @@ describe("fork boundaries before/through (N4)", () => {
   });
 });
 
+describe("thinking state reset on lineage changes", () => {
+  it("re-applies thinking after a fork", async () => {
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      replayUserTexts: ["one", "two", "three"],
+      thinkingByModel: { "fake-model-a": ["low", "high"] },
+    });
+    const registry = new SessionRegistry({ createAgent: stub.createAgent, idleTimeoutMs: 0 });
+    registries.push(registry);
+    const withThinking = (texts: LanguageModelV3Prompt) =>
+      registry.run({ ...input("ses-1", texts), thinking: "high" });
+
+    await withThinking([user("one"), user("two")]);
+    await withThinking([user("one"), user("two"), user("three")]);
+    expect(stub.calls.setConfigOption).toHaveLength(1);
+    registry.observeContext("ses-1", snapshot);
+    await registry.applyFork("ses-1", { type: "through", messageID: "u2" });
+    await withThinking([user("one"), user("two"), user("three")]);
+    expect(stub.calls.setConfigOption).toHaveLength(2);
+  });
+
+  it("re-applies thinking after a revert", async () => {
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      replayUserTexts: ["one", "two", "three"],
+      thinkingByModel: { "fake-model-a": ["low", "high"] },
+    });
+    const registry = new SessionRegistry({ createAgent: stub.createAgent, idleTimeoutMs: 0 });
+    registries.push(registry);
+    const withThinking = (texts: LanguageModelV3Prompt) =>
+      registry.run({ ...input("ses-1", texts), thinking: "high" });
+
+    await withThinking([user("one"), user("two")]);
+    await withThinking([user("one"), user("two"), user("three")]);
+    expect(stub.calls.setConfigOption).toHaveLength(1);
+    registry.observeContext("ses-1", snapshot);
+    await registry.applyRevert("ses-1", "u3");
+    await withThinking([user("one"), user("two"), user("three")]);
+    expect(stub.calls.setConfigOption).toHaveLength(2);
+  });
+});
+
 describe("foreign catch-up (R16)", () => {
   it("delivers another provider's turns ahead of the new ask without re-seeding", async () => {
     const stub = makeStubCreateAgent({ chunks: ["ok"] });

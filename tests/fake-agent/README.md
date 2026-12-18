@@ -57,6 +57,9 @@ stdout and exits `0`.
 | `profile-switch` | Additive (N10): at the first prompt of a session, sends an unsolicited `config_option_update` switching the model to `fake-model-b` (`profile_switched` event). A client must drop its model/thinking pin so the next turn re-writes and re-confirms. |
 | `retrying` | Additive (N10): at every prompt, sends a `_session/retrying` notification with a dirty payload (control char + 400-char detail) before the scenario behaviour (`retrying_sent` event). A client surfaces one sanitized, capped line mid-turn. |
 | `model` | Additive modifier: `session/new` advertises a selectable `model` config option (`fake-model-a` current, `fake-model-b` alternative) and `session/set_config_option` switches it, recording a `set_config_option` event and returning the updated options. Any other config id/value answers `-32602`. Combine with a prompt scenario (e.g. `stream`) to prove selection precedes the prompt. |
+| `thinking` | Additive with `model`: advertises a `thought_level` option with `low`/`high` (default `high`) and accepts either value, returning the updated options. |
+| `thinking-reject` | Additive with `model`: advertises the same `thinking` option but rejects every thinking write with `-32602` (simulates config/admin pinning). |
+| `slow-thinking` | Additive with `thinking`: delays thinking config writes by `FAKE_AGENT_SLOW_CONFIG_MS` (default 150 ms), letting tests abort mid-write. |
 
 `--error-code <negative int>` overrides the code used by the `error` scenario
 (`-32603` is handled explicitly; any other code gets a generic message).
@@ -86,6 +89,7 @@ These are available in every scenario (capability-gated where noted):
 | `FAKE_AGENT_LOG_RESET` | `1` truncates `FAKE_AGENT_LOG` at startup (otherwise the file is appended to). |
 | `FAKE_AGENT_EVENTS` | Absolute path of a JSONL behaviour-event log: `session_new`, `session_close`, `session_cancel`, `cancel_observed`, `activity_thought_sent`, `late_updates_sent`, `permission_outcome`, `permission_error`, `fs_read_ok|error`, `fs_write_ok|error`, `fs_escape_denied|allowed`, `terminal_created|output|exit|killed|error`, `unknown_notification`. File contents are never logged; only paths, byte counts, codes, exit codes, messages and the `activity` sentinel marker (a positive control for the thought-exclusion tests). |
 | `FAKE_AGENT_FS_PATHS` | Comma-separated absolute paths appended to the `fs-escape` scenario's read attempts (e.g. a symlink inside the temp root that points outside it). |
+| `FAKE_AGENT_SLOW_CONFIG_MS` | Delay in milliseconds for a thinking write under `--scenario slow-thinking` (default 150). |
 
 All log/event writes are `appendFileSync` one JSON object per line, so tests can read
 them after the process exits. Missing parent directories are created.

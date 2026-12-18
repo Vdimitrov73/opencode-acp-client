@@ -26,6 +26,7 @@ import { AcpClient } from "../../src/acp/index.js";
 import { createStateStore, type StateStore } from "../../src/state/index.js";
 import {
   AuthError,
+  ConfigOptionRejectedError,
   PromptInFlightError,
   SessionError,
   SessionManager,
@@ -766,16 +767,64 @@ describe("SessionManager setModel", () => {
     expect(calls).toBe(1);
   });
 
-  it("maps an agent rejection of set_config_option to SessionError", async () => {
+  it("maps an agent rejection of set_config_option to ConfigOptionRejectedError without raw text", async () => {
+    const configOptions: acp.SessionConfigOption[] = [
+      ...modelOptions("fake-model-a"),
+      {
+        id: "thinking",
+        name: "Thinking",
+        type: "select",
+        category: "thought_level",
+        currentValue: "high",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ];
     const harness = await startHarness({
-      configOptions: modelOptions("fake-model-a"),
-      setConfigOptionError: new acp.RequestError(-32602, "Unknown config option value"),
+      configOptions,
+      setConfigOptionError: new acp.RequestError(
+        -32602,
+        "Unknown thinking value from the pinned configuration",
+      ),
     });
     await harness.manager.newSession(harness.project);
-    await expect(harness.manager.setModel("fake-model-b")).rejects.toBeInstanceOf(SessionError);
-    await expect(harness.manager.setModel("fake-model-b")).rejects.toThrow(
-      /session\/set_config_option rejected: Unknown config option value/,
-    );
+    const rejection = await harness.manager
+      .setConfigOption("thinking", "high")
+      .catch((error: unknown) => error);
+    expect(rejection).toBeInstanceOf(ConfigOptionRejectedError);
+    const typed = rejection as ConfigOptionRejectedError;
+    expect(typed.configId).toBe("thinking");
+    expect(typed.value).toBe("high");
+    expect(typed.message).not.toContain("pinned configuration");
+    expect(harness.agent.requests).not.toContain("session/prompt");
+  });
+
+  it("keeps local choice validation distinct from an agent rejection", async () => {
+    const configOptions: acp.SessionConfigOption[] = [
+      ...modelOptions("fake-model-a"),
+      {
+        id: "thinking",
+        name: "Thinking",
+        type: "select",
+        category: "thought_level",
+        currentValue: "high",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ];
+    const harness = await startHarness({ configOptions });
+    await harness.manager.newSession(harness.project);
+    const rejection = await harness.manager
+      .setConfigOption("thinking", "max")
+      .catch((error: unknown) => error);
+    expect(rejection).toBeInstanceOf(SessionError);
+    expect(rejection).not.toBeInstanceOf(ConfigOptionRejectedError);
+    expect(harness.agent.requests).not.toContain("session/set_config_option");
+    expect(harness.agent.requests).not.toContain("session/prompt");
   });
 
   it("rejects invalid aliases and calls without a session without any wire request", async () => {

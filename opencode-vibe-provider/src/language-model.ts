@@ -18,7 +18,9 @@ import type {
   LanguageModelV3Usage,
 } from "@ai-sdk/provider";
 import {
+  ConfigOptionRejectedError,
   createVibeAgent,
+  type ConfigOption,
   type PromptResult,
   type SessionUpdateEvent,
   type VibeAgent,
@@ -45,6 +47,7 @@ import {
   thinkingOptionId,
 } from "./prompt.js";
 import { TurnConverter } from "./stream.js";
+import { resolveThinking } from "./thinking.js";
 import { UsageTracker } from "./usage.js";
 import { PROVIDER_ID } from "./publish.js";
 import type { SessionRegistry } from "./sessions.js";
@@ -60,6 +63,15 @@ const PLACEHOLDER_TEXT: Readonly<Record<string, string>> = {
   [NOT_INSTALLED_MODEL]: NOT_INSTALLED_TEXT,
   [OUTDATED_MODEL]: OUTDATED_TEXT,
 };
+
+function liveThinkingOption(
+  configOptions: readonly ConfigOption[] | null | undefined,
+): ConfigOption | undefined {
+  return (
+    configOptions?.find((option) => option.category === "thought_level") ??
+    configOptions?.find((option) => option.id === "thinking")
+  );
+}
 
 export interface VibeModelDeps {
   readonly semaphore: Semaphore;
@@ -97,6 +109,8 @@ export interface VibeModelDeps {
   readonly allowPayg?: boolean;
   /** Env overrides forwarded to the facade child (tests). */
   readonly env?: Readonly<Record<string, string | undefined>>;
+  /** Visible provider notices (thinking clamp/pin fallbacks). */
+  readonly onNotice?: (level: "info" | "warning" | "error", message: string) => void;
 }
 
 export class VibeLanguageModel implements LanguageModelV3 {
@@ -307,15 +321,41 @@ export class VibeLanguageModel implements LanguageModelV3 {
       const handle = await agent.createSession();
       await agent.setModel(this.modelId);
       const thinking = thinkingOf(options.providerOptions);
-      if (thinking !== null) {
-        // Resolved by ACP category (the id is historical) and confirmed by
-        // the facade. A mismatch fails the call before any prompt is sent:
-        // silently running at another effort would misreport the variant
-        // the user selected.
-        await agent.setConfigOption(
-          thinkingOptionId(agent.session.active?.configOptions),
-          thinking,
-        );
+      const configOptions = agent.session.active?.configOptions;
+      const thinkingOption = liveThinkingOption(configOptions);
+      const levels =
+        thinkingOption?.options?.map((choice) => choice.value) ?? [];
+      const defaultLevel =
+        typeof thinkingOption?.value === "string"
+          ? thinkingOption.value
+          : undefined;
+      const resolution = resolveThinking(thinking, levels, defaultLevel);
+      if (resolution.level === null) {
+        if (thinking !== null && thinking !== "off") {
+          this.deps.onNotice?.(
+            "warning",
+            `thinking level "${thinking}" is not available for model "${this.modelId}"; no thinking option was sent`,
+          );
+        }
+      } else {
+        if (resolution.clamped) {
+          this.deps.onNotice?.(
+            "warning",
+            `thinking level "${String(resolution.requested)}" is not advertised for model "${this.modelId}"; using "${resolution.level}"`,
+          );
+        }
+        try {
+          await agent.setConfigOption(
+            thinkingOption?.id ?? thinkingOptionId(configOptions),
+            resolution.level,
+          );
+        } catch (error) {
+          if (!(error instanceof ConfigOptionRejectedError)) throw error;
+          this.deps.onNotice?.(
+            "warning",
+            `thinking level "${resolution.level}" for model "${this.modelId}" was rejected by vibe-acp; continuing at the level fixed by Vibe configuration`,
+          );
+        }
       }
       // Ephemeral calls pass the same billing gate as persistent ones
       // (F7): fail closed before dispatch on an unspendable allowance.

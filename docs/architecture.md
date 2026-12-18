@@ -517,12 +517,15 @@ and throw `CapabilityError` when absent. `session/load` replays history as
 `session/update`; both `-32002` and `-32602` are treated as "unknown session"
 for close/load. Auth failures (`-32000`) become `AuthError` carrying the
 official setup instruction; no credential is read. No local session database.
-`setModel(model)` selects the model for the active session via
-`session/set_config_option` (config id `model` only): the alias is validated
-against the choices advertised in `session/new` (retained on the handle as a
-bounded `ConfigOption.options` list, groups flattened, 256 choices max),
-rejected while a prompt is in flight, and the response must confirm the new
-value or the call throws `SessionError` before any prompt is sent.
+`setModel(model)` and `setConfigOption(id, value)` select an advertised
+option for the active session via `session/set_config_option`: the value is
+validated against the choices advertised in `session/new` (retained on the
+handle as a bounded `ConfigOption.options` list, groups flattened, 256 choices
+max), rejected while a prompt is in flight, and the response must confirm the
+new value or the call throws `SessionError` before any prompt is sent. An
+agent rejection (`-32602`/`-32002`) of the request itself throws
+`ConfigOptionRejectedError` with only the requested config id and value (never
+the raw agent text).
 
 ### 7.4 State store (component 8)
 

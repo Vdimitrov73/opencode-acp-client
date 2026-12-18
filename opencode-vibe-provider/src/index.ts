@@ -68,6 +68,7 @@ import { registerBundledHostToolsSkill } from "./skill.js";
 import { fallbackTitle } from "./title.js";
 import { buildCatalog, PACKAGE_NAME, PROVIDER_ID, PROVIDER_PACKAGE } from "./publish.js";
 import { createSemaphore } from "./semaphore.js";
+import { resolveThinking } from "./thinking.js";
 
 const PLUGIN_ID = "opencode-vibe-provider";
 const AGENT_HEADER = "x-vibe-agent-agent";
@@ -346,6 +347,7 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         ...(options.promptIdleTimeoutMs === undefined
           ? {}
           : { promptIdleTimeoutMs: options.promptIdleTimeoutMs }),
+        onNotice: (level, message) => notifier.notice(level, message),
         trackAgent,
         taskCharsForModel: (modelId) =>
           taskCharsForContext(contextByModel.get(modelId)),
@@ -397,14 +399,26 @@ export function createProviderPlugin(deps: ProviderPluginDeps = {}) {
         const wanted = options.thinkingByModel?.[modelId] ?? options.thinking;
         if (wanted === undefined) return undefined;
         if (wanted === null) return null;
-        if (levels.includes(wanted)) return wanted;
-        if (!thinkingWarned.has(modelId)) {
-          thinkingWarned.add(modelId);
-          notifier.warn(
-            `thinking level "${wanted}" is not advertised for model "${modelId}"; its strongest level is used`,
-          );
+        const resolved = resolveThinking(wanted, levels);
+        if (resolved.clamped) {
+          if (!thinkingWarned.has(modelId)) {
+            thinkingWarned.add(modelId);
+            notifier.warn(
+              `thinking level "${wanted}" is not advertised for model "${modelId}"; clamped to "${resolved.level}"`,
+            );
+          }
+          return resolved.level;
         }
-        return undefined;
+        if (resolved.level === null) {
+          if (!thinkingWarned.has(modelId) && resolved.reason !== "off-omitted") {
+            thinkingWarned.add(modelId);
+            notifier.warn(
+              `thinking level "${wanted}" cannot be offered for model "${modelId}"; no thinking setting is published`,
+            );
+          }
+          return null;
+        }
+        return resolved.level;
       };
 
       if (discovery.kind === "ok") sessions.warmSpare(projectDir);
