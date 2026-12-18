@@ -77,6 +77,40 @@ describe("VibeLanguageModel", () => {
     expect(notices.some((message) => /rejected by vibe-acp/.test(message))).toBe(true);
   });
 
+  it("aborts during a thinking config write without dispatching a prompt", async () => {
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      thinkingByModel: { "fake-model-a": ["low", "high"] },
+      holdSetConfigOption: true,
+    });
+    const model = new VibeLanguageModel("fake-model-a", {
+      semaphore: createSemaphore(1),
+      createAgent: stub.createAgent,
+    });
+    const controller = new AbortController();
+    const running = model.doGenerate(
+      callOptions({
+        providerOptions: { "vibe-agent": { thinking: "high" } },
+        abortSignal: controller.signal,
+      }),
+    );
+    try {
+      const deadline = Date.now() + 5_000;
+      for (;;) {
+        if (stub.calls.setConfigOption.length > 0) break;
+        if (Date.now() > deadline) throw new Error("config write did not start");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      controller.abort(new Error("stop during config write"));
+      stub.calls.releaseSetConfigOption?.();
+      await expect(running).rejects.toThrow(/stop during config write|abort/i);
+    } finally {
+      stub.calls.releaseSetConfigOption?.();
+    }
+    expect(stub.calls.prompts).toEqual([]);
+    expect(stub.calls.disposed).toBe(1);
+  });
+
   it("doStream emits stream-start, text parts and a finish part", async () => {
     const stub = makeStubCreateAgent({ chunks: ["a", "b"] });
     const model = new VibeLanguageModel("fake-model-a", {

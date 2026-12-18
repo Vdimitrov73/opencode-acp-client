@@ -64,6 +64,12 @@ const PLACEHOLDER_TEXT: Readonly<Record<string, string>> = {
   [OUTDATED_MODEL]: OUTDATED_TEXT,
 };
 
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted === true) {
+    throw signal.reason instanceof Error ? signal.reason : new Error("aborted");
+  }
+}
+
 function liveThinkingOption(
   configOptions: readonly ConfigOption[] | null | undefined,
 ): ConfigOption | undefined {
@@ -218,9 +224,7 @@ export class VibeLanguageModel implements LanguageModelV3 {
     let agent: VibeAgent | null = null;
     let untrack: (() => void) | null = null;
     try {
-      if (signal?.aborted === true) {
-        throw signal.reason instanceof Error ? signal.reason : new Error("aborted");
-      }
+      throwIfAborted(signal);
       const sessionID = headers[SESSION_HEADER];
       const generation = headers[GENERATION_HEADER];
       let routedSessions = this.deps.sessions;
@@ -344,19 +348,24 @@ export class VibeLanguageModel implements LanguageModelV3 {
             `thinking level "${String(resolution.requested)}" is not advertised for model "${this.modelId}"; using "${resolution.level}"`,
           );
         }
+        const optionId = thinkingOption?.id ?? thinkingOptionId(configOptions);
         try {
-          await agent.setConfigOption(
-            thinkingOption?.id ?? thinkingOptionId(configOptions),
-            resolution.level,
-          );
+          await agent.setConfigOption(optionId, resolution.level);
         } catch (error) {
-          if (!(error instanceof ConfigOptionRejectedError)) throw error;
+          if (
+            !(error instanceof ConfigOptionRejectedError) ||
+            error.configId !== optionId ||
+            error.value !== resolution.level
+          ) {
+            throw error;
+          }
           this.deps.onNotice?.(
             "warning",
-            `thinking level "${resolution.level}" for model "${this.modelId}" was rejected by vibe-acp; continuing at the level fixed by Vibe configuration`,
+            `thinking level "${resolution.level}" for model "${this.modelId}" was rejected by vibe-acp; continuing without applying it (Vibe may pin thinking in shared configuration)`,
           );
         }
       }
+      throwIfAborted(signal);
       // Ephemeral calls pass the same billing gate as persistent ones
       // (F7): fail closed before dispatch on an unspendable allowance.
       if (this.deps.readIdentity !== undefined && this.deps.readAccount !== undefined) {

@@ -129,17 +129,17 @@ configuration.
 
 ## Developer / Source Installation
 
-Clone the `v0.5.3` tag. GitLab is the primary repository:
+Clone the `v0.5.4` tag. GitLab is the primary repository:
 
 ```sh
-git clone --branch v0.5.3 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
+git clone --branch v0.5.4 --depth 1 https://gitlab.com/vdimitrov_73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
 GitHub is an alternative mirror:
 
 ```sh
-git clone --branch v0.5.3 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
+git clone --branch v0.5.4 --depth 1 https://github.com/vdimitrov73/vibe-acp-client.git
 cd vibe-acp-client
 ```
 
@@ -157,7 +157,7 @@ npm run setup
    facade and diagnostic CLI).
 2. Packs the freshly built root package into a temporary directory.
 3. Provider: `npm ci` and `npm run build` (installs dependencies, including the
-   published `vibe-acp-client@^0.5.3` semver dependency from the npm registry).
+   published `vibe-acp-client@^0.5.4` semver dependency from the npm registry).
 4. Installs the freshly packed local root tarball over the provider's
    `node_modules/vibe-acp-client` copy with
    `--no-save --ignore-scripts`, so the checkout always runs its own root code
@@ -276,6 +276,14 @@ options. **`hostTools` is disabled by default**; enable individual host tools
 for Vibe by listing them in `vibe-agent.json`. See
 [`docs/vibe-provider.md`](../docs/vibe-provider.md) for the full table.
 
+Thinking levels are resolved against the live session's advertised options
+(upward-first clamping with visible warnings), and a rejected write for the
+advertised thinking option/value falls back once per session/model without
+replaying the prompt. Vibe may persist model/thinking preferences in shared
+user configuration; this release does not isolate those preferences or
+eliminate cross-session write races, and requested versus effective thinking
+levels may differ after fallback.
+
 ## Model catalogue cache
 
 Discovery results are cached for 6 hours in `vibe-agent-catalog.json` under
@@ -317,9 +325,10 @@ npx vibe-provider-trace /absolute/path/vibe-turns.jsonl
 The trace contains only enums, a sequence counter, and a duration bucket -
 never prompts, paths, session ids, model/config values, environment values,
 or error messages. It is bounded at 1 MiB; a relative path or I/O failure
-disables the file after one warning without affecting turns. The status
-command reads only the file passed to it, skips torn or malformed lines, and
-prints counts by reason and outcome.
+disables the file after one warning without affecting turns; trace I/O
+failure never fails a model turn. The status command reads only the file
+passed to it, skips torn or malformed lines, and prints counts by reason and
+outcome. The `./trace` package export exposes the same summarizer.
 
 ## Security in one paragraph
 
@@ -339,7 +348,7 @@ npx vibe-acp-client --check   # or: vibe-acp-client --check (global CLI)
 ```
 
 You can also install the diagnostic CLI globally with
-`npm install -g vibe-acp-client` (append `@0.5.3` to pin this release). From a
+`npm install -g vibe-acp-client` (append `@0.5.4` to pin this release). From a
 source checkout root, run the non-billable diagnostic:
 
 ```sh

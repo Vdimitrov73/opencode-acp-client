@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.5.4] - 2026-12-18
 
 ### Added
 
@@ -12,23 +12,33 @@ All notable changes to this project are documented here. The format follows
   fixed-vocabulary reason and outcome per settled logical turn, a bounded
   in-memory ring exposed through `rpc.opencode-vibe-provider.turns` and the
   optional `turn` event, an opt-in `VIBE_ACP_DEBUG=<absolute-path>` JSONL
-  trace (fixed fields only, 1 MiB cap, fail-open), and the standalone
-  `vibe-provider-trace` status command. Parked turns and steer follow-ups
-  share one record; torn/malformed lines are skipped by the summarizer.
+  trace (fixed fields only, 1 MiB cap, fail-open) that never fails a model
+  turn on I/O failure, the `./trace` export, and the standalone
+  `vibe-provider-trace <trace-file>` status command. Records contain no
+  prompts, paths, session ids, model/config values, environment values, or
+  error text. Parked turns and steer follow-ups share one record;
+  torn/malformed lines are skipped by the summarizer.
 
 ### Fixed
 
 - Thinking selection now resolves against the live session's advertised levels
   and clamps an unsupported level upward first, then downward, with a visible
-  warning. An unset variant pins the effective default when known, explicit
-  `off` maps to no thinking option when unadvertised, and a config/admin-pinned
-  rejection is recorded once per session/model so the prompt proceeds at the
-  pinned level without replay. Model switches, new sessions, `session/load`,
-  fork, and revert reset the cached thinking and pin state. Published
-  `thinking`/`thinkingByModel` defaults use the same clamp policy.
+  warning. An unset variant pins the live default when known, explicit `off`
+  maps to no thinking option when unadvertised, and a rejection of the
+  advertised thinking option/value is recorded once per session/model so the
+  prompt proceeds once without replay while unrelated config rejections still
+  fail. Model switches, new sessions, `session/load`, fork, and revert reset
+  the cached thinking and pin state; published `thinking`/`thinkingByModel`
+  defaults use the same clamp policy; the ephemeral `language-model.ts` path
+  applies the same clamping and single fallback behavior.
 - An agent rejection of `session/set_config_option` now surfaces as
   `ConfigOptionRejectedError` (`configId` and requested value only, no raw
-  agent text), distinct from local validation and transport failures.
+  agent text), distinct from local validation, auth, protocol, and transport
+  failures.
+- Vibe may persist model/thinking preferences in shared user configuration.
+  This release does not isolate those preferences or eliminate cross-session
+  write races; after fallback the requested and effective thinking levels may
+  differ, and no effective level is assumed without agent-state confirmation.
 
 ## [0.5.3] - 2026-12-18
 

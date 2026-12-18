@@ -19,6 +19,7 @@ import type { ProcessHandle } from "../../src/core/process.js";
 import {
   AuthRequiredError,
   CapabilityError,
+  ConnectionClosedError,
   PromptIdleTimeoutError,
 } from "../../src/core/index.js";
 import type { ViewState } from "../../src/core/index.js";
@@ -799,6 +800,53 @@ describe("SessionManager setModel", () => {
     expect(typed.value).toBe("high");
     expect(typed.message).not.toContain("pinned configuration");
     expect(harness.agent.requests).not.toContain("session/prompt");
+  });
+
+  it("keeps auth, protocol and transport failures distinct from ConfigOptionRejectedError", async () => {
+    const configOptions: acp.SessionConfigOption[] = [
+      ...modelOptions("fake-model-a"),
+      {
+        id: "thinking",
+        name: "Thinking",
+        type: "select",
+        category: "thought_level",
+        currentValue: "high",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ];
+    const protocolHarness = await startHarness({
+      configOptions,
+      setConfigOptionError: new acp.RequestError(-32603, "internal failure"),
+    });
+    await protocolHarness.manager.newSession(protocolHarness.project);
+    const protocolError = await protocolHarness.manager
+      .setConfigOption("thinking", "high")
+      .catch((error: unknown) => error);
+    expect(protocolError).not.toBeInstanceOf(ConfigOptionRejectedError);
+    expect(protocolError).toMatchObject({ code: "protocol" });
+
+    const authHarness = await startHarness({
+      configOptions,
+      setConfigOptionError: new acp.RequestError(-32000, "Missing API key"),
+    });
+    await authHarness.manager.newSession(authHarness.project);
+    const authError = await authHarness.manager
+      .setConfigOption("thinking", "high")
+      .catch((error: unknown) => error);
+    expect(authError).not.toBeInstanceOf(ConfigOptionRejectedError);
+    expect(authError).toBeInstanceOf(AuthError);
+
+    const transportHarness = await startHarness({ configOptions });
+    await transportHarness.manager.newSession(transportHarness.project);
+    await transportHarness.client.close();
+    const transportError = await transportHarness.manager
+      .setConfigOption("thinking", "high")
+      .catch((error: unknown) => error);
+    expect(transportError).not.toBeInstanceOf(ConfigOptionRejectedError);
+    expect(transportError).toBeInstanceOf(ConnectionClosedError);
   });
 
   it("keeps local choice validation distinct from an agent rejection", async () => {

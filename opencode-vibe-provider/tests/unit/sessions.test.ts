@@ -465,6 +465,19 @@ describe("SessionRegistry", () => {
     expect(stub.calls.prompts).toHaveLength(2);
   });
 
+  it("propagates a config rejection that is not the thinking write", async () => {
+    const stub = makeStubCreateAgent({
+      chunks: ["ok"],
+      pinnedAgent: "gem-orchestrator",
+      failSetConfigOption: true,
+    });
+    const registry = makeRegistry(stub);
+    await expect(
+      registry.run(runInput("ses-1", ["one"], { thinking: "high" })),
+    ).rejects.toThrow(/agent rejected config option 'agent' value 'default'/);
+    expect(stub.calls.prompts).toEqual([]);
+  });
+
   it("falls back once when the agent rejects a config-pinned thinking write", async () => {
     const stub = makeStubCreateAgent({
       chunks: ["ok"],

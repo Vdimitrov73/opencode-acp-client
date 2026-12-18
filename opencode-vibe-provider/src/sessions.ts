@@ -2110,8 +2110,10 @@ export class SessionRegistry {
     // config, so an unwritten value could be another session's pick);
     // later turns repeat the write only when the value changed. Thinking is
     // resolved against the LIVE session's advertised option, never the
-    // possibly stale catalogue cache. A config-pinned rejection is recorded
-    // once per session/model and the turn proceeds at the configured level.
+    // possibly stale catalogue cache. A rejection of this exact advertised
+    // thinking option/value is recorded once per session/model and the turn
+    // proceeds once without replaying the prompt; the effective level may
+    // still differ from the requested one.
     if (live.modelId !== input.modelId) {
       await live.agent.setModel(input.modelId);
       live.modelId = input.modelId;
@@ -2157,12 +2159,18 @@ export class SessionRegistry {
           await live.agent.setConfigOption(optionId, resolution.level);
           live.thinking = resolution.level;
         } catch (error) {
-          if (!(error instanceof ConfigOptionRejectedError)) throw error;
+          if (
+            !(error instanceof ConfigOptionRejectedError) ||
+            error.configId !== optionId ||
+            error.value !== resolution.level
+          ) {
+            throw error;
+          }
           live.thinkingPinned = true;
           live.thinking = null;
           this.deps.onNotice?.(
             "warning",
-            `thinking level "${resolution.level}" for model "${input.modelId}" was rejected by vibe-acp; continuing at the level fixed by Vibe configuration`,
+            `thinking level "${resolution.level}" for model "${input.modelId}" was rejected by vibe-acp; continuing without applying it (Vibe may pin thinking in shared configuration)`,
           );
         }
       }

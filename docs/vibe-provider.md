@@ -55,7 +55,7 @@ provider package next to any existing plugins, and restart OpenCode:
 ```
 
 The optional diagnostic CLI can be run with
-`npx vibe-acp-client@0.5.3 --check` without a global install.
+`npx vibe-acp-client@0.5.4 --check` without a global install.
 
 ### Source checkout
 
@@ -65,7 +65,7 @@ cd opencode-vibe-provider
 npm test         # headless verification
 ```
 
-The provider depends on the published `vibe-acp-client@^0.5.3` package.
+The provider depends on the published `vibe-acp-client@^0.5.4` package.
 `scripts/setup-source.mjs` packs the freshly built local root tarball and
 installs it over the provider's `node_modules/vibe-acp-client` copy with
 `--no-save --ignore-scripts`, so a source checkout always runs its own root
@@ -191,6 +191,13 @@ either streams the install/upgrade command as the reply and spawns nothing.
 
 ## Limitations (vs. the reference provider)
 
+- **Thinking preferences live in shared Vibe configuration.** Vibe may
+  persist model/thinking preferences to shared user configuration. The
+  provider clamps requested levels against live advertised options and warns
+  on fallback, but this release does not isolate those preferences or
+  eliminate cross-session write races between parallel Vibe sessions. After a
+  fallback the requested and effective thinking levels may differ; the
+  effective level is not claimed unless confirmed by agent state.
 - **Sessions are persistent per OpenCode session, with a seed ceiling:**
   steady-state turns deliver only new user messages, but a first turn (or a
   re-seed after retirement/resume failure) flattens the whole conversation
@@ -304,9 +311,10 @@ either streams the install/upgrade command as the reply and spawns nothing.
   `VIBE_ACP_DEBUG` to an absolute path appends JSONL records containing only
   the enums, a small sequence number, and a duration bucket - never prompt
   text, paths, session ids, model/config values, environment values, or
-  error text. File writes fail open after one warning and stop at a 1 MiB
-  cap. `npx vibe-provider-trace <trace-file>` prints counts by reason and
-  outcome and skips torn or malformed lines.
+  error text. File writes fail open after one warning, stop at a 1 MiB cap,
+  and never fail a model turn. `npx vibe-provider-trace <trace-file>` (or
+  the package `./trace` export) prints counts by reason and outcome and skips
+  torn or malformed lines.
 - **TUI toast entrypoint (Wave 4).** `exports["./tui"]` loads
   `dist/tui.js`, a pure Node ESM entrypoint that shows at most one startup
   toast titled `Vibe Agent`: an `error`/`warning` with the install or upgrade
@@ -337,10 +345,14 @@ either streams the install/upgrade command as the reply and spawns nothing.
   a cloned project cannot relax them. `thinking`/`thinkingByModel` set the
   published default variant; an unadvertised level is clamped to the nearest
   advertised level (upward first, then downward) with a visible warning.
-  Runtime turns resolve thinking against the live session's advertised
-  levels, pin the effective default when known, and fall back once per
-  session/model if Vibe rejects a write because config or admin TOML fixes
-  that level; `allowPayg` gates PAYG draw (Phase 2,
+  Runtime turns (persistent and ephemeral) resolve thinking against the live
+  session's advertised levels, pin the live default when known, and fall back
+  once per session/model when Vibe rejects a write for the advertised
+  thinking option/value (for example because config or admin TOML pins that
+  level), proceeding once without replaying the prompt; unrelated config
+  rejections still fail. Requested and effective thinking levels may differ
+  after fallback, and the effective level is not assumed unless agent state
+  confirms it. `allowPayg` gates PAYG draw (Phase 2,
   default false - see Trust boundary); `hostTools` as a name list enables
   the Phase 3 bridge for exactly those tools (absent/null = off);
   `containment` is decoded and reserved, no effect yet.
