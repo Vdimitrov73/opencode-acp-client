@@ -260,63 +260,61 @@ describe("bridge.mjs child-side limits", () => {
     }
   });
 
-  it("terminates on an oversized complete stdio frame and closes the plugin pipe", async () => {
-    const { proc, server, peer } = await connectedBridge();
-    try {
-      const oversized = `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"${"x".repeat(MAX_FRAME_BYTES)}"}}\n`;
-      proc.child.stdin.write(oversized);
-      await expect(proc.exit).resolves.toMatchObject({ code: 1 });
-      expect(proc.stderr()).toContain(`stdio frame exceeded ${MAX_FRAME_BYTES} bytes`);
-      await vi.waitFor(() => expect(server.isClosed(peer)).toBe(true));
-    } finally {
-      await proc.stop();
-      await server.close();
+  it("terminates on an oversized complete frame on either pipe and closes the plugin pipe", async () => {
+    const cases = [
+      {
+        name: "stdio",
+        frame: `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"${"x".repeat(MAX_FRAME_BYTES)}"}}\n`,
+        expected: `stdio frame exceeded ${MAX_FRAME_BYTES} bytes`,
+        send: (proc: BridgeProcess, peer: Socket, frame: string) => proc.child.stdin.write(frame),
+      },
+      {
+        name: "plugin",
+        frame: `{"kind":"tools","tools":[{"name":"p","description":"${"x".repeat(MAX_FRAME_BYTES)}"}]}\n`,
+        expected: `plugin pipe frame exceeded ${MAX_FRAME_BYTES} bytes`,
+        send: (_proc: BridgeProcess, peer: Socket, frame: string) => peer.write(frame),
+      },
+    ] as const;
+    for (const testCase of cases) {
+      const { proc, server, peer } = await connectedBridge();
+      try {
+        testCase.send(proc, peer, testCase.frame);
+        await expect(proc.exit, testCase.name).resolves.toMatchObject({ code: 1 });
+        expect(proc.stderr(), testCase.name).toContain(testCase.expected);
+        await vi.waitFor(() => expect(server.isClosed(peer)).toBe(true));
+      } finally {
+        await proc.stop();
+        await server.close();
+      }
     }
   });
 
-  it("terminates on an oversized unterminated stdio buffer", async () => {
-    const { proc, server, peer } = await connectedBridge();
-    try {
-      const unterminated = `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"${"x".repeat(MAX_BUFFERED_BYTES)}`;
-      proc.child.stdin.write(unterminated);
-      await expect(proc.exit).resolves.toMatchObject({ code: 1 });
-      expect(proc.stderr()).toContain(
-        `stdio input exceeded ${MAX_BUFFERED_BYTES} bytes without a newline`,
-      );
-      await vi.waitFor(() => expect(server.isClosed(peer)).toBe(true));
-    } finally {
-      await proc.stop();
-      await server.close();
-    }
-  });
-
-  it("terminates on an oversized complete plugin-pipe frame", async () => {
-    const { proc, server, peer } = await connectedBridge();
-    try {
-      const oversized = `{"kind":"tools","tools":[{"name":"p","description":"${"x".repeat(MAX_FRAME_BYTES)}"}]}\n`;
-      peer.write(oversized);
-      await expect(proc.exit).resolves.toMatchObject({ code: 1 });
-      expect(proc.stderr()).toContain(`plugin pipe frame exceeded ${MAX_FRAME_BYTES} bytes`);
-      await vi.waitFor(() => expect(server.isClosed(peer)).toBe(true));
-    } finally {
-      await proc.stop();
-      await server.close();
-    }
-  });
-
-  it("terminates on an oversized unterminated plugin-pipe buffer", async () => {
-    const { proc, server, peer } = await connectedBridge();
-    try {
-      const unterminated = `{"kind":"tools","tools":[{"name":"p","description":"${"x".repeat(MAX_BUFFERED_BYTES)}`;
-      peer.write(unterminated);
-      await expect(proc.exit).resolves.toMatchObject({ code: 1 });
-      expect(proc.stderr()).toContain(
-        `plugin pipe input exceeded ${MAX_BUFFERED_BYTES} bytes without a newline`,
-      );
-      await vi.waitFor(() => expect(server.isClosed(peer)).toBe(true));
-    } finally {
-      await proc.stop();
-      await server.close();
+  it("terminates on an oversized unterminated buffer on either pipe", async () => {
+    const cases = [
+      {
+        name: "stdio",
+        frame: `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"${"x".repeat(MAX_BUFFERED_BYTES)}`,
+        expected: `stdio input exceeded ${MAX_BUFFERED_BYTES} bytes without a newline`,
+        send: (proc: BridgeProcess, peer: Socket, frame: string) => proc.child.stdin.write(frame),
+      },
+      {
+        name: "plugin",
+        frame: `{"kind":"tools","tools":[{"name":"p","description":"${"x".repeat(MAX_BUFFERED_BYTES)}`,
+        expected: `plugin pipe input exceeded ${MAX_BUFFERED_BYTES} bytes without a newline`,
+        send: (_proc: BridgeProcess, peer: Socket, frame: string) => peer.write(frame),
+      },
+    ] as const;
+    for (const testCase of cases) {
+      const { proc, server, peer } = await connectedBridge();
+      try {
+        testCase.send(proc, peer, testCase.frame);
+        await expect(proc.exit, testCase.name).resolves.toMatchObject({ code: 1 });
+        expect(proc.stderr(), testCase.name).toContain(testCase.expected);
+        await vi.waitFor(() => expect(server.isClosed(peer)).toBe(true));
+      } finally {
+        await proc.stop();
+        await server.close();
+      }
     }
   });
 });

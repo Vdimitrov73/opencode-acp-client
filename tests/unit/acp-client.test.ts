@@ -443,15 +443,22 @@ describe("AcpClient elicitation handshake recovery (N7)", () => {
   it("surfaces the typed replacement signal when the refusal ends the connection (no retry on the corpse)", async () => {
     let attempts = 0;
     let agentRef: InProcessAgent | undefined;
-    const agent = createInProcessAgent(() => {
+    const error = new acp.RequestError(-32602, "elicitation.form is not supported");
+    const agent = createInProcessAgent((_params, ctx) => {
       attempts += 1;
-      // End the agent->client pipe after the refusal frame has flushed
-      // (10 ms): FIFO order delivers the refusal first, EOF second -
-      // the subprocess ordering - inside the client's grace window.
-      setTimeout(() => {
-        (agentRef?.handle.stdout as unknown as { end(): void }).end();
-      }, 10);
-      throw new acp.RequestError(-32602, "elicitation.form is not supported");
+      // Write the refusal frame and end the agent->client pipe in one
+      // ordered stream operation: FIFO delivers the refusal then EOF with
+      // no wall-clock race against the client's grace window.
+      const output = agentRef?.handle.stdout as unknown as PassThrough;
+      output.write(
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          id: ctx.requestId,
+          error: error.toErrorResponse(),
+        })}\n`,
+      );
+      output.end();
+      return new Promise<acp.InitializeResponse>(() => undefined);
     });
     agentRef = agent;
     const client = elicitationClient(agent);

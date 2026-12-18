@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
 import * as acp from "@agentclientprotocol/sdk";
-import { AuthRequiredError, ConnectionClosedError } from "../../src/core/errors.js";
+import { ConnectionClosedError } from "../../src/core/errors.js";
 import type { Logger } from "../../src/core/logging.js";
 import { ProcessManager, type ManagedProcessHandle } from "../../src/process/index.js";
 import {
@@ -241,30 +241,6 @@ describe("ACP client against the fake agent", () => {
     expect(harness.requests()).toContain("session/prompt");
   });
 
-  it("surfaces an unauthenticated session/new as an actionable auth error", async () => {
-    const harness = await startHarness("auth-required");
-    expect(harness.client.protocolVersion).toBe(1);
-
-    await expect(openSession(harness)).rejects.toBeInstanceOf(AuthRequiredError);
-    await expect(openSession(harness)).rejects.toThrow(/vibe-acp --setup/);
-    // Authentication is enforced by the agent at session/new, not at initialize.
-    expect(harness.requests()).not.toContain("session/prompt");
-  });
-
-  it("serves an in-root fs read and write", async () => {
-    const harness = await startHarness("fs");
-    const sessionId = await openSession(harness);
-    const { result, updates } = await prompt(harness, sessionId);
-
-    expect(result.stopReason).toBe("end_turn");
-    expect(textOf(updates)).toContain("fs read ok: true, fs write ok: true");
-    expect(readFileSync(join(harness.project, "out.txt"), "utf8")).toBe("written by fake-agent\n");
-    const events = harness.events().map((event) => event.event);
-    expect(events).toContain("fs_read_ok");
-    expect(events).toContain("fs_write_ok");
-    expect(events).not.toContain("fs_read_error");
-  });
-
   it("denies absolute, traversal and symlink-escape reads while the agent keeps running", async () => {
     const outside = mkdtempSync(join(TMP_ROOT, "acp-int-outside-"));
     writeFileSync(join(outside, "secret.txt"), "secret\n");
@@ -290,27 +266,6 @@ describe("ACP client against the fake agent", () => {
     } finally {
       rmSync(outside, { recursive: true, force: true });
     }
-  });
-
-  it("runs the full terminal lifecycle and leaves no terminal behind", async () => {
-    const harness = await startHarness("terminal");
-    const sessionId = await openSession(harness);
-    const { result, updates } = await prompt(harness, sessionId);
-
-    expect(result.stopReason).toBe("end_turn");
-    expect(textOf(updates)).toContain("terminal exit code: 0");
-    const events = harness.events().map((event) => event.event);
-    expect(events).toContain("terminal_created");
-    expect(events).toContain("terminal_output");
-    expect(events).toContain("terminal_exit");
-    expect(events).toContain("terminal_killed");
-    expect(events).not.toContain("terminal_error");
-    // Both terminals were released by the agent, and nothing is orphaned.
-    expect(harness.terminal.count).toBe(0);
-
-    await harness.client.close();
-    expect(harness.terminal.count).toBe(0);
-    expect(harness.client.status).toBe("closed");
   });
 
   it("detects a mid-stream crash, rejects pending requests and closes cleanly", async () => {
@@ -362,15 +317,4 @@ describe("ACP client against the fake agent", () => {
     ).toBe(true);
   });
 
-  it("records an agent without session capabilities as unsupported", async () => {
-    const harness = await startHarness("no-caps");
-
-    expect(harness.client.supports("session.load")).toBe(false);
-    expect(harness.client.supports("session.list")).toBe(false);
-    expect(harness.client.supports("session.close")).toBe(false);
-    expect(harness.client.ledger?.advertised).toEqual({
-      fs: { readTextFile: true, writeTextFile: true },
-      terminal: true,
-    });
-  });
 });

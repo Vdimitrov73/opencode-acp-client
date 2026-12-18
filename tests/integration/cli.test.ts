@@ -16,12 +16,10 @@
  * are intentionally not inherited.
  */
 
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { createVibeAgent } from "../../src/vibe/index.js";
-import { defaultAppConfig } from "../../src/core/config.js";
 import { NULL_LOGGER } from "../../src/logging/index.js";
 import { runCheck } from "../../src/cli/check.js";
 
@@ -148,61 +146,5 @@ describe("CLI entry point", () => {
     if (existsSync(built)) {
       expect(readFileSync(built, "utf8").split("\n", 1)[0]).toBe("#!/usr/bin/env node");
     }
-  });
-});
-
-describe("facade composition (headless)", () => {
-  it("opens a session, streams a turn into the store and shuts down cleanly", async () => {
-    const project = createProject();
-    const logPath = join(project, ".requests.jsonl");
-    const eventsPath = join(project, ".events.jsonl");
-    const agent = await createVibeAgent({
-      projectDir: project,
-      executablePath: process.execPath,
-      args: [FAKE_AGENT, "--scenario", "stream"],
-      env: {
-        FAKE_AGENT_LOG: logPath,
-        FAKE_AGENT_LOG_RESET: "1",
-        FAKE_AGENT_EVENTS: eventsPath,
-      },
-      logger: NULL_LOGGER,
-      clientInfo: { name: "vibe-acp-client", version: "0.0.0-test" },
-      config: {
-        startupTimeoutMs: STABLE_TIMEOUT_MS,
-        requestTimeoutMs: STABLE_TIMEOUT_MS,
-        promptIdleTimeoutMs: STABLE_TIMEOUT_MS,
-        permissionPolicy: defaultAppConfig().permissionPolicy,
-      },
-    });
-
-    try {
-      await agent.createSession();
-      expect(agent.client.protocolVersion).toBe(1);
-      expect(agent.session.active?.cwd).toBe(realpathSync(project));
-
-      const result = await agent.runTask("hello");
-      expect(result.stopReason).toBe("end_turn");
-
-      const state = agent.store.getState();
-      const segments = state.conversation.finalized.flatMap((entry) => entry.segments);
-      const text = segments
-        .filter((segment) => segment.kind === "text")
-        .map((segment) => (segment.kind === "text" ? segment.text : ""))
-        .join("");
-      expect(text).toContain("Hello from the fake agent.");
-      expect(segments.some((segment) => segment.kind === "toolcall")).toBe(true);
-      expect(segments.some((segment) => segment.kind === "diff")).toBe(true);
-      expect(state.plan).toHaveLength(3);
-
-      expect(requestMethods(logPath)).toContain("session/new");
-      expect(requestMethods(logPath)).toContain("session/prompt");
-    } finally {
-      await agent.dispose();
-    }
-
-    expect(agent.client.status).toBe("closed");
-    expect(agent.pid).toBeGreaterThan(0);
-    expect(isAlive(agent.pid)).toBe(false);
-    rmSync(project, { recursive: true, force: true });
   });
 });

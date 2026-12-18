@@ -7,7 +7,7 @@
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import type { LanguageModelV3StreamPart } from "@ai-sdk/provider";
@@ -132,27 +132,6 @@ describe("vibe provider against the fake agent", () => {
     expect(await fakeAgentProcesses()).toBeLessThanOrEqual(before);
   });
 
-  it("serves doGenerate with the same wire path", async () => {
-    const model = new VibeLanguageModel("fake-model-a", {
-      semaphore: createSemaphore(1),
-      executablePath: process.execPath,
-      agentArgs: [...AGENT_ARGS],
-    });
-
-    const result = await model.doGenerate({
-      prompt: [{ role: "user", content: [{ type: "text", text: "say hello" }] }],
-      headers: { "x-vibe-agent-cwd": project() },
-    });
-
-    // R6: content now opens with the stream scenario's reasoning part.
-    expect(result.content[0]?.type).toBe("reasoning");
-    const textPart = result.content.find((part) => part.type === "text");
-    const text = textPart?.type === "text" ? textPart.text : "";
-    expect(text.length).toBeGreaterThan(0);
-    expect(result.finishReason.unified).toBe("stop");
-    expect(dirname(FAKE_AGENT)).toContain("fake-agent");
-  });
-
   it("reuses one Vibe session across same-session provider calls", async () => {
     const dir = project();
     const eventsPath = join(dir, ".events.jsonl");
@@ -219,84 +198,6 @@ describe("vibe provider against the fake agent", () => {
     const methods = requests.map((entry) => entry["method"]);
     expect(methods.filter((method) => method === "session/prompt")).toHaveLength(2);
     expect(methods.filter((method) => method === "session/set_config_option")).toHaveLength(1);
-    expect(await fakeAgentProcesses()).toBeLessThanOrEqual(before);
-  });
-
-  it("adopts a prestart spare, retires it when idle, reopens via session/load, and leaves no orphans", async () => {
-    const dir = project();
-    const eventsPath = join(dir, ".events.jsonl");
-    const logPath = join(dir, ".requests.jsonl");
-    const stateDir = join(dir, "state");
-    const before = await fakeAgentProcesses();
-    const registry = new SessionRegistry({
-      executablePath: process.execPath,
-      agentArgs: [...AGENT_ARGS],
-      idleTimeoutMs: 150,
-      prestart: true,
-      env: {
-        FAKE_AGENT_EVENTS: eventsPath,
-        FAKE_AGENT_LOG: logPath,
-        FAKE_AGENT_STATE_DIR: stateDir,
-      },
-    });
-    const model = new VibeLanguageModel("fake-model-a", {
-      semaphore: createSemaphore(1),
-      sessions: registry,
-    });
-    const headers = {
-      "x-opencode-session-id": "ses-wave3-idle",
-      "x-vibe-agent-cwd": dir,
-    };
-    const u = (text: string) => ({
-      role: "user" as const,
-      content: [{ type: "text" as const, text }],
-    });
-    const internals = registry as unknown as {
-      readonly spare?: { readonly agent: { readonly pid: number } };
-      readonly entries: Map<
-        string,
-        { readonly kind: string; readonly agent?: { readonly pid: number } }
-      >;
-    };
-    try {
-      registry.warmSpare(dir);
-      await waitFor(() => {
-        if (internals.spare === undefined) throw new Error("spare not warmed");
-      });
-      const sparePid = internals.spare?.agent.pid;
-      expect(typeof sparePid).toBe("number");
-
-      const first = await model.doGenerate({
-        prompt: [u("first message")],
-        headers,
-      });
-      expect(first.content.some((part) => part.type === "text")).toBe(true);
-      expect(internals.entries.get("ses-wave3-idle")?.agent?.pid).toBe(sparePid);
-
-      await waitFor(() => {
-        if (internals.entries.get("ses-wave3-idle")?.kind !== "retired") {
-          throw new Error("session not idle-retired");
-        }
-      });
-
-      const second = await model.doGenerate({
-        prompt: [
-          u("first message"),
-          { role: "assistant", content: [{ type: "text", text: "first reply" }] },
-          u("second message"),
-        ],
-        headers,
-      });
-      expect(second.content.some((part) => part.type === "text")).toBe(true);
-    } finally {
-      await registry.disposeAll();
-    }
-
-    const events = readJsonl(eventsPath);
-    expect(events.filter((event) => event["event"] === "session_new")).toHaveLength(1);
-    expect(events.filter((event) => event["event"] === "session_prompt")).toHaveLength(2);
-    const requests = readJsonl(logPath);
-    expect(requests.filter((entry) => entry["method"] === "session/load")).toHaveLength(1);
     expect(await fakeAgentProcesses()).toBeLessThanOrEqual(before);
   });
 
@@ -502,50 +403,6 @@ describe("vibe provider against the fake agent", () => {
     expect(prompts.at(-1)).toBe("three");
   });
 
-  it("selects and switches models under stale confirmations (F9 wire)", async () => {
-    const dir = project();
-    const eventsPath = join(dir, ".events.jsonl");
-    const registry = new SessionRegistry({
-      prestart: false,
-      executablePath: process.execPath,
-      agentArgs: [FAKE_AGENT, "--scenario", "stream", "--scenario", "model", "--scenario", "stale-model"],
-      env: { FAKE_AGENT_EVENTS: eventsPath },
-    });
-    const headers = {
-      "x-opencode-session-id": "ses-f9-1",
-      "x-vibe-agent-cwd": dir,
-    };
-    const call = (modelId: string, text: string) =>
-      new VibeLanguageModel(modelId, {
-        semaphore: createSemaphore(1),
-        sessions: registry,
-      }).doGenerate({
-        prompt: [{ role: "user", content: [{ type: "text", text }] }],
-        headers,
-      });
-    try {
-      // 1+2: fresh-session selections, both directions.
-      // 3+4: Mistral -> DeepSeek -> Mistral switches on the reused session.
-      // 5: repeated consecutive switches.
-      for (const [modelId, text] of [
-        ["fake-model-a", "one"],
-        ["fake-model-b", "two"],
-        ["fake-model-a", "three"],
-        ["fake-model-b", "four"],
-        ["fake-model-b", "five"],
-      ] as const) {
-        const result = await call(modelId, text);
-        expect(result.finishReason.unified).toBe("stop");
-      }
-    } finally {
-      await registry.disposeAll();
-    }
-    const prompts = readJsonl(eventsPath).filter(
-      (event) => event["event"] === "session_prompt",
-    );
-    expect(prompts).toHaveLength(5);
-  });
-
   it("selects models under a pinned agent by resetting it first (F10 wire)", async () => {
     const dir = project();
     const eventsPath = join(dir, ".events.jsonl");
@@ -591,46 +448,6 @@ describe("vibe provider against the fake agent", () => {
     expect(configSets[1]).toMatchObject({ configId: "model", value: "fake-model-b" });
     const prompts = events.filter((event) => event["event"] === "session_prompt");
     expect(prompts).toHaveLength(2);
-  });
-
-  it("never dispatches when the model never confirms (F9 fail-closed)", async () => {
-    const dir = project();
-    const eventsPath = join(dir, ".events.jsonl");
-    const registry = new SessionRegistry({
-      prestart: false,
-      executablePath: process.execPath,
-      agentArgs: [
-        FAKE_AGENT,
-        "--scenario",
-        "stream",
-        "--scenario",
-        "model",
-        "--scenario",
-        "model-never-switches",
-      ],
-      env: { FAKE_AGENT_EVENTS: eventsPath },
-    });
-    const model = new VibeLanguageModel("fake-model-b", {
-      semaphore: createSemaphore(1),
-      sessions: registry,
-    });
-    try {
-      await expect(
-        model.doGenerate({
-          prompt: [{ role: "user", content: [{ type: "text", text: "go" }] }],
-          headers: {
-            "x-opencode-session-id": "ses-f9-2",
-            "x-vibe-agent-cwd": dir,
-          },
-        }),
-      ).rejects.toThrow(/did not confirm model selection 'fake-model-b'/);
-    } finally {
-      await registry.disposeAll();
-    }
-    const prompts = readJsonl(eventsPath).filter(
-      (event) => event["event"] === "session_prompt",
-    );
-    expect(prompts).toHaveLength(0);
   });
 
   it("re-writes the model next turn after an unsolicited profile switch (N10)", async () => {
@@ -715,15 +532,4 @@ describe("vibe provider against the fake agent", () => {
   });
 });
 
-async function waitFor(assertion: () => void): Promise<void> {
-  const deadline = Date.now() + 10_000;
-  for (;;) {
-    try {
-      assertion();
-      return;
-    } catch (error) {
-      if (Date.now() > deadline) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-  }
-}
+

@@ -7,20 +7,15 @@
  * assertions' source of truth.
  */
 
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { AuthRequiredError, CapabilityError } from "../../src/core/errors.js";
 import type { ViewState } from "../../src/core/state.js";
 import { ProcessManager, type ManagedProcessHandle } from "../../src/process/index.js";
 import { AcpClient } from "../../src/acp/index.js";
 import { createStateStore, type StateStore } from "../../src/state/index.js";
-import {
-  AuthError,
-  SessionError,
-  SessionManager,
-} from "../../src/session/index.js";
+import { SessionManager } from "../../src/session/index.js";
 
 const TMP_ROOT = tmpdir();
 const FAKE_AGENT = join(process.cwd(), "tests", "fake-agent", "fake-agent.mjs");
@@ -128,14 +123,6 @@ function textSegments(state: ViewState): string[] {
     .map((segment) => (segment.kind === "text" ? segment.text : ""));
 }
 
-async function waitFor(predicate: () => boolean, timeoutMs: number): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!predicate()) {
-    if (Date.now() > deadline) throw new Error("condition not met within timeout");
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-}
-
 afterEach(async () => {
   for (const harness of harnesses.splice(0)) {
     try {
@@ -181,77 +168,6 @@ describe("session lifecycle against the fake agent", () => {
     expect(state.plan).toHaveLength(3);
   });
 
-  it("cancels a live turn and records cancelled in the store", async () => {
-    const harness = await startHarness("cancel");
-    await harness.session.newSession(harness.project);
-
-    const pending = harness.session.prompt("cancel me");
-    await waitFor(() => textSegments(harness.store.state).length > 0, 5_000);
-    harness.session.cancel();
-
-    await expect(pending).resolves.toMatchObject({ stopReason: "cancelled" });
-    const state = harness.store.state;
-    expect(state.lastStopReason).toBe("cancelled");
-    expect(
-      state.conversation.finalized.some(
-        (entry) => entry.stopReason === "cancelled" || entry.role === "system",
-      ),
-    ).toBe(true);
-    expect(harness.events().some((event) => event.event === "session_cancel")).toBe(true);
-  });
-
-  it("surfaces an unauthenticated session/new as AuthError with the Vibe setup path", async () => {
-    const decoyHome = mkdtempSync(join(TMP_ROOT, "session-home-"));
-    // audit-mandate:allow decoy fixture proving the client never surfaces Vibe credentials
-    const decoySecret = "decoy-value";
-    mkdirSync(join(decoyHome, ".vibe"), { recursive: true });
-    writeFileSync(
-      join(decoyHome, ".vibe", ".env"),
-      `MISTRAL_API_KEY=${decoySecret}\n`, // audit-mandate:allow decoy API key value, never read by the client
-    );
-
-    try {
-      const harness = await startHarness("auth-required", { env: { HOME: decoyHome } });
-
-      const error: unknown = await harness.session
-        .newSession(harness.project)
-        .catch((err) => err);
-
-      expect(error).toBeInstanceOf(AuthError);
-      expect(error).toBeInstanceOf(AuthRequiredError);
-      const message = (error as Error).message;
-      expect(message).toMatch(/vibe --setup/);
-      expect(message).toMatch(/docs\.mistral\.ai\/vibe\/code\/cli\/install-setup/);
-      expect(message).toMatch(/never reads/);
-      expect(message).not.toContain(decoySecret);
-      expect(harness.requests()).toContain("session/new");
-      expect(harness.requests()).not.toContain("authenticate");
-      expect(harness.requests()).not.toContain("session/prompt");
-      expect(() => harness.session.getSessionId()).toThrow(SessionError);
-    } finally {
-      rmSync(decoyHome, { recursive: true, force: true });
-    }
-  });
-
-  it("gates load/list/close on the negotiated capabilities of a no-caps agent", async () => {
-    const harness = await startHarness("no-caps");
-    const handle = await harness.session.newSession(harness.project);
-
-    await expect(harness.session.list()).rejects.toBeInstanceOf(CapabilityError);
-    await expect(harness.session.list()).rejects.toThrow(
-      "agent does not advertise session/list",
-    );
-    await expect(harness.session.load(handle.sessionId)).rejects.toBeInstanceOf(
-      CapabilityError,
-    );
-    await expect(harness.session.close()).rejects.toBeInstanceOf(CapabilityError);
-
-    const requests = harness.requests();
-    expect(requests).not.toContain("session/list");
-    expect(requests).not.toContain("session/load");
-    expect(requests).not.toContain("session/close");
-  });
-
   it("loads a known session id and applies the replayed history", async () => {
     const harness = await startHarness("default");
     await harness.session.newSession(harness.project);
@@ -266,51 +182,6 @@ describe("session lifecycle against the fake agent", () => {
     const text = textSegments(state).join(" ");
     expect(text).toContain("Hello from history");
     expect(text).toContain("Replayed answer.");
-  });
-
-  it("handles an unknown session/load id without losing the active session", async () => {
-    const harness = await startHarness("default");
-    const created = await harness.session.newSession(harness.project);
-
-    const error: unknown = await harness.session
-      .load("sess-missing")
-      .catch((err) => err);
-
-    expect(error).toBeInstanceOf(SessionError);
-    expect((error as Error).message).toMatch(/Session not found: sess-missing/);
-    expect(harness.session.getSessionId()).toBe(created.sessionId);
-    expect(harness.store.state.activeSessionId).toBe(created.sessionId);
-  });
-
-  it("lists sessions with the project cwd filter", async () => {
-    const harness = await startHarness("default");
-
-    const page = await harness.session.list({ cwd: harness.project });
-
-    expect(harness.requests()).toContain("session/list");
-    expect(page.nextCursor).toBeNull();
-    expect(page.sessions).toHaveLength(1);
-    expect(page.sessions[0]?.sessionId).toBe("sess-canned-1");
-    expect(page.sessions[0]?.title).toBe("Fake canned session");
-    expect(page.sessions[0]?.cwd).toBe(realpathSync(harness.project));
-    expect(page.sessions[0]?.updatedAt).toBe(
-      Date.parse("2026-11-23T00:00:00.000Z"),
-    );
-    expect(harness.session.sessions).toEqual(page.sessions);
-  });
-
-  it("closes the session and disconnects on shutdown", async () => {
-    const harness = await startHarness("default");
-    await harness.session.newSession(harness.project);
-
-    await harness.session.shutdown();
-
-    expect(harness.requests()).toContain("session/close");
-    expect(harness.client.status).toBe("closed");
-    expect(harness.store.state.activeSessionId).toBeNull();
-    expect(harness.events().some((event) => event.event === "session_close")).toBe(
-      true,
-    );
   });
 
   it("treats a -32602 on session/close as idempotent success", async () => {

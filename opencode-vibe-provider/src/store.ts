@@ -54,6 +54,7 @@ interface StoreTestHooks {
   readonly rename?: (from: string, to: string) => void;
   readonly platform?: NodeJS.Platform;
   readonly writeLock?: (lockPath: string, contents: string) => void;
+  readonly renameRetryWindowMs?: number;
 }
 
 const LOCK_WAIT_MS_DEFAULT = 5_000;
@@ -101,12 +102,13 @@ function renameStoreFile(
   to: string,
   platform: NodeJS.Platform,
   rename: (from: string, to: string) => void,
+  retryWindowMs: number = RENAME_RETRY_WINDOW_MS,
 ): void {
   if (platform !== "win32") {
     rename(from, to);
     return;
   }
-  const deadline = Date.now() + RENAME_RETRY_WINDOW_MS;
+  const deadline = Date.now() + retryWindowMs;
   let waitMs = RENAME_RETRY_INITIAL_MS;
   for (;;) {
     try {
@@ -407,6 +409,7 @@ export class FileSessionStore implements SessionStore {
           this.path,
           platform,
           this.testHooks.rename ?? renameSync,
+          this.testHooks.renameRetryWindowMs,
         );
       } catch (error) {
         try {

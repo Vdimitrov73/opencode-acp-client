@@ -1,0 +1,75 @@
+name: Publish to npm
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish-npm:
+    name: Publish vibe-acp-client and opencode-vibe-provider
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Report runtime versions
+        run: |
+          node --version
+          npm --version
+
+      - name: Install, verify, and build root
+        run: |
+          npm ci
+          node scripts/check-release-versions.mjs
+          npm run build
+          npm run audit:mandate
+
+      - name: Publish vibe-acp-client
+        run: |
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if npm view "vibe-acp-client@${PKG_VER}" version >/dev/null 2>&1; then
+            echo "vibe-acp-client@${PKG_VER} is already on npmjs.org; skipping root publish"
+          else
+            npm publish --provenance --access public
+          fi
+
+      - name: Wait for vibe-acp-client on npmjs.org
+        run: |
+          PKG_VER="$(node -p "require('./package.json').version")"
+          FOUND=0
+          for i in $(seq 1 36); do
+            if npm view "vibe-acp-client@${PKG_VER}" version >/dev/null 2>&1; then
+              FOUND=1
+              break
+            fi
+            echo "Waiting for vibe-acp-client@${PKG_VER} on npmjs.org..."
+            sleep 5
+          done
+          if [ "$FOUND" -ne 1 ]; then
+            echo "vibe-acp-client@${PKG_VER} did not appear on npmjs.org; aborting provider publish"
+            exit 1
+          fi
+
+      - name: Build, smoke-test, and publish opencode-vibe-provider
+        working-directory: opencode-vibe-provider
+        run: |
+          npm ci
+          npm run build
+          node ../scripts/smoke-packed.mjs
+          PROVIDER_VER="$(node -p "require('./package.json').version")"
+          if npm view "opencode-vibe-provider@${PROVIDER_VER}" version >/dev/null 2>&1; then
+            echo "opencode-vibe-provider@${PROVIDER_VER} is already on npmjs.org; skipping provider publish"
+          else
+            npm publish --provenance --access public
+          fi

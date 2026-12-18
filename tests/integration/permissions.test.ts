@@ -4,8 +4,8 @@
  * The fake agent's `permission` scenario requests `session/request_permission`
  * for a dangerous `execute` tool call with allow_once / allow_always /
  * reject_once options, and records the outcome it observed. These tests cover
- * the three end-to-end paths a user can produce: grant once, reject, and no
- * answer at all (session cancel / fail-closed deny).
+ * the two wire paths through the real subprocess: grant once and reject.
+ * Cancel/fail-closed denial semantics are covered by the permission unit suite.
  */
 
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -198,56 +198,4 @@ describe("permission manager against the fake agent", () => {
     ]);
   });
 
-  it("denies pending permissions on cancel, so the agent sees a refusal", async () => {
-    const harness = await startHarness();
-    const permissions = new PermissionManager({ timeoutMs: 5000 });
-    permissions.registerAsHandler(harness.client);
-
-    const resolved: PermissionManagerEvent[] = [];
-    permissions.subscribe((event) => {
-      resolved.push(event);
-      if (event.type !== "request") return;
-      // Deliberately no answer: the session is being cancelled instead.
-      void Promise.resolve().then(() => {
-        expect(permissions.cancelAllPending("session-cancel")).toBe(1);
-      });
-    });
-
-    const sessionId = await openSession(harness);
-    const { result, updates } = await prompt(harness, sessionId);
-
-    expect(result.stopReason).toBe("refusal");
-    expect(textOf(updates)).toContain("Permission denied.");
-    expect(permissionOutcomes(harness)).toEqual([
-      { event: "permission_outcome", outcome: "cancelled", optionId: null },
-    ]);
-    const resolvedEvent = resolved.find((event) => event.type === "resolved");
-    expect(resolvedEvent).toEqual({
-      type: "resolved",
-      requestId: "perm-1",
-      outcome: { kind: "cancelled" },
-    });
-    expect(permissions.pendingCount).toBe(0);
-    expect(harness.client.status).toBe("ready");
-  });
-
-  it("fails closed with no listener even when the policy says allow", async () => {
-    const harness = await startHarness();
-    // The critic case: a permissive config must not approve a shell command
-    // when nobody is there to confirm it.
-    const permissions = new PermissionManager({
-      policy: { defaultMode: "allow" },
-      timeoutMs: 5000,
-    });
-    permissions.registerAsHandler(harness.client);
-
-    const sessionId = await openSession(harness);
-    const { result, updates } = await prompt(harness, sessionId);
-
-    expect(result.stopReason).toBe("refusal");
-    expect(textOf(updates)).toContain("Permission denied.");
-    expect(permissionOutcomes(harness)).toEqual([
-      { event: "permission_outcome", outcome: "cancelled", optionId: null },
-    ]);
-  });
 });

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
-import type { Segment, ViewState } from "../../src/core/index.js";
+import type { NoticeSegment, Segment, ViewState } from "../../src/core/index.js";
 import { createStateStore, type StateStore } from "../../src/state/index.js";
 import { hashText, sameText } from "../../src/state/segments.js";
 
@@ -384,6 +384,32 @@ describe("unknown and malformed input", () => {
     expect(state.errors).toEqual([]);
   });
 
+  it("audits an unknown variant after usage without disturbing the usage status", () => {
+    const store = freshStore();
+    store.applyUpdate("s1", {
+      sessionUpdate: "usage_update",
+      used: 9_029,
+      size: 940_000,
+    });
+    store.applyUpdate("s1", { sessionUpdate: "future_variant", payload: 1 });
+
+    const state = store.getState();
+    expect(state.errors).toEqual([]);
+    expect(state.unknownUpdates.map((record) => record.tag)).toEqual([
+      "future_variant",
+    ]);
+    expect(state.usage).toMatchObject({
+      contextUsed: 9_029,
+      contextSize: 940_000,
+    });
+    expect(
+      allSegments(state).filter(
+        (segment): segment is NoticeSegment =>
+          segment.kind === "notice" && segment.title === "Context usage",
+      ),
+    ).toHaveLength(1);
+  });
+
   it("audits unknown notification methods from the wildcard fallback", () => {
     const store = freshStore();
     expect(() =>
@@ -590,6 +616,108 @@ describe("plan, metadata and usage updates", () => {
       expect(notice.description).toContain("1200 of 8000");
       expect(notice.description).toContain("USD");
     }
+    expect(store.getState().usage).toMatchObject({
+      contextUsed: 1_200,
+      contextSize: 8_000,
+    });
+  });
+
+  it("keeps one replaceable usage notice across duplicate usage_update and notice updates", () => {
+    const store = freshStore();
+    const usageNotices = (state: ViewState): readonly NoticeSegment[] =>
+      allSegments(state).filter(
+        (segment): segment is NoticeSegment =>
+          segment.kind === "notice" && segment.title === "Context usage",
+      );
+
+    store.applyUpdate("s1", {
+      sessionUpdate: "usage_update",
+      used: 0,
+      size: 940_000,
+    });
+    for (const used of [1_000, 50_000, 120_000, 120_000, 121_000]) {
+      store.applyUpdate("s1", { sessionUpdate: "usage_update", used, size: 940_000 });
+    }
+    store.applyUpdate("s1", {
+      sessionUpdate: "notice",
+      severity: "info",
+      title: "Context usage",
+      description: "121000 of 940000 context tokens",
+    });
+    store.applyUpdate("s1", {
+      sessionUpdate: "usage_update",
+      used: 9_029,
+      size: 940_000,
+    });
+
+    const state = store.getState();
+    expect(usageNotices(state)).toHaveLength(1);
+    expect(usageNotices(state)[0]?.description).toBe("9029 of 940000 context tokens");
+    expect(state.usage).toEqual({
+      contextUsed: 9_029,
+      contextSize: 940_000,
+      cost: null,
+    });
+    expect(state.errors).toEqual([]);
+  });
+
+  it("keeps non-usage, stop and cancel notices append-only alongside usage", () => {
+    const store = freshStore();
+    store.applyUpdate("s1", {
+      sessionUpdate: "notice",
+      severity: "info",
+      title: "Debug notice",
+      description: "first",
+    });
+    store.applyUpdate("s1", {
+      sessionUpdate: "notice",
+      severity: "info",
+      title: "Debug notice",
+      description: "second",
+    });
+    const notices = allSegments(store.getState())
+      .filter((segment): segment is NoticeSegment => segment.kind === "notice")
+      .map((notice) => notice.description);
+    expect(notices).toEqual(["first", "second"]);
+    expect(store.getState().usage).toBeNull();
+
+    store.applyUpdate("s1", {
+      sessionUpdate: "usage_update",
+      used: 9_029,
+      size: 940_000,
+    });
+    store.finishTurn("max_tokens");
+    const stopTitles = allSegments(store.getState())
+      .filter((segment): segment is NoticeSegment => segment.kind === "notice")
+      .map((notice) => notice.title);
+    expect(stopTitles).toContain("Stopped: token limit reached");
+    expect(
+      allSegments(store.getState()).filter(
+        (segment) => segment.kind === "notice" && segment.title === "Context usage",
+      ),
+    ).toHaveLength(1);
+
+    const cancelStore = freshStore();
+    cancelStore.applyUpdate("s1", {
+      sessionUpdate: "usage_update",
+      used: 1_000,
+      size: 940_000,
+    });
+    cancelStore.applyUpdate("s1", {
+      sessionUpdate: "agent_message_chunk",
+      content: textBlock("partial"),
+      messageId: "msg-1",
+    });
+    cancelStore.cancel();
+    const cancelTitles = allSegments(cancelStore.getState())
+      .filter((segment): segment is NoticeSegment => segment.kind === "notice")
+      .map((notice) => notice.title);
+    expect(cancelTitles).toContain("Turn cancelled");
+    expect(
+      allSegments(cancelStore.getState()).filter(
+        (segment) => segment.kind === "notice" && segment.title === "Context usage",
+      ),
+    ).toHaveLength(1);
   });
 
   it("surfaces mode, compaction and subagent updates instead of dropping them", () => {

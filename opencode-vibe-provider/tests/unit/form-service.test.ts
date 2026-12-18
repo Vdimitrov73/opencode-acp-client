@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   connectLoopbackForms,
   loopbackUrl,
@@ -81,9 +81,7 @@ describe("connectLoopbackForms", () => {
 
     const events: unknown[] = [];
     const unsubscribe = await surface.subscribe?.((event) => events.push(event));
-    // Let the fake stream deliver its one event.
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(events).toHaveLength(1);
+    await vi.waitFor(() => expect(events).toHaveLength(1));
     unsubscribe?.();
   });
 

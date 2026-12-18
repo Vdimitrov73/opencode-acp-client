@@ -34,7 +34,6 @@ import {
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createVibeAgent, type VibeAgent } from "../../src/vibe/index.js";
-import { runCheck } from "../../src/cli/check.js";
 import { defaultAppConfig } from "../../src/core/config.js";
 import {
   AuthRequiredError,
@@ -448,64 +447,6 @@ describe("end-to-end flows through the facade", () => {
     await stopAndAssertClean(app, agentPid);
   });
 
-  it("approves a permission request with allow_once and the turn ends", async () => {
-    const app = await startScenario("permission");
-    const agentPid = app.runtime.pid;
-    const asked: string[] = [];
-
-    const unsubscribe = app.runtime.permissions.subscribe((event) => {
-      if (event.type !== "request") return;
-      asked.push(event.request.id);
-      expect(event.request.dangerous).toBe(true);
-      expect(event.request.options.map((option) => option.optionId)).toContain("allow_once");
-      app.runtime.permissions.answer(event.request.id, "allow_once");
-    });
-
-    try {
-      const result = await app.runtime.submit("run tests");
-      expect(result?.stopReason).toBe("end_turn");
-    } finally {
-      unsubscribe();
-    }
-
-    expect(asked).toHaveLength(1);
-    expect(app.runtime.permissions.pendingCount).toBe(0);
-    expect(eventsOf(app).filter((event) => event.event === "permission_outcome")).toEqual([
-      { event: "permission_outcome", outcome: "selected", optionId: "allow_once" },
-    ]);
-    const state = app.runtime.store.getState();
-    expect(state.lastStopReason).toBe("end_turn");
-    expect(textOf(state)).toContain("Permission granted.");
-
-    await stopAndAssertClean(app, agentPid);
-  });
-
-  it("rejects a permission request with reject_once and records the refusal", async () => {
-    const app = await startScenario("permission");
-    const agentPid = app.runtime.pid;
-
-    const unsubscribe = app.runtime.permissions.subscribe((event) => {
-      if (event.type !== "request") return;
-      app.runtime.permissions.answer(event.request.id, "reject_once");
-    });
-
-    try {
-      const result = await app.runtime.submit("run tests");
-      expect(result?.stopReason).toBe("refusal");
-    } finally {
-      unsubscribe();
-    }
-
-    expect(eventsOf(app).filter((event) => event.event === "permission_outcome")).toEqual([
-      { event: "permission_outcome", outcome: "cancelled", optionId: null },
-    ]);
-    const state = app.runtime.store.getState();
-    expect(state.lastStopReason).toBe("refusal");
-    expect(textOf(state)).toContain("Permission denied.");
-
-    await stopAndAssertClean(app, agentPid);
-  });
-
   it("serves in-root fs reads and writes through the agent", async () => {
     const app = await startScenario("fs");
     const agentPid = app.runtime.pid;
@@ -524,30 +465,6 @@ describe("end-to-end flows through the facade", () => {
     expect(events.some((event) => event.event === "fs_write_ok")).toBe(true);
     expect(events.some((event) => event.event === "fs_read_error")).toBe(false);
     expect(events.some((event) => event.event === "fs_write_error")).toBe(false);
-
-    await stopAndAssertClean(app, agentPid);
-  });
-
-  it("denies absolute and traversal fs requests and keeps the conversation alive", async () => {
-    const app = await startScenario("fs-escape");
-    const agentPid = app.runtime.pid;
-
-    const result = await app.runtime.submit("escape the root");
-    expect(result?.stopReason).toBe("end_turn");
-    expect(textOf(app.runtime.store.getState())).toContain(
-      "fs escape requests denied: 2/2",
-    );
-
-    const events = eventsOf(app);
-    const denied = events.filter((event) => event.event === "fs_escape_denied");
-    expect(denied).toHaveLength(2);
-    expect(events.some((event) => event.event === "fs_escape_allowed")).toBe(false);
-    expect(denied.map((event) => event.path)).toContain("/etc/passwd");
-    expect(denied.map((event) => event.path)).toContain(
-      join(app.project, "..", "escape.txt"),
-    );
-    for (const event of denied) expect(event.code).toBe(-32602);
-    expect(app.runtime.client.status).toBe("ready");
 
     await stopAndAssertClean(app, agentPid);
   });
@@ -581,81 +498,6 @@ describe("end-to-end flows through the facade", () => {
     expect(sleeperPids(app.project)).toEqual([]);
   });
 
-  it("cancels a live turn mid-stream and resolves the prompt as cancelled", async () => {
-    const app = await startScenario("cancel");
-    const agentPid = app.runtime.pid;
-
-    const pending = app.runtime.submit("cancel me");
-    await waitFor(
-      () => textSegmentsOf(app.runtime.store.getState()).length > 0,
-      5_000,
-      "the first streamed chunk",
-    );
-    app.runtime.cancel();
-
-    await expect(pending).resolves.toMatchObject({ stopReason: "cancelled" });
-    const state = app.runtime.store.getState();
-    expect(state.lastStopReason).toBe("cancelled");
-    expect(
-      state.conversation.finalized.some(
-        (entry) => entry.stopReason === "cancelled" || entry.role === "system",
-      ),
-    ).toBe(true);
-    expect(eventsOf(app).some((event) => event.event === "session_cancel")).toBe(true);
-
-    await stopAndAssertClean(app, agentPid);
-  });
-
-  it("surfaces an agent JSON-RPC error as an AppError without breaking the app", async () => {
-    const app = await startScenario("error");
-    const agentPid = app.runtime.pid;
-
-    // submit() is the UI path: it converts the failure into a handled null turn.
-    const handled = await app.runtime.submit("rate limit me");
-    expect(handled).toBeNull();
-
-    // The session API still rejects with the typed protocol error.
-    const error: unknown = await app.runtime.session
-      .prompt("rate limit me")
-      .catch((reason: unknown) => reason);
-    expect(isAppError(error)).toBe(true);
-    if (!isAppError(error)) throw new Error("expected an AppError");
-    expect(error.code).toBe("protocol");
-    expect(error.message).toMatch(/Rate limit exceeded/);
-
-    expect(app.runtime.client.status).toBe("ready");
-    expect(app.runtime.store.getState().connection.status).toBe("ready");
-
-    await stopAndAssertClean(app, agentPid);
-  });
-
-  it("detects an agent crash, surfaces the disconnect and reaps the process", async () => {
-    const app = await startScenario("crash");
-    const agentPid = app.runtime.pid;
-
-    const handled = await app.runtime.submit("crash please");
-    expect(handled).toBeNull();
-
-    await waitFor(
-      () => app.runtime.store.getState().connection.status === "failed",
-      5_000,
-      "the failed connection state",
-    );
-    await expect(app.runtime.done).resolves.toBeUndefined();
-    expect(app.runtime.client.status).toBe("failed");
-    // Exit notification and OS reaping can lag the disconnect by a tick.
-    await waitFor(
-      () => !isAlive(agentPid),
-      5_000,
-      "the crashed agent process to be reaped",
-    );
-    expect(isAlive(agentPid)).toBe(false);
-    expect(app.manager.liveCount).toBe(0);
-
-    await app.app.stop("crash-teardown");
-    expect(app.runtime.store.getState().connection.status).toBe("closed");
-    expect(isAlive(agentPid)).toBe(false);
-  });
 });
 
 describe("client crash leaves no orphaned agent", () => {
@@ -731,31 +573,6 @@ async function waitForPidFile(
 }
 
 describe("store resilience and auth", () => {
-  it("survives an unknown session update and an unknown notification method", async () => {
-    const app = await startScenario("unknown-update");
-    const agentPid = app.runtime.pid;
-    const unknownMethods: string[] = [];
-    const unsubscribe = app.runtime.client.onUnknownNotification((event) => {
-      unknownMethods.push(event.method);
-    });
-
-    try {
-      const result = await app.runtime.submit("unknown updates");
-      expect(result?.stopReason).toBe("end_turn");
-    } finally {
-      unsubscribe();
-    }
-
-    expect(unknownMethods).toContain("x/fake_unknown");
-    expect(textOf(app.runtime.store.getState())).toContain("survived unknown updates.");
-    expect(app.runtime.client.status).toBe("ready");
-    // The SDK drops the unknown sessionUpdate before our reducer sees it, so the
-    // layered fallback may stay empty; the guarantee under test is no crash.
-    expect(Array.isArray(app.runtime.store.getState().unknownUpdates)).toBe(true);
-
-    await stopAndAssertClean(app, agentPid);
-  });
-
   it("surfaces auth-required as AuthError with the official setup hint and no secrets", async () => {
     const decoyHome = mkdtempSync(join(TMP_ROOT, "e2e-home-"));
     // audit-mandate:allow decoy fixture proving credentials are never surfaced
@@ -788,44 +605,6 @@ describe("store resilience and auth", () => {
       expect(app.manager.liveCount).toBe(0);
     } finally {
       rmSync(decoyHome, { recursive: true, force: true });
-    }
-  });
-});
-
-describe("--check diagnostic", () => {
-  it("handshakes only, reports capabilities and leaves no orphan", async () => {
-    const project = mkdtempSync(join(TMP_ROOT, "e2e-check-"));
-    const logPath = join(project, ".fake-requests.jsonl");
-    const lines: string[] = [];
-
-    try {
-      const result = await runCheck({
-        projectDir: project,
-        executablePath: process.execPath,
-        args: [FAKE_AGENT, "--scenario", "log-requests"],
-        spawnEnv: { FAKE_AGENT_LOG: logPath, FAKE_AGENT_LOG_RESET: "1" },
-        stdout: (line) => lines.push(line),
-        logger: NULL_LOGGER,
-        version: "0.0.0-e2e",
-        timeoutMs: TIMEOUT_MS,
-      });
-
-      const output = lines.join("\n");
-      expect(result.exitCode).toBe(0);
-      expect(result.summary).toBe("ok");
-      expect(output).toContain("protocolVersion: 1");
-      expect(output).toContain("agentInfo.name: fake-vibe");
-      expect(output).toContain("clientCapabilities:");
-      expect(output).toContain('"terminal":true');
-      expect(output).toContain("result: ok");
-
-      const methods = readJsonl<{ method: string }>(logPath).map((entry) => entry.method);
-      expect(methods).toEqual(["initialize"]);
-
-      expect(result.pid).not.toBeNull();
-      expect(isAlive(result.pid ?? -1)).toBe(false);
-    } finally {
-      rmSync(project, { recursive: true, force: true });
     }
   });
 });

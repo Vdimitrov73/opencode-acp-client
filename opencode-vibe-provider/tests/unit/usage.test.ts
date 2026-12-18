@@ -90,53 +90,42 @@ describe("lastCallUsage", () => {
  * These pins lock that verified behavior.
  */
 describe("usageOf cache-read split (N9)", () => {
-  it("absent cached counter: noCache is the whole prompt, cacheRead stays undefined", () => {
-    const usage = usageOf({ input: 100, output: 10 });
-    expect(usage.inputTokens).toEqual({
+  it("maps absent, zero, positive, over-input and bracket cache splits consistently", () => {
+    expect(usageOf({ input: 100, output: 10 }).inputTokens).toEqual({
       total: 100,
       noCache: 100,
       cacheRead: undefined,
       cacheWrite: undefined,
     });
-  });
 
-  it("explicit zero cached counter: noCache is the whole prompt, cacheRead is 0", () => {
-    const usage = usageOf({ input: 100, cached: 0 });
-    expect(usage.inputTokens.total).toBe(100);
-    expect(usage.inputTokens.noCache).toBe(100);
-    expect(usage.inputTokens.cacheRead).toBe(0);
-  });
+    const zeroCached = usageOf({ input: 100, cached: 0 });
+    expect(zeroCached.inputTokens.total).toBe(100);
+    expect(zeroCached.inputTokens.noCache).toBe(100);
+    expect(zeroCached.inputTokens.cacheRead).toBe(0);
 
-  it("positive cached counter: noCache subtracts it", () => {
-    const usage = usageOf({ input: 100, cached: 30 });
-    expect(usage.inputTokens.noCache).toBe(70);
-    expect(usage.inputTokens.cacheRead).toBe(30);
-  });
+    const positive = usageOf({ input: 100, cached: 30 });
+    expect(positive.inputTokens.noCache).toBe(70);
+    expect(positive.inputTokens.cacheRead).toBe(30);
 
-  it("cached above input: split stays unknown, never clamped", () => {
-    const usage = usageOf({ input: 100, cached: 150 });
-    expect(usage.inputTokens.total).toBe(100);
-    expect(usage.inputTokens.noCache).toBeUndefined();
-    expect(usage.inputTokens.cacheRead).toBe(150);
-  });
+    const aboveInput = usageOf({ input: 100, cached: 150 });
+    expect(aboveInput.inputTokens.total).toBe(100);
+    expect(aboveInput.inputTokens.noCache).toBeUndefined();
+    expect(aboveInput.inputTokens.cacheRead).toBe(150);
 
-  it("unknown input: noCache stays undefined even with a known cache read", () => {
-    const usage = usageOf({ cached: 30 });
-    expect(usage.inputTokens.total).toBeUndefined();
-    expect(usage.inputTokens.noCache).toBeUndefined();
-    expect(usage.inputTokens.cacheRead).toBe(30);
-  });
+    const unknownInput = usageOf({ cached: 30 });
+    expect(unknownInput.inputTokens.total).toBeUndefined();
+    expect(unknownInput.inputTokens.noCache).toBeUndefined();
+    expect(unknownInput.inputTokens.cacheRead).toBe(30);
 
-  it("bracket with the cached counter absent on both snapshots reports the full prompt as noCache", () => {
-    const usage = lastCallUsage(
+    const bracketed = lastCallUsage(
       { input: 150, output: 30 },
       { input: 100, output: 20 },
       60,
       { input: 100, output: 20 },
     );
-    expect(usage?.inputTokens.total).toBe(50);
-    expect(usage?.inputTokens.noCache).toBe(50);
-    expect(usage?.inputTokens.cacheRead).toBeUndefined();
+    expect(bracketed?.inputTokens.total).toBe(50);
+    expect(bracketed?.inputTokens.noCache).toBe(50);
+    expect(bracketed?.inputTokens.cacheRead).toBeUndefined();
   });
 });
 

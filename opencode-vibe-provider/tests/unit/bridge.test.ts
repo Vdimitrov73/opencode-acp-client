@@ -25,12 +25,15 @@ describe("bridgeEndpoint", () => {
   });
 });
 
-function recorder() {
+function recorder(onHello?: (sessionID: string) => void) {
   const calls: Array<{ sessionID: string; rpcId: string; tool: string; input: unknown }> = [];
   const hellos: string[] = [];
   const closes: string[] = [];
   const handlers: BridgeHandlers = {
-    onHello: (sessionID) => hellos.push(sessionID),
+    onHello: (sessionID) => {
+      hellos.push(sessionID);
+      onHello?.(sessionID);
+    },
     onCall: (sessionID, rpcId, tool, input) => calls.push({ sessionID, rpcId, tool, input }),
     onCancel: () => undefined,
     onClose: (sessionID) => closes.push(sessionID),
@@ -115,7 +118,7 @@ describe("HostBridge handshake", () => {
 
       const rogue = await connectBridge(bridge);
       rogue.write(JSON.stringify({ kind: "hello", token: "wrong", session: "ses-1" }));
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await rogue.closed;
       expect(hellos).toEqual([]);
 
       const client = await connectBridge(bridge);
@@ -245,8 +248,7 @@ describe("HostBridge resource limits", () => {
           input: "x".repeat(400),
         }),
       );
-      await Promise.race([client.closed, delay(1_000)]);
-      expect(client.isClosed()).toBe(true);
+      await vi.waitFor(() => expect(client.isClosed()).toBe(true));
       await vi.waitFor(() => expect(closes).toEqual(["ses-frame"]));
     } finally {
       await bridge.stop();
@@ -278,8 +280,7 @@ describe("HostBridge resource limits", () => {
       );
       await vi.waitFor(() => expect(hellos).toEqual(["ses-buff"]));
       client.writeRaw('{"kind":"call","rpcId":"1","tool":"t","input":"' + "x".repeat(200));
-      await Promise.race([client.closed, delay(1_000)]);
-      expect(client.isClosed()).toBe(true);
+      await vi.waitFor(() => expect(client.isClosed()).toBe(true));
       await vi.waitFor(() => expect(closes).toEqual(["ses-buff"]));
     } finally {
       await bridge.stop();
@@ -300,8 +301,7 @@ describe("HostBridge resource limits", () => {
     await bridge.start();
     try {
       const client = await connectBridge(bridge);
-      await Promise.race([client.closed, delay(1_000)]);
-      expect(client.isClosed()).toBe(true);
+      await vi.waitFor(() => expect(client.isClosed()).toBe(true));
       expect(hellos).toEqual([]);
     } finally {
       await bridge.stop();
@@ -309,32 +309,41 @@ describe("HostBridge resource limits", () => {
   });
 
   it("clears the handshake timer once a valid hello binds the session", async () => {
-    const { handlers, hellos } = recorder();
-    const bridge = new HostBridge(
-      {
-        binary: "node",
-        script: "/nonexistent/bridge.mjs",
-        name: "time0002",
-        handshakeTimeoutMs: 80,
-      },
-      handlers,
-    );
-    await bridge.start();
+    let resolveHello: () => void = () => undefined;
+    const helloSeen = new Promise<void>((resolve) => {
+      resolveHello = resolve;
+    });
+    const { handlers } = recorder(() => resolveHello());
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const client = await connectBridge(bridge);
-      client.write(
-        JSON.stringify({
-          kind: "hello",
-          token: bridge.tokenFor("ses-bound"),
-          session: "ses-bound",
-        }),
+      const bridge = new HostBridge(
+        {
+          binary: "node",
+          script: "/nonexistent/bridge.mjs",
+          name: "time0002",
+          handshakeTimeoutMs: 80,
+        },
+        handlers,
       );
-      await vi.waitFor(() => expect(hellos).toEqual(["ses-bound"]));
-      await delay(160);
-      expect(client.isClosed()).toBe(false);
-      client.close();
+      await bridge.start();
+      try {
+        const client = await connectBridge(bridge);
+        client.write(
+          JSON.stringify({
+            kind: "hello",
+            token: bridge.tokenFor("ses-bound"),
+            session: "ses-bound",
+          }),
+        );
+        await helloSeen;
+        await vi.advanceTimersByTimeAsync(160);
+        expect(client.isClosed()).toBe(false);
+        client.close();
+      } finally {
+        await bridge.stop();
+      }
     } finally {
-      await bridge.stop();
+      vi.useRealTimers();
     }
   });
 
@@ -355,12 +364,11 @@ describe("HostBridge resource limits", () => {
       const first = await connectBridge(bridge);
       const second = await connectBridge(bridge);
       const third = rawSocket(bridge.path);
-      await Promise.race([third.closed, delay(1_000)]);
-      expect(third.isClosed()).toBe(true);
+      await vi.waitFor(() => expect(third.isClosed()).toBe(true));
 
       first.close();
       await first.closed;
-      await delay(50);
+      await new Promise<void>((resolve) => setImmediate(resolve));
       const fourth = await connectBridge(bridge);
       fourth.write(
         JSON.stringify({
@@ -417,8 +425,7 @@ describe("HostBridge resource limits", () => {
     );
     await vi.waitFor(() => expect(hellos).toEqual(["ses-shut"]));
     await bridge.stop();
-    await Promise.race([client.closed, delay(1_000)]);
-    expect(client.isClosed()).toBe(true);
+    await vi.waitFor(() => expect(client.isClosed()).toBe(true));
     await vi.waitFor(() => expect(closes).toEqual(["ses-shut"]));
     if (process.platform !== "win32") {
       expect(existsSync(bridge.path)).toBe(false);
@@ -460,8 +467,7 @@ describe("HostBridge duplicate bindings", () => {
 
       // The stale socket is closed by the handoff; its close must not delete
       // the newer binding or report the session closed.
-      await Promise.race([older.closed, delay(1_000)]);
-      expect(older.isClosed()).toBe(true);
+      await vi.waitFor(() => expect(older.isClosed()).toBe(true));
       expect(closes).toEqual([]);
 
       bridge.reply("ses-dup", "1", { ok: true, content: [{ type: "text", text: "to-newer" }] });

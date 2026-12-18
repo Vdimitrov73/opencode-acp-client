@@ -1095,13 +1095,12 @@ async function runConnLoss(ctx, sessionId) {
 }
 
 async function runPromptSlowStream(ctx, sessionId) {
-  // Twenty-four chunks 250 ms apart (~6 s total) with a thought chunk mixed
-  // in: long enough to outlive the fixed request timeout used by the
-  // idle-timeout regression suite (4 s), with margins on both sides large
-  // enough that scheduling jitter under parallel test load cannot cross
-  // either bound (handshake << 4 s; stream >> 4 s; gaps << idle window).
-  for (let index = 0; index < 24; index += 1) {
-    if (index === 5) {
+  // Six chunks 150 ms apart (~900 ms total) with a thought chunk mixed in:
+  // long enough to outlive the fixed request timeout used by the
+  // idle-timeout regression suite (500 ms), while keeping useful margins
+  // on both sides (handshake << 500 ms; stream > 500 ms; gaps << idle window).
+  for (let index = 0; index < 6; index += 1) {
+    if (index === 2) {
       await sendUpdate(ctx, sessionId, {
         sessionUpdate: "agent_thought_chunk",
         content: { type: "text", text: "slow thought " },
@@ -1109,9 +1108,9 @@ async function runPromptSlowStream(ctx, sessionId) {
       });
     }
     await sendUpdate(ctx, sessionId, textChunk("msg-slow-1", `slow chunk ${index} `));
-    await delay(250);
+    await delay(150);
   }
-  recordEvent("slow_stream_done", { chunks: 24 });
+  recordEvent("slow_stream_done", { chunks: 6 });
   return { stopReason: "end_turn" };
 }
 
@@ -1134,6 +1133,14 @@ async function runPromptStall(ctx, sessionId, session) {
   await delay(120);
   await sendUpdate(ctx, sessionId, textChunk("msg-stall-1", "LATE2-AFTER-CANCEL "));
   recordEvent("stall_late_sent", { count: 2 });
+  // Queue a marker notification behind the late prompt response on the
+  // SDK write queue: seeing the marker at the client proves the response
+  // was already processed (and dropped) without sleeping a fixed interval.
+  setImmediate(() => {
+    void sendUpdate(ctx, sessionId, textChunk("msg-stall-1", "STALL-RESPONSE-MARKER ")).then(
+      () => recordEvent("stall_response_marker_sent", {}),
+    );
+  });
   return { stopReason: "cancelled" };
 }
 
@@ -1264,10 +1271,19 @@ handleRequest(methods.agent.initialize, (ctx) => {
     throw new RequestError(-32602, "elicitation.form is not supported by this runtime");
   }
   if (hasScenario("init-refuse-elicitation-close") && elicitationAdvertised) {
-    // Close shortly after the refusal frame flushes (mirrors a runtime
-    // that answers then hangs up, within the client's grace window).
-    setTimeout(() => connection.close(), 10);
-    throw new RequestError(-32602, "elicitation.form is not supported by this runtime");
+    // Write the refusal frame, then close once it has been flushed to the
+    // pipe: refusal-then-EOF arrives in deterministic FIFO order (mirrors a
+    // runtime that answers then hangs up, with no timer race).
+    const error = new RequestError(-32602, "elicitation.form is not supported by this runtime");
+    const frame = `${JSON.stringify({
+      jsonrpc: "2.0",
+      id: ctx.requestId,
+      error: error.toErrorResponse(),
+    })}\n`;
+    process.stdout.write(frame, () => {
+      connection.close();
+    });
+    return new Promise(() => undefined);
   }
   if (hasScenario("init-crash")) {
     logErr("init-crash: exiting before answering initialize");

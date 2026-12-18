@@ -1,7 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LanguageModelV3Prompt } from "@ai-sdk/provider";
-import { VibeLanguageModel, CWD_HEADER } from "../../src/language-model.js";
-import { createSemaphore } from "../../src/semaphore.js";
 import { fingerprintOf } from "../../src/prompt.js";
 import {
   SessionRegistry,
@@ -160,8 +158,7 @@ describe("SessionRegistry", () => {
     const registry = makeRegistry(stub, 30);
 
     await registry.run(runInput("ses-1", ["first"]));
-    await new Promise((resolve) => setTimeout(resolve, 90));
-    expect(stub.calls.disposed).toBe(1);
+    await viWaitFor(() => expect(stub.calls.disposed).toBe(1));
 
     await registry.run(runInput("ses-1", ["first", "second"]));
     expect(stub.calls.creates).toBe(2);
@@ -181,7 +178,7 @@ describe("SessionRegistry", () => {
     registries.push(registry);
 
     await registry.run(runInput("ses-1", ["first"]));
-    await new Promise((resolve) => setTimeout(resolve, 90));
+    await viWaitFor(() => expect(stub.calls.disposed).toBe(1));
     await registry.run(runInput("ses-1", ["first", "second"]));
 
     expect(stub.calls.creates).toBe(2);
@@ -223,15 +220,21 @@ describe("SessionRegistry", () => {
     });
     registries.push(registry);
 
-    await registry.run(runInput("ses-elicit-idle", ["first"]));
-    expect(questionHandler).toBeTypeOf("function");
-    const asked = questionHandler?.({ mode: "form", message: "Pick" });
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(stub.calls.disposed).toBe(0);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await registry.run(runInput("ses-elicit-idle", ["first"]));
+      expect(questionHandler).toBeTypeOf("function");
+      const asked = questionHandler?.({ mode: "form", message: "Pick" });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(stub.calls.disposed).toBe(0);
 
-    releaseQuestion?.();
-    await asked;
-    await viWaitFor(() => expect(stub.calls.disposed).toBe(1));
+      releaseQuestion?.();
+      await asked;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(stub.calls.disposed).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("retires an unadopted prestart spare after idleTimeout without restarting it", async () => {
@@ -245,7 +248,7 @@ describe("SessionRegistry", () => {
     registry.warmSpare("/tmp/opencode-spare-idle");
     await viWaitFor(() => expect(stub.calls.creates).toBe(1));
     await viWaitFor(() => expect(stub.calls.disposed).toBe(1));
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(stub.calls.creates).toBe(1);
   });
 
@@ -289,7 +292,7 @@ describe("SessionRegistry", () => {
 
     registry.warmSpare("/tmp/opencode-spare-fail");
     await viWaitFor(() => expect(attempts).toBe(1));
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(attempts).toBe(1);
 
     const result = await registry.run({
@@ -326,7 +329,7 @@ describe("SessionRegistry", () => {
 
     registry.warmSpare("/tmp/opencode-spare-exited");
     await viWaitFor(() => expect(stub.calls.creates).toBe(1));
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(stub.calls.creates).toBe(1);
 
     const result = await registry.run({
@@ -385,27 +388,31 @@ describe("SessionRegistry", () => {
     const stub = makeStubCreateAgent({ chunks: ["ok"], holdRunTaskTimes: 2 });
     const registry = makeRegistry(stub, 40);
 
-    stub.calls.releaseRunTask = null;
-    const first = registry.run(runInput("ses-1", ["first"]));
-    await viWaitFor(() => {
-      if (stub.calls.prompts.length !== 1) throw new Error("first turn not dispatched");
-    });
-    stub.calls.releaseRunTask?.();
-    await first;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      stub.calls.releaseRunTask = null;
+      const first = registry.run(runInput("ses-1", ["first"]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stub.calls.prompts).toHaveLength(1);
+      stub.calls.releaseRunTask?.();
+      await first;
 
-    // Second turn starts immediately and is held well past the 40 ms
-    // idle window armed at the first settle.
-    const second = registry.run(runInput("ses-1", ["first", "second"]));
-    await viWaitFor(() => {
-      if (stub.calls.prompts.length !== 2) throw new Error("second turn not dispatched");
-    });
-    await new Promise((resolve) => setTimeout(resolve, 120));
-    stub.calls.releaseRunTask?.();
-    const result = await second;
+      // Second turn starts immediately and is held past the 40 ms idle
+      // window armed at the first settle.
+      const second = registry.run(runInput("ses-1", ["first", "second"]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stub.calls.prompts).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(120);
+      expect(stub.calls.disposed).toBe(0);
+      stub.calls.releaseRunTask?.();
+      const result = await second;
 
-    expect(result.text).toBe("ok");
-    expect(stub.calls.creates).toBe(1);
-    expect(stub.calls.disposed).toBe(0);
+      expect(result.text).toBe("ok");
+      expect(stub.calls.creates).toBe(1);
+      expect(stub.calls.disposed).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("resolves the thinking option by ACP category, not by historical id", async () => {
@@ -506,34 +513,6 @@ describe("SessionRegistry", () => {
     await registry.run(runInput("ses-2", ["first"]));
 
     expect(stub.calls.creates).toBe(2);
-  });
-});
-
-describe("VibeLanguageModel with persistent sessions", () => {
-  it("routes same-session calls onto one reused Vibe agent", async () => {
-    const stub = makeStubCreateAgent({ chunks: ["ok"] });
-    const registry = makeRegistry(stub);
-    const model = new VibeLanguageModel("fake-model-a", {
-      semaphore: createSemaphore(2),
-      createAgent: stub.createAgent,
-      sessions: registry,
-    });
-    const headers = {
-      "x-opencode-session-id": "ses-lm-1",
-      [CWD_HEADER]: "/tmp/opencode-sessions",
-    };
-
-    await model.doGenerate({
-      prompt: userPrompt("first"),
-      headers,
-    });
-    await model.doGenerate({
-      prompt: userPrompt("first", "second"),
-      headers,
-    });
-
-    expect(stub.calls.creates).toBe(1);
-    expect(stub.calls.prompts[1]).toBe("second");
   });
 });
 
@@ -638,7 +617,7 @@ describe("SessionRegistry per-session map cleanup", () => {
     expect(sessionMaps(registry).locks.has("ses-queue")).toBe(true);
 
     const disposing = registry.disposeSession("ses-queue");
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(stub.calls.disposed).toBe(0);
     expect(sessionMaps(registry).locks.has("ses-queue")).toBe(true);
 

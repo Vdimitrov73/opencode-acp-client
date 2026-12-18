@@ -249,49 +249,47 @@ describe("resolveOptions", () => {
     });
   });
 
-  it("passes promptIdleTimeoutMs through (file wins) and ignores invalid values", () => {
-    expect(resolveOptions({ promptIdleTimeoutMs: 60_000 }, {}).options.promptIdleTimeoutMs).toBe(
-      60_000,
-    );
-    expect(
-      resolveOptions({ promptIdleTimeoutMs: 60_000 }, { promptIdleTimeoutMs: 900_000 }).options
-        .promptIdleTimeoutMs,
-    ).toBe(900_000);
-    expect(resolveOptions({}, {}).options.promptIdleTimeoutMs).toBeUndefined();
-    const invalid = resolveOptions({ promptIdleTimeoutMs: 0 }, {});
-    expect(invalid.options.promptIdleTimeoutMs).toBeUndefined();
-    expect(invalid.warnings.join(" ")).toContain("promptIdleTimeoutMs");
+  it("passes optional pass-through settings with file precedence and ignores invalid values", () => {
+    const cases = [
+      {
+        key: "promptIdleTimeoutMs",
+        plugin: { promptIdleTimeoutMs: 60_000 },
+        file: { promptIdleTimeoutMs: 900_000 },
+        invalid: { promptIdleTimeoutMs: 0 },
+        expectedPlugin: 60_000,
+        expectedFile: 900_000,
+      },
+      {
+        key: "elicitationUnseenGraceMs",
+        plugin: { elicitationUnseenGraceMs: 8_000 },
+        file: { elicitationUnseenGraceMs: 30_000 },
+        invalid: { elicitationUnseenGraceMs: -1 },
+        expectedPlugin: 8_000,
+        expectedFile: 30_000,
+      },
+      {
+        key: "elicitationTransport",
+        plugin: { elicitationTransport: "plugin" as const },
+        file: { elicitationTransport: "loopback" as const },
+        invalid: { elicitationTransport: "pigeon" },
+        expectedPlugin: "plugin",
+        expectedFile: "loopback",
+      },
+    ] as const;
+
+    for (const testCase of cases) {
+      const fromPlugin = resolveOptions(testCase.plugin, {});
+      expect(fromPlugin.options[testCase.key]).toBe(testCase.expectedPlugin);
+      const fileWins = resolveOptions(testCase.plugin, testCase.file);
+      expect(fileWins.options[testCase.key]).toBe(testCase.expectedFile);
+      expect(resolveOptions({}, {}).options[testCase.key]).toBeUndefined();
+      const invalid = resolveOptions(testCase.invalid, {});
+      expect(invalid.options[testCase.key]).toBeUndefined();
+      expect(invalid.warnings.join(" ")).toContain(testCase.key);
+    }
+
     const path = writeSettings(JSON.stringify({ promptIdleTimeoutMs: "soon" }));
     expect(readSettingsFile(path).settings.promptIdleTimeoutMs).toBeUndefined();
-  });
-
-  it("passes elicitationUnseenGraceMs through (file wins) and ignores invalid values", () => {
-    expect(
-      resolveOptions({ elicitationUnseenGraceMs: 8_000 }, {}).options.elicitationUnseenGraceMs,
-    ).toBe(8_000);
-    expect(
-      resolveOptions({ elicitationUnseenGraceMs: 8_000 }, { elicitationUnseenGraceMs: 30_000 })
-        .options.elicitationUnseenGraceMs,
-    ).toBe(30_000);
-    expect(resolveOptions({}, {}).options.elicitationUnseenGraceMs).toBeUndefined();
-    const invalid = resolveOptions({ elicitationUnseenGraceMs: -1 }, {});
-    expect(invalid.options.elicitationUnseenGraceMs).toBeUndefined();
-    expect(invalid.warnings.join(" ")).toContain("elicitationUnseenGraceMs");
-  });
-
-  it("passes elicitationTransport through (file wins) and ignores invalid values", () => {
-    expect(resolveOptions({ elicitationTransport: "plugin" }, {}).options.elicitationTransport).toBe(
-      "plugin",
-    );
-    expect(
-      resolveOptions(
-        { elicitationTransport: "plugin" },
-        { elicitationTransport: "loopback" },
-      ).options.elicitationTransport,
-    ).toBe("loopback");
-    const invalid = resolveOptions({ elicitationTransport: "pigeon" }, {});
-    expect(invalid.options.elicitationTransport).toBeUndefined();
-    expect(invalid.warnings.join(" ")).toContain("elicitationTransport");
   });
 
   it("ignores a binary that is not an existing absolute file, with a warning", () => {

@@ -6,9 +6,9 @@
  * timeout, while a genuinely stalled prompt fails after the configured
  * inactivity window, is cancelled agent-side, and leaves the session
  * usable. Timeouts are scaled down (hundreds of ms) instead of waiting real
- * minutes; the fake agent scenarios are `prompt-slow-stream` (24 chunks at
- * 250 ms intervals) and `prompt-stall` (silence until cancelled, then late
- * chunks plus a late response).
+ * minutes; the fake agent scenarios are `prompt-slow-stream` (6 chunks at
+ * 150 ms intervals) and `prompt-stall` (silence until cancelled, then late
+ * chunks plus a late response and marker).
  */
 
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -150,27 +150,25 @@ afterEach(async () => {
 });
 
 describe("prompt inactivity timeout (fake agent)", () => {
-  it("completes a >6 s streaming prompt under a 4 s fixed request timeout", async () => {
+  it("completes a ~900 ms streaming prompt under a 500 ms fixed request timeout", async () => {
     const harness = await startHarness("prompt-slow-stream", {
-      // Both bounds carry multi-second margins so parallel-load scheduling
-      // jitter (which repeatedly exceeded the previous 900 ms handshake
-      // bound) cannot cross either one: the initialize handshake and
-      // session/new (control requests, still fixed-timed) finish far below
-      // 4 s, while the ~6 s streamed prompt outlives the fixed timeout -
-      // only activity-reset idle timing (5 s window, 250 ms gaps) can
-      // complete it. Production timeout defaults are untouched.
-      requestTimeoutMs: 4_000,
-      promptIdleTimeoutMs: 5_000,
+      // Both bounds keep useful margins: the initialize handshake and
+      // session/new finish far below 500 ms, while the ~900 ms streamed
+      // prompt outlives the fixed timeout - only activity-reset idle timing
+      // (1 s window, 150 ms gaps) can complete it. Production timeout defaults
+      // are untouched.
+      requestTimeoutMs: 500,
+      promptIdleTimeoutMs: 1_000,
     });
     await harness.session.newSession(harness.project);
 
     const result = await harness.session.prompt("stream slowly");
 
     expect(result.stopReason).toBe("end_turn");
-    // 24 chunks * 250 ms outlives the fixed 4 s timeout; only
+    // 6 chunks * 150 ms outlives the fixed 500 ms timeout; only
     // activity-reset idle timing can complete this turn.
-    expect(result.durationMs).toBeGreaterThan(4_000);
-    expect(textSegments(harness.store.state).join(" ")).toContain("slow chunk 23");
+    expect(result.durationMs).toBeGreaterThan(500);
+    expect(textSegments(harness.store.state).join(" ")).toContain("slow chunk 5");
     expect(harness.events().some((event) => event.event === "slow_stream_done")).toBe(true);
   });
 
@@ -179,38 +177,54 @@ describe("prompt inactivity timeout (fake agent)", () => {
       requestTimeoutMs: 10_000,
       promptIdleTimeoutMs: 400,
     });
-    await harness.session.newSession(harness.project);
+    const observedText: string[] = [];
+    const unsubscribe = harness.client.onUpdate((event) => {
+      const update = event.update;
+      if (update.sessionUpdate !== "agent_message_chunk") return;
+      if (update.content.type === "text") observedText.push(update.content.text);
+    });
+    try {
+      await harness.session.newSession(harness.project);
 
-    await expect(harness.session.prompt("stall please")).rejects.toBeInstanceOf(
-      PromptIdleTimeoutError,
-    );
+      await expect(harness.session.prompt("stall please")).rejects.toBeInstanceOf(
+        PromptIdleTimeoutError,
+      );
 
-    // The timeout reached the agent as session/cancel (not just a local
-    // rejection): the fake agent records both events.
-    await waitFor(
-      () => harness.events().some((event) => event.event === "session_cancel"),
-      3_000,
-    );
-    await waitFor(
-      () => harness.events().some((event) => event.event === "stall_cancelled"),
-      3_000,
-    );
-    await waitFor(
-      () => harness.events().some((event) => event.event === "stall_late_sent"),
-      3_000,
-    );
-    // Let the late chunks and the late prompt response land.
-    await new Promise((resolve) => setTimeout(resolve, 250));
+      // The timeout reached the agent as session/cancel (not just a local
+      // rejection): the fake agent records both events.
+      await waitFor(
+        () => harness.events().some((event) => event.event === "session_cancel"),
+        3_000,
+      );
+      await waitFor(
+        () => harness.events().some((event) => event.event === "stall_cancelled"),
+        3_000,
+      );
+      await waitFor(
+        () => harness.events().some((event) => event.event === "stall_late_sent"),
+        3_000,
+      );
+      // The marker notification is queued behind the late prompt response:
+      // observing it at the client also proves the late response was processed.
+      await waitFor(
+        () => harness.events().some((event) => event.event === "stall_response_marker_sent"),
+        3_000,
+      );
+      await waitFor(() => observedText.join("").includes("STALL-RESPONSE-MARKER"), 3_000);
 
-    const textAfterTimeout = textSegments(harness.store.state).join(" ");
-    expect(textAfterTimeout).toContain("stall first chunk");
-    expect(textAfterTimeout).not.toContain("LATE-AFTER-CANCEL");
-    expect(textAfterTimeout).not.toContain("LATE2-AFTER-CANCEL");
+      const textAfterTimeout = textSegments(harness.store.state).join(" ");
+      expect(textAfterTimeout).toContain("stall first chunk");
+      expect(textAfterTimeout).not.toContain("LATE-AFTER-CANCEL");
+      expect(textAfterTimeout).not.toContain("LATE2-AFTER-CANCEL");
+      expect(textAfterTimeout).not.toContain("STALL-RESPONSE-MARKER");
 
-    // No orphaned request: the same session answers a fresh prompt.
-    const second = await harness.session.prompt("again");
-    expect(second.stopReason).toBe("end_turn");
-    expect(textSegments(harness.store.state).join(" ")).toContain("second turn ok");
-    expect(harness.events().some((event) => event.event === "stall_second_turn")).toBe(true);
+      // No orphaned request: the same session answers a fresh prompt.
+      const second = await harness.session.prompt("again");
+      expect(second.stopReason).toBe("end_turn");
+      expect(textSegments(harness.store.state).join(" ")).toContain("second turn ok");
+      expect(harness.events().some((event) => event.event === "stall_second_turn")).toBe(true);
+    } finally {
+      unsubscribe();
+    }
   });
 });

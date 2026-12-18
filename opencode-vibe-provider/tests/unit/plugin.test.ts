@@ -61,6 +61,7 @@ describe("provider plugin setup", () => {
   it("registers the provider, sdk factory and cwd-stamping session hook", async () => {
     const sessionDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
     dirs.push(sessionDir);
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
     const { ctx, added, disposed, hooks } = makeContext(sessionDir);
     const plugin = createProviderPlugin({
       // Phase 2 state files stay in the test temp dir, never the real config.
@@ -68,6 +69,7 @@ describe("provider plugin setup", () => {
       catalogCachePath: join(sessionDir, "catalog.json"),
       sessionStorePath: join(sessionDir, "sessions.json"),
       attachmentDir: join(sessionDir, "attachments"),
+      createAgent: stub.createAgent,
       discover: async () => ({
         kind: "ok",
         image: true,
@@ -206,12 +208,14 @@ describe("provider plugin setup", () => {
     const previous = process.env["VIBE_AGENT_BRIDGE_BINARY"];
     process.env["VIBE_AGENT_BRIDGE_BINARY"] = "/missing/node-xyz";
     try {
+      const stub = makeStubCreateAgent({ chunks: ["ok"] });
       const { ctx, added } = makeContext(sessionDir);
       const plugin = createProviderPlugin({
         settingsPath: join(sessionDir, "vibe-agent.json"),
         catalogCachePath: join(sessionDir, "catalog.json"),
         sessionStorePath: join(sessionDir, "sessions.json"),
         attachmentDir: join(sessionDir, "attachments"),
+        createAgent: stub.createAgent,
         discover: async () => ({
           kind: "ok",
           image: true,
@@ -249,12 +253,14 @@ describe("provider plugin setup", () => {
         return { dispose: skillDispose };
       }),
     };
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
     const { ctx } = makeContext(sessionDir, skillDomain);
     const plugin = createProviderPlugin({
       settingsPath: join(sessionDir, "vibe-agent.json"),
       catalogCachePath: join(sessionDir, "catalog.json"),
       sessionStorePath: join(sessionDir, "sessions.json"),
       attachmentDir: join(sessionDir, "attachments"),
+      createAgent: stub.createAgent,
       discover: async () => ({
         kind: "ok",
         image: true,
@@ -286,6 +292,7 @@ describe("provider plugin setup", () => {
   it("no-ops and logs skill.disabled once when the host skill registry API is absent", async () => {
     const sessionDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
     dirs.push(sessionDir);
+    const stub = makeStubCreateAgent({ chunks: ["ok"] });
     const { ctx } = makeContext(sessionDir);
     const writes: string[] = [];
     const spy = vi.spyOn(process.stderr, "write").mockImplementation(((chunk: unknown) => {
@@ -298,6 +305,7 @@ describe("provider plugin setup", () => {
         catalogCachePath: join(sessionDir, "catalog.json"),
         sessionStorePath: join(sessionDir, "sessions.json"),
         attachmentDir: join(sessionDir, "attachments"),
+        createAgent: stub.createAgent,
         discover: async () => ({
           kind: "ok",
           image: true,
@@ -314,58 +322,56 @@ describe("provider plugin setup", () => {
     expect(skillWarnings).toHaveLength(1);
   });
 
-  it("warms one prestart spare at activation when runtime resolution succeeds", async () => {
-    const sessionDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
-    dirs.push(sessionDir);
-    const stub = makeStubCreateAgent({ chunks: ["ok"] });
-    const { ctx } = makeContext(sessionDir);
-    const plugin = createProviderPlugin({
-      projectDir: sessionDir,
-      settingsPath: join(sessionDir, "vibe-agent.json"),
-      catalogCachePath: join(sessionDir, "catalog.json"),
-      sessionStorePath: join(sessionDir, "sessions.json"),
-      attachmentDir: join(sessionDir, "attachments"),
-      createAgent: stub.createAgent,
+  it("warms one prestart spare only when runtime resolution succeeds", async () => {
+    const okDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
+    dirs.push(okDir);
+    const okStub = makeStubCreateAgent({ chunks: ["ok"] });
+    const { ctx } = makeContext(okDir);
+    const okPlugin = createProviderPlugin({
+      projectDir: okDir,
+      settingsPath: join(okDir, "vibe-agent.json"),
+      catalogCachePath: join(okDir, "catalog.json"),
+      sessionStorePath: join(okDir, "sessions.json"),
+      attachmentDir: join(okDir, "attachments"),
+      createAgent: okStub.createAgent,
       discover: async () => ({
         kind: "ok",
         image: true,
         models: [{ id: "fake-model-a", thinking: ["low"] }],
       }),
     });
-    const cleanup = await plugin.setup(ctx as never);
-    if (cleanup === undefined) throw new Error("setup must return a cleanup");
-    await waitFor(() => expect(stub.calls.creates).toBe(1));
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(stub.calls.creates).toBe(1);
-    expect(stub.calls.options[0]?.projectDir).toBe(sessionDir);
-    expect(stub.calls.prompts).toEqual([]);
-    await cleanup();
-    expect(stub.calls.disposed).toBe(1);
-  });
+    const okCleanup = await okPlugin.setup(ctx as never);
+    if (okCleanup === undefined) throw new Error("setup must return a cleanup");
+    await waitFor(() => expect(okStub.calls.creates).toBe(1));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(okStub.calls.creates).toBe(1);
+    expect(okStub.calls.options[0]?.projectDir).toBe(okDir);
+    expect(okStub.calls.prompts).toEqual([]);
+    await okCleanup();
+    expect(okStub.calls.disposed).toBe(1);
 
-  it("does not warm a prestart spare when runtime resolution degrades", async () => {
-    const sessionDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
-    dirs.push(sessionDir);
-    const stub = makeStubCreateAgent({ chunks: ["ok"] });
-    const { ctx } = makeContext(sessionDir);
-    const plugin = createProviderPlugin({
-      projectDir: sessionDir,
-      settingsPath: join(sessionDir, "vibe-agent.json"),
-      catalogCachePath: join(sessionDir, "catalog.json"),
-      sessionStorePath: join(sessionDir, "sessions.json"),
-      attachmentDir: join(sessionDir, "attachments"),
-      createAgent: stub.createAgent,
+    const badDir = mkdtempSync(join(tmpdir(), "provider-plugin-"));
+    dirs.push(badDir);
+    const degradedStub = makeStubCreateAgent({ chunks: ["ok"] });
+    const degradedCtx = makeContext(badDir);
+    const degradedPlugin = createProviderPlugin({
+      projectDir: badDir,
+      settingsPath: join(badDir, "vibe-agent.json"),
+      catalogCachePath: join(badDir, "catalog.json"),
+      sessionStorePath: join(badDir, "sessions.json"),
+      attachmentDir: join(badDir, "attachments"),
+      createAgent: degradedStub.createAgent,
       discover: async () => ({
         kind: "placeholder",
         modelId: "vibe-not-installed",
         text: "install it",
       }),
     });
-    const cleanup = await plugin.setup(ctx as never);
-    if (cleanup === undefined) throw new Error("setup must return a cleanup");
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(stub.calls.creates).toBe(0);
-    await cleanup();
+    const degradedCleanup = await degradedPlugin.setup(degradedCtx.ctx as never);
+    if (degradedCleanup === undefined) throw new Error("setup must return a cleanup");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(degradedStub.calls.creates).toBe(0);
+    await degradedCleanup();
   });
 });
 

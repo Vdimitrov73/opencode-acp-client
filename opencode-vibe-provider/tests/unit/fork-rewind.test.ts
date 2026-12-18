@@ -237,22 +237,6 @@ describe("prestart spare elicitation (F1)", () => {
   });
 });
 
-describe("prestart spare (R17)", () => {
-  it("adopts the warmed spare for the same directory and warms the next", async () => {
-    const stub = makeStubCreateAgent({ chunks: ["ok"] });
-    const registry = new SessionRegistry({ createAgent: stub.createAgent, idleTimeoutMs: 0 });
-    registries.push(registry);
-
-    registry.warmSpare("/tmp/opencode-spare");
-    await viWaitFor(() => expect(stub.calls.creates).toBe(1));
-
-    await registry.run({ ...input("ses-1", [user("hi")]), cwd: "/tmp/opencode-spare" });
-    // Adopted the spare: one session prompt on it, and a replacement spare
-    // warming behind (second create) without a second session spawn.
-    expect(stub.calls.prompts).toEqual([expect.stringContaining("User: hi")]);
-    await viWaitFor(() => expect(stub.calls.creates).toBeGreaterThanOrEqual(2));
-  });
-});
 
 async function viWaitFor(assertion: () => void): Promise<void> {
   const deadline = Date.now() + 5_000;

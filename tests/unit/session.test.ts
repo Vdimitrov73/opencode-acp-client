@@ -348,6 +348,85 @@ describe("SessionManager session creation", () => {
 });
 
 describe("SessionManager prompt streaming", () => {
+  it("applies each session/update exactly once over the wire", async () => {
+    const harness = await startHarness({
+      onPrompt: async (ctx) => {
+        await sendUpdate(ctx, ctx.params.sessionId, {
+          sessionUpdate: "notice",
+          severity: "info",
+          title: "Debug notice",
+          description: "desc",
+        } as acp.SessionUpdate);
+        await sendUpdate(ctx, ctx.params.sessionId, {
+          sessionUpdate: "usage_update",
+          used: 120_000,
+          size: 940_000,
+        } as acp.SessionUpdate);
+        return { stopReason: "end_turn" };
+      },
+    });
+    await harness.manager.newSession(harness.project);
+
+    let commits = 0;
+    const unsubscribe = harness.store.subscribe(() => {
+      commits += 1;
+    });
+    await harness.manager.prompt("hello");
+    unsubscribe();
+
+    const state = harness.store.getState();
+    const segments = [
+      ...state.conversation.finalized.flatMap((entry) => entry.segments),
+      ...(state.conversation.tail?.segments ?? []),
+    ];
+    const titles = segments
+      .filter((segment) => segment.kind === "notice")
+      .map((segment) => (segment.kind === "notice" ? segment.title : ""))
+      .sort();
+    expect(titles).toEqual(["Context usage", "Debug notice"]);
+    // 2 session/update notifications + 1 finishTurn commit, each once.
+    expect(commits).toBe(3);
+    expect(state.errors).toEqual([]);
+    expect(state.unknownUpdates).toEqual([]);
+  });
+
+  it("maps prompt-response usage into result and store and tolerates malformed usage", async () => {
+    const valid = await startHarness({
+      onPrompt: async () =>
+        ({
+          stopReason: "end_turn",
+          usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
+        }) as unknown as acp.PromptResponse,
+    });
+    await valid.manager.newSession(valid.project);
+    const result = await valid.manager.prompt("hello");
+    expect(result.usage).toEqual({
+      inputTokens: 10,
+      outputTokens: 2,
+      totalTokens: 12,
+    });
+    expect(valid.store.getState().usage).toEqual({
+      inputTokens: 10,
+      outputTokens: 2,
+      totalTokens: 12,
+    });
+    expect(valid.store.getState().errors).toEqual([]);
+
+    const malformed = await startHarness({
+      onPrompt: async () =>
+        ({
+          stopReason: "end_turn",
+          usage: { inputTokens: "ten" },
+        }) as unknown as acp.PromptResponse,
+    });
+    await malformed.manager.newSession(malformed.project);
+    const malformedResult = await malformed.manager.prompt("hello");
+    expect(malformedResult.stopReason).toBe("end_turn");
+    expect(malformedResult.usage).toBeUndefined();
+    expect(malformed.store.getState().usage).toBeNull();
+    expect(malformed.store.getState().errors).toEqual([]);
+  });
+
   it("streams agent updates into the store and drops foreign-session updates", async () => {
     const harness = await startHarness({
       onPrompt: async (ctx) => {

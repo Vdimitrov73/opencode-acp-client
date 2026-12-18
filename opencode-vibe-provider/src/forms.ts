@@ -40,6 +40,8 @@ export const DEFAULT_ELICITATION_TIMEOUT_MS = 30 * 60_000;
  * never stalls the conversation.
  */
 export const DEFAULT_UNSEEN_GRACE_MS = 120_000;
+/** Pending-form poll cadence while waiting for a wake event. */
+export const DEFAULT_UNSEEN_POLL_MS = 500;
 const READ_TIMEOUT_MS = 10_000;
 const BACKOFF_MS = [250, 500, 1000, 2000, 5000] as const;
 
@@ -110,6 +112,7 @@ export async function handleElicitation(
   ctx: { readonly sessionID: string; readonly signal: AbortSignal },
   timeoutMs: number = DEFAULT_ELICITATION_TIMEOUT_MS,
   unseenGraceMs: number = DEFAULT_UNSEEN_GRACE_MS,
+  pollIntervalMs: number = DEFAULT_UNSEEN_POLL_MS,
 ): Promise<ElicitationOutcome> {
   const mapped = mapElicitation(request);
   if (mapped.kind === "refuse") return { action: "decline" };
@@ -187,7 +190,7 @@ export async function handleElicitation(
         new Promise<void>((resolve) => {
           wake = resolve;
         }),
-        delay(500, ctx.signal),
+        delay(pollIntervalMs, ctx.signal),
       ]);
       wake = undefined;
     }

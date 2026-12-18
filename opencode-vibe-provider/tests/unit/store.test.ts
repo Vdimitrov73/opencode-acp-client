@@ -264,6 +264,7 @@ describe("FileSessionStore Windows rename retry", () => {
     let attempts = 0;
     const store = new FileSessionStore(path, {}, {
       platform: "win32",
+      renameRetryWindowMs: 80,
       rename: () => {
         attempts += 1;
         throw failure;
@@ -281,8 +282,8 @@ describe("FileSessionStore Windows rename retry", () => {
 
     expect(caught).toBe(failure);
     expect(attempts).toBeGreaterThan(1);
-    expect(elapsedMs).toBeGreaterThanOrEqual(2_000);
-    expect(elapsedMs).toBeLessThan(10_000);
+    expect(elapsedMs).toBeGreaterThanOrEqual(60);
+    expect(elapsedMs).toBeLessThan(1_000);
     expect(ids(new FileSessionStore(path).load())).toEqual(["ses-keep"]);
     expect(leftovers(dir)).toEqual([]);
   });

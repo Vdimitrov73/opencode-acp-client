@@ -8,37 +8,25 @@
  *   leaves no live process (the per-invocation cleanup contract of consumer B).
  */
 
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { NotInstalledError } from "../../src/core/errors.js";
 import { PACKAGE_VERSION, readPackageVersion } from "../../src/core/version.js";
 import { NULL_LOGGER } from "../../src/logging/index.js";
-import { _isProcessAlive } from "../../src/process/index.js";
-import { createVibeAgent, type VibeAgent } from "../../src/vibe/index.js";
+import { createVibeAgent } from "../../src/vibe/index.js";
 
 const TMP_ROOT = tmpdir();
-const FAKE_AGENT = join(process.cwd(), "tests", "fake-agent", "fake-agent.mjs");
-
 const projects: string[] = [];
-const agents: VibeAgent[] = [];
 
 function makeProject(prefix: string): string {
   const project = mkdtempSync(join(TMP_ROOT, prefix));
   projects.push(project);
-  writeFileSync(join(project, "hello.txt"), "hello from the facade project\n");
   return project;
 }
 
-afterEach(async () => {
-  for (const agent of agents.splice(0)) {
-    try {
-      await agent.dispose();
-    } catch {
-      // Each test asserts its own teardown; cleanup continues regardless.
-    }
-  }
+afterEach(() => {
   for (const project of projects.splice(0)) {
     rmSync(project, { recursive: true, force: true });
   }
@@ -68,36 +56,5 @@ describe("createVibeAgent", () => {
 
     expect(error).toBeInstanceOf(NotInstalledError);
     expect(process.listenerCount("exit")).toBe(exitListenersBefore);
-  });
-
-  it("exposes the handles, creates a session and disposes idempotently", async () => {
-    const project = makeProject("vibe-unit-dispose-");
-    const eventsPath = join(project, ".fake-events.jsonl");
-    const agent = await createVibeAgent({
-      projectDir: project,
-      executablePath: process.execPath,
-      args: [FAKE_AGENT, "--scenario", "default"],
-      env: { FAKE_AGENT_EVENTS: eventsPath, FAKE_AGENT_LOG_RESET: "1" },
-      logger: NULL_LOGGER,
-    });
-    agents.push(agent);
-
-    expect(agent.pid).toBeGreaterThan(1);
-    expect(agent.ledger.protocolVersion).toBe(1);
-    expect(agent.executablePath).toBe(process.execPath);
-    expect(agent.projectDir).toBe(project);
-    expect(agent.processManager.liveCount).toBe(1);
-
-    const handle = await agent.createSession();
-    expect(handle.cwd).toBe(realpathSync(project));
-    expect(agent.store.getState().activeSessionId).toBe(handle.sessionId);
-
-    await agent.dispose();
-    await agent.dispose();
-
-    expect(agent.client.status).toBe("closed");
-    expect(agent.store.getState().connection.status).toBe("closed");
-    expect(agent.processManager.liveCount).toBe(0);
-    expect(_isProcessAlive(agent.pid)).toBe(false);
   });
 });

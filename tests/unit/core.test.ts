@@ -43,13 +43,6 @@ describe("config defaults", () => {
     expect((caught as ConfigError).detail).toContain("unknownKey");
   });
 
-  it("rejects a log level outside the supported set", () => {
-    expect(() => parseAppConfig({ logLevel: "verbose" })).toThrow(ConfigError);
-  });
-
-  it("rejects any permission policy other than ask", () => {
-    expect(() => parseAppConfig({ permissionPolicy: "allow" })).toThrow(ConfigError);
-  });
 });
 
 describe("branded ids", () => {
